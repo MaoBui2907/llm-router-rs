@@ -58,7 +58,7 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `uid` | TEXT UNIQUE | uuid v7 sinh app-side **trước** INSERT; dùng trong AAD (id autoincrement chưa biết khi mã hoá) |
 | `name` | TEXT (slug) | unique **trong các hàng live** (partial index) |
 | `display_name` | TEXT | |
-| `base_url` | TEXT | `https://.../v1`, app validate scheme https (http chỉ khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` cho test) |
+| `base_url` | TEXT | `https://host/v1` (không có `/` cuối). http **chỉ** cho loopback/IP private literal/`localhost`/`host.docker.internal` (Ollama local); host công khai phải https trừ `ROUTER_ALLOW_INSECURE_UPSTREAM=1`. Bảng validate đầy đủ: `docs/providers.md` §3.1 |
 | `api_key_cipher` | TEXT NOT NULL | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. Rỗng `''` khi `auth_kind='none'` |
 | `api_key_last4` | TEXT NOT NULL | hiển thị UI; rỗng khi `auth_kind='none'` |
 | `api_key_fingerprint` | TEXT NOT NULL | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; rỗng khi `auth_kind='none'` |

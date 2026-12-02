@@ -14,6 +14,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 | [`docs/schema.md`](docs/schema.md) | Kiểu/index/FK từng bảng, công thức cost, batching, retention |
 | [`migrations/0001_init.sql`](migrations/0001_init.sql) | DDL thực thi được cho 8 bảng + 1 view |
 | [`docs/api.md`](docs/api.md) | Endpoint proxy + admin, mã lỗi, header rate-limit/quota |
+| [`docs/providers.md`](docs/providers.md) | Preset 4 provider (OpenRouter/DeepSeek/Command Code/Ollama): `base_url`, `auth_kind`, header, luật `http` cho Ollama, cách nhập giá |
 | [`docs/tasks.md`](docs/tasks.md) | Phân rã task T1→T7 với acceptance criteria kiểm chứng được |
 
 ## Phạm vi MVP

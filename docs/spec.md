@@ -70,6 +70,8 @@ migrations/0001_init.sql
 
 **Vận hành:** `GET /healthz` (liveness, không chạm DB), `GET /readyz` (SELECT 1 + kiểm tra master key đã nạp).
 
+**Provider**: admin tự tạo trên UI; 4 preset (OpenRouter, DeepSeek, Command Code, Ollama) chỉ là giá trị điền sẵn — `base_url`, `auth_kind`, header, model gợi ý, luật `http` cho Ollama: **`docs/providers.md`**. Không có nhánh code nào rẽ theo tên preset.
+
 **Không** expose admin API JSON riêng ở MVP (form + htmx là đủ, ít bề mặt tấn công hơn).
 
 ## 4. Luồng request
@@ -219,6 +221,8 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 15 | License | **MIT** | Đơn giản, tương thích; không copy code AGPL/GPL |
 | 16 | Migration | `sqlx::migrate!` nhúng, chạy lúc boot, forward-only | Image tự nâng schema khi deploy |
 | 17 | Test upstream | `wiremock` (in-process) + fixture OpenAI/DeepSeek | Test contract không cần key thật, chạy được CI |
+| 18 | Preset provider | 4 preset chỉ điền sẵn form; **không** tạo row, **không** rẽ nhánh theo tên preset ở proxy/domain; giá luôn nhập tay | Muốn thêm provider phải sửa code → sai yêu cầu; preset mà rẽ nhánh code thì thành hard-code |
+| 19 | `base_url` http | Chỉ loopback/IP private literal/`localhost`/`host.docker.internal`; host công khai phải https trừ khi bật cờ env | Ollama local chạy được mà không hạ chuẩn https toàn hệ thống; không resolve DNS khi validate |
 
 ## 10. Ngoài phạm vi nhưng đã thiết kế để mở
 
