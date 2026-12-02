@@ -101,8 +101,18 @@ https cho **toàn bộ** provider — đúng thứ ta muốn tránh. Chốt: cho
 literal** nội bộ hoặc **đúng hai tên quy ước** dưới đây; **không** resolve DNS khi validate (nên không
 mở đường DNS-rebinding); mọi host công khai vẫn bắt buộc `https`.
 
-Allowlist là **so khớp chính xác**, không phải suffix/wildcard — `*.localhost` **không** được phép (một
-DNS trỏ `evil.localhost` về host khác sẽ lọt).
+Hai loại tên được xử lý **khác nhau**, có chủ đích:
+
+- **`*.localhost` được phép** (cả `localhost` và mọi tên dưới nó). RFC 6761 §6.3 quy định `.localhost`
+  là special-use: resolver tuân chuẩn **luôn** trả loopback cho mọi tên trong zone này, và zone này
+  không thể delegate từ DNS công khai. Nên `api.localhost` an toàn như `localhost`.
+- **`host.docker.internal` chỉ đúng tên đó**, không suffix: `host.docker.internal.evil.test` bị từ chối
+  (có assert trong test). Đây là tên do Docker đặt, không có cơ chế bảo vệ nào tương tự RFC 6761.
+
+Rủi ro còn lại, ghi rõ: nếu resolver của máy chạy router **không** tuân RFC 6761 và trả một IP thật cho
+`*.localhost`, thì một provider `auth_kind='bearer'` trỏ `http://x.localhost/...` sẽ gửi upstream key
+qua kết nối không mã hoá. Xác suất thấp (cần resolver hỏng **và** kẻ tấn công kiểm soát tên trong
+`.localhost`), nhưng đây là lý do không mở rộng allowlist theo kiểu suffix cho các tên khác.
 
 | `base_url` | Kết quả |
 |---|---|
@@ -114,11 +124,12 @@ DNS trỏ `evil.localhost` về host khác sẽ lọt).
 | `http://api.example.com/v1` | **400**, message nêu đúng tên `ROUTER_ALLOW_INSECURE_UPSTREAM` |
 | như trên khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` | OK |
 | `http://10.0.0.5.example.com/v1` | **400** (tên DNS, không resolve) |
-| `http://evil.localhost/v1` | **400** (chỉ đúng `localhost`, không wildcard) |
+| `http://host.docker.internal.evil.test/v1` | **400** (chỉ đúng tên `host.docker.internal`) |
+| `http://api.localhost/v1` | OK (RFC 6761: `.localhost` là special-use, luôn loopback) |
 | `ftp://…`, URL có query/fragment | 400 |
 | URL có `/` cuối | OK, tự chuẩn hoá bỏ `/` cuối |
 
-Bảng trên có **10 dòng có assert** (mỗi dòng 1 test); dòng "OK khi bật cờ" dùng lại URL `400` của dòng
+Bảng trên có **11 dòng có assert** (mỗi dòng 1 test); dòng "OK khi bật cờ" dùng lại URL `400` của dòng
 trên nên không tính thêm.
 
 ### 4.3 Docker: Ollama ở host
@@ -179,7 +190,7 @@ off-peak. Không thêm bảng giá theo giờ trong MVP.
 
 - **T2.12** — preset chỉ là giá trị điền sẵn: 4 preset điền `base_url` + `auth_kind` + model gợi ý
   (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.
-- **T2.13** — bảng validate `base_url` §4.2 (10 dòng assert, gồm `400`, cờ env, không wildcard).
+- **T2.13** — bảng validate `base_url` §4.2 (11 dòng assert, gồm `400`, cờ env, `*.localhost` theo RFC 6761, `host.docker.internal` đúng tên).
 - **T2.14** — `test connectivity` theo ma trận §4.4 (phân biệt `ok` thật vs `/models` công khai).
 - **T2.15** — lọc model gợi ý theo `supported_endpoints` cho preset `commandcode` (§3).
 - **T2.16** — `extra_headers_json` từ chối `Authorization` + 11 header reserved (§4.1); test

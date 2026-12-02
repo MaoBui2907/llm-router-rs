@@ -90,7 +90,7 @@ phải trỏ qua `host.docker.internal`:
 2. Tạo provider trên UI với `base_url = http://host.docker.internal:11434/v1`, `auth_kind = none`
    (ô key để trống → provider không cần auth).
 3. `http` cho host này được phép **không** cần bật cờ, vì `host.docker.internal` nằm trong allowlist
-   so khớp **chính xác** của `base_url` (`docs/providers.md` §4.2). Ollama trên máy khác trong LAN thì
+   của `base_url` — so khớp **đúng tên** đó, không suffix (`docs/providers.md` §4.2). Ollama trên máy khác trong LAN thì
    dùng IP private literal, ví dụ `http://192.168.1.9:11434/v1`.
 
 Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
