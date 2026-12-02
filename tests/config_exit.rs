@@ -6,6 +6,9 @@
 
 use std::process::Command;
 
+/// 32 bytes, base64 — a valid master key (spec §5).
+const MASTER_KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_llm-router")
 }
@@ -59,9 +62,33 @@ fn wrong_length_master_key_exits_one_and_names_the_variable() {
     }
 }
 
+/// CTO review HYP-305: a bare 32-character string is neither base64-of-32-bytes
+/// nor 64 hex chars, so it must be rejected at boot — never used as raw key.
+#[test]
+fn raw_32_character_text_exits_one_and_names_the_variable() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("router.db");
+
+    for key in [
+        "0123456789abcdef0123456789abcdef",
+        "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH",
+    ] {
+        assert_eq!(key.len(), 32, "case is about length, not shape");
+        let (code, stderr) = run_case(&[
+            ("ROUTER_MASTER_KEY", key),
+            ("ROUTER_DB_PATH", db.to_str().unwrap()),
+        ]);
+        assert_eq!(code, Some(1), "key {key:?} must be rejected: {stderr}");
+        assert!(
+            stderr.contains("ROUTER_MASTER_KEY"),
+            "stderr must name the variable, got: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn missing_db_path_exits_one_and_names_the_variable() {
-    let (code, stderr) = run_case(&[("ROUTER_MASTER_KEY", "0123456789abcdef0123456789abcdef")]);
+    let (code, stderr) = run_case(&[("ROUTER_MASTER_KEY", MASTER_KEY)]);
 
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(
@@ -76,7 +103,7 @@ fn invalid_log_format_exits_one_and_names_the_variable() {
     let db = dir.path().join("router.db");
 
     let (code, stderr) = run_case(&[
-        ("ROUTER_MASTER_KEY", "0123456789abcdef0123456789abcdef"),
+        ("ROUTER_MASTER_KEY", MASTER_KEY),
         ("ROUTER_DB_PATH", db.to_str().unwrap()),
         ("LOG_FORMAT", "yaml"),
     ]);

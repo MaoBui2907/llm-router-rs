@@ -83,7 +83,11 @@ impl MasterKey {
     }
 
     /// Parse the operator-facing forms (`docs/spec.md §5`): base64 of 32 bytes,
-    /// or 64 hex characters. Raw 32-byte text is accepted as a convenience.
+    /// or 64 hex characters.
+    ///
+    /// Deliberately **strict** — a bare 32-character string is not accepted as
+    /// raw key material (CTO review, HYP-305): arbitrary text would otherwise
+    /// become a low-entropy key, and the spec lists exactly two accepted forms.
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
         let raw = raw.trim();
         if raw.is_empty() {
@@ -105,14 +109,17 @@ impl MasterKey {
                     var: var::MASTER_KEY,
                     format: "hex",
                 })?
-            } else if raw.len() == MASTER_KEY_LEN {
-                // A raw 32-byte string (only reachable when it is not valid base64
-                // of 32 bytes, otherwise the branch below would also apply).
-                raw.as_bytes().to_vec()
             } else {
+                // base64 is the other documented form. Anything else is a config
+                // error naming the variable — never silently used as raw bytes.
                 match base64::engine::general_purpose::STANDARD.decode(raw) {
                     Ok(decoded) => decoded,
-                    Err(_) => return Err(bad_len(raw.len())),
+                    Err(_) => {
+                        return Err(ConfigError::BadFormat {
+                            var: var::MASTER_KEY,
+                            format: "base64 (32 bytes) or 64 hex characters",
+                        })
+                    }
                 }
             };
 
@@ -369,10 +376,11 @@ mod tests {
             .collect()
     }
 
-    /// 32 bytes as raw text.
-    const RAW: &str = "0123456789abcdef0123456789abcdef";
-    /// base64 of `RAW`.
+    /// The 32-byte key material used by most tests, base64-encoded.
     const B64: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+    /// The same key material as raw text: `MML` is right, but it is NOT one of the
+    /// two documented forms, so it must be rejected.
+    const RAW_TEXT: &str = "0123456789abcdef0123456789abcdef";
     /// 64 hex chars = 32 bytes.
     const HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
@@ -395,17 +403,35 @@ mod tests {
     }
 
     #[test]
-    fn accepts_base64_hex_and_raw_master_keys() {
-        for key in [B64, HEX, RAW] {
+    fn accepts_base64_and_hex_master_keys() {
+        for key in [B64, HEX] {
             let cfg = Config::load(&env(&[(var::MASTER_KEY, key), (var::DB_PATH, "/d/r.db")]))
-                .expect("master key form accepted");
+                .expect("documented master key form accepted");
             assert_eq!(cfg.master_key.as_bytes().len(), MASTER_KEY_LEN);
             assert!(cfg.master_key.is_usable());
         }
         let hex_cfg =
             Config::load(&env(&[(var::MASTER_KEY, HEX), (var::DB_PATH, "/d/r.db")])).unwrap();
         assert_eq!(&hex_cfg.master_key.as_bytes()[..4], &[0, 1, 2, 3]);
-        assert!(HEX.len() == 64, "spec documents 64 hex chars");
+        assert_eq!(HEX.len(), 64, "spec documents 64 hex chars");
+    }
+
+    #[test]
+    fn raw_32_char_text_is_not_accepted_as_a_master_key() {
+        // CTO review HYP-305: only base64 or 64 hex chars (spec §5). Text of the
+        // right length must not silently become a low-entropy key.
+        assert_eq!(RAW_TEXT.len(), MASTER_KEY_LEN, "this test is about length");
+        let err = Config::load(&env(&[
+            (var::MASTER_KEY, RAW_TEXT),
+            (var::DB_PATH, "/d/r.db"),
+        ]))
+        .unwrap_err();
+        assert!(err.to_string().contains("ROUTER_MASTER_KEY"), "{err}");
+
+        // The same failure must reach the process exit code, not just the parser.
+        for key in ["AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH", RAW_TEXT] {
+            assert!(MasterKey::parse(key).is_err(), "{key} must be rejected");
+        }
     }
 
     #[test]
@@ -426,9 +452,13 @@ mod tests {
             assert!(err.to_string().contains("ROUTER_MASTER_KEY"), "{err}");
         }
 
-        for wrong_len in [31usize, 33] {
-            let key = "a".repeat(wrong_len);
-            let err = Config::load(&env(&[(var::MASTER_KEY, &key), (var::DB_PATH, "/d/r.db")]))
+        // Well-formed base64 that decodes to the wrong number of bytes: the
+        // length check must fire (not just the "not base64" path).
+        for (key, wrong_len) in [
+            ("YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==", 31usize), // b64 of 31 B
+            ("YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh", 33usize), // b64 of 33 B
+        ] {
+            let err = Config::load(&env(&[(var::MASTER_KEY, key), (var::DB_PATH, "/d/r.db")]))
                 .unwrap_err();
             assert_eq!(
                 err,
@@ -436,6 +466,19 @@ mod tests {
                     var: "ROUTER_MASTER_KEY",
                     expected: 32,
                     actual: wrong_len
+                }
+            );
+        }
+
+        // Not base64 at all: rejected as a format error naming the variable.
+        for key in ["a".repeat(31), "a".repeat(33), "not base64!!".to_string()] {
+            let err = Config::load(&env(&[(var::MASTER_KEY, &key), (var::DB_PATH, "/d/r.db")]))
+                .unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::BadFormat {
+                    var: "ROUTER_MASTER_KEY",
+                    format: "base64 (32 bytes) or 64 hex characters"
                 }
             );
         }
@@ -547,7 +590,10 @@ mod tests {
         let cfg = Config::load(&env(&base())).unwrap();
         let rendered = format!("{cfg:?}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
-        assert!(!rendered.contains(RAW), "raw key must never be formatted");
+        assert!(
+            !rendered.contains("0123456789abcdef"),
+            "key bytes must never be formatted"
+        );
         assert!(
             !rendered.contains(B64),
             "encoded key must never be formatted"

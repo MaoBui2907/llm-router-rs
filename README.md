@@ -42,7 +42,8 @@ Mất `ROUTER_MASTER_KEY` = phải nhập lại toàn bộ upstream key qua UI (
 ## Chạy
 
 ```bash
-cp .env.example .env         # điền ROUTER_MASTER_KEY (+ admin bootstrap cho lần đầu)
+cp .env.example .env                    # điền ROUTER_MASTER_KEY (+ admin bootstrap cho lần đầu)
+mkdir -p data && sudo chown -R 10001:10001 data   # bind mount, container chạy uid 10001
 docker compose up -d
 curl -fsS localhost:8080/healthz   # {"status":"ok"} — không chạm DB
 curl -fsS localhost:8080/readyz    # 200 khi SELECT 1 OK và master key đã nạp
@@ -58,17 +59,20 @@ cargo clippy --all-targets -- -D warnings
 
 Health: `GET /healthz` = liveness (không chạm DB); `GET /readyz` = `SELECT 1` + master key đã nạp, trả `503` kèm `reason: "db"|"crypto"`. Image chạy non-root (uid 10001), root filesystem read-only, chỉ `/data` ghi được.
 
-SIGTERM → ngừng nhận kết nối mới, đóng pool trong tối đa 10 s (`stop_grace_period: 15s` trong compose).
+SIGTERM → ngừng nhận kết nối mới, đóng pool trong tối đa 10 s (`stop_grace_period: 30s` trong compose, theo `docs/spec.md §8.1`).
 
-### Sao lưu
+### Dữ liệu & sao lưu
 
-`data/` là volume duy nhất. SQLite chạy WAL, nên backup bằng `VACUUM INTO` (không copy file khi đang chạy):
+`./data` là **bind mount** vào `/data` trong container (`docs/spec.md §8.1`), nên DB nằm ngay trên host tại `./data/router.db` — kiểm schema bằng `sqlite3 ./data/router.db ".tables"` hoặc từ trong container.
+
+SQLite chạy WAL, nên **không** copy file khi router đang chạy; backup bằng `VACUUM INTO` (image đã có sẵn `sqlite3`):
 
 ```bash
 docker compose exec router sqlite3 /data/router.db "VACUUM INTO '/data/backup-$(date +%F).db'"
+# file kết quả: ./data/backup-YYYY-MM-DD.db trên host
 ```
 
-`ROUTER_MASTER_KEY` **không** nằm trong volume — cất ở secret manager. Mất khoá = ciphertext upstream key không đọc lại được (phải nhập lại qua UI).
+`ROUTER_MASTER_KEY` **không** nằm trong `./data` — cất ở secret manager. Mất khoá = ciphertext upstream key không đọc lại được (phải nhập lại qua UI). Khôi phục: `docker compose down`, thay `./data/router.db` bằng bản backup, `docker compose up -d`.
 
 ## License
 

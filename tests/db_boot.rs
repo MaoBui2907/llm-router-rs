@@ -12,12 +12,12 @@ use llm_router::config::Config;
 use llm_router::db;
 use llm_router::state::AppState;
 
+/// 32 bytes, base64 (spec §5 accepts base64 or 64 hex chars).
+const MASTER_KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
 async fn boot(db_path: &Path) -> AppState {
     let mut env = std::collections::HashMap::new();
-    env.insert(
-        "ROUTER_MASTER_KEY".to_string(),
-        "0123456789abcdef0123456789abcdef".to_string(),
-    );
+    env.insert("ROUTER_MASTER_KEY".to_string(), MASTER_KEY.to_string());
     env.insert("ROUTER_DB_PATH".to_string(), db_path.display().to_string());
     let config = Config::load(&env).expect("valid config");
     AppState::bootstrap(config).await.expect("boots")

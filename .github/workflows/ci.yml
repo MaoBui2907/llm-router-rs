@@ -1,7 +1,8 @@
 name: CI
 
 # Gate for every push and PR: formatting, lints, tests, a release build (the
-# Docker image builds in release mode) and a secret scan.
+# Docker image builds in release mode), the AC-4 `docker compose up` path, and a
+# secret scan. A red job is a blocker, never `|| true`.
 on:
   push:
     branches: ["**"]
@@ -39,48 +40,99 @@ jobs:
       - name: cargo build --release
         run: cargo build --release --locked
 
-  docker:
-    name: docker build
+  compose:
+    name: docker compose up (AC-4)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build image
-        run: docker build -t llm-router:ci .
-      - name: Boot the image and probe health
+
+      # Compose reads secrets from .env (gitignored); the AC-4 path is exactly
+      # `cp .env.example .env && docker compose up -d` with a real master key.
+      - name: Prepare .env
         run: |
-          docker run -d --name router \
-            -e ROUTER_MASTER_KEY="$(openssl rand -base64 32)" \
-            -e ROUTER_DB_PATH=/tmp/router.db \
-            -p 8080:8080 llm-router:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/healthz \
-               && curl -fsS http://127.0.0.1:8080/readyz; then
-              echo "healthy after ${i}s"; exit 0
+          cp .env.example .env
+          sed -i "s|^ROUTER_MASTER_KEY=.*|ROUTER_MASTER_KEY=$(openssl rand -base64 32)|" .env
+
+      # The container runs as uid 10001 and `./data` is a bind mount (§8.1), so the
+      # host directory must be writable by that uid before the first boot.
+      - name: prepare bind mount
+        run: mkdir -p data && sudo chown -R 10001:10001 data
+
+      - name: docker compose up -d
+        run: docker compose up -d --build
+
+      - name: healthz + readyz within 10s
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 10))
+          until curl -fsS http://127.0.0.1:8080/healthz \
+             && curl -fsS http://127.0.0.1:8080/readyz; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::healthz/readyz not both 200 within 10s"
+              docker compose logs --no-color
+              exit 1
             fi
-            sleep 1
+            sleep 0.5
           done
-          echo "::error::container did not become healthy within 30s"
-          docker logs router
-          exit 1
-      - name: Container health status
+          echo "healthz+readyz 200 after ${SECONDS}s"
+
+      # `docker inspect` right after the port opens still reports `starting`:
+      # HEALTHCHECK has not run yet (interval 15s). Poll until `healthy`, which is
+      # what AC-4 actually asks for — and fail hard, no `|| true`.
+      - name: wait for HEALTHCHECK = healthy
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 60))
+          while true; do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q router)")"
+            echo "health: $status"
+            if [ "$status" = "healthy" ]; then break; fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::container never became healthy"
+              docker compose logs --no-color
+              exit 1
+            fi
+            sleep 2
+          done
+
+      # Bind mount `./data:/data` per spec §8.1: the DB is visible on the host,
+      # which is also how AC-3 (`sqlite3 $DB ".tables"`) is verified on a host.
+      - name: schema on the host bind mount
+        run: |
+          set -euo pipefail
+          test -f ./data/router.db
+          tables="$(docker compose exec -T router sqlite3 /data/router.db \
+            "select name from sqlite_master where type='table' order by name")"
+          echo "$tables"
+          for t in admin_session admin_user client_key model_alias provider quota_window setting usage_log; do
+            echo "$tables" | grep -qx "$t" || { echo "::error::missing table $t"; exit 1; }
+          done
+          docker compose exec -T router sqlite3 /data/router.db "pragma journal_mode" | grep -qx wal
+          # The image must ship the CLI the README backup command needs.
+          docker compose exec -T router sqlite3 /data/router.db \
+            "VACUUM INTO '/data/backup-ci.db'" && test -f ./data/backup-ci.db
+
+      - name: logs
         if: always()
-        run: docker inspect --format '{{.State.Health.Status}}' router || true
-      - name: Cleanup
+        run: docker compose logs --no-color || true
+
+      - name: down
         if: always()
-        run: docker rm -f router || true
+        run: docker compose down -v || true
 
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # AC-6: no real credential shapes in the tree. The only allowed hits are
-      # the deliberately fake fixtures under src/crypto and tests/.
+      # AC-6: no real credential shapes in the tree. Excluded paths contain the
+      # pattern itself (this workflow, docs/tasks.md) or deliberate fake fixtures.
       - name: git grep for credential shapes
         run: |
           set -euo pipefail
-          if git grep -nE '(sk-[A-Za-z0-9]{20,}|ghp_|AKIA)' -- . \
-             ':!src/crypto/*' ':!tests/*' ':!Cargo.lock' ':!docs/*'; then
+          if git grep -nE '(sk-[A-Za-z0-9]{20,}|ghp_|AKIA|PRIVATE KEY)' -- . \
+             ':!src/crypto/*' ':!src/config.rs' ':!tests/*' ':!Cargo.lock' \
+             ':!docs/*' ':!.github/*'; then
             echo "::error::credential-shaped string found outside test fixtures"
             exit 1
           fi

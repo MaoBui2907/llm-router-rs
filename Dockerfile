@@ -39,8 +39,10 @@ FROM debian:bookworm-slim AS runtime
 
 # curl: used by HEALTHCHECK. tini: PID 1 that forwards SIGTERM to the router so
 # graceful shutdown (drain + pool close) actually runs in the container.
+# sqlite3: the documented backup/rollback path in README (`VACUUM INTO`) runs
+# `docker compose exec router sqlite3 ...`, so the CLI has to exist in the image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tini \
+    && apt-get install -y --no-install-recommends ca-certificates curl tini sqlite3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 router \
     && useradd --uid 10001 --gid router --no-create-home --shell /usr/sbin/nologin router \

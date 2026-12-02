@@ -168,12 +168,12 @@ mod tests {
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
 
+    /// 32 bytes, base64 — the only accepted forms are base64 or 64 hex chars.
+    const MASTER_KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
     async fn test_state(dir: &tempfile::TempDir) -> AppState {
         let mut env = std::collections::HashMap::new();
-        env.insert(
-            "ROUTER_MASTER_KEY".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-        );
+        env.insert("ROUTER_MASTER_KEY".to_string(), MASTER_KEY.to_string());
         env.insert(
             "ROUTER_DB_PATH".to_string(),
             dir.path().join("router.db").display().to_string(),
