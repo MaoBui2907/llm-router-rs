@@ -1,6 +1,6 @@
 # Phân rã task — Router v1
 
-Mỗi task = **1 issue, 1 PR** merge vào `main`, có acceptance criteria kiểm chứng được (lệnh + kết quả). Chuỗi tuần tự vì cùng một repo non trẻ, dùng chung `Cargo.toml`, `src/main.rs` (router registration) và `migrations/` → chạy song song sẽ conflict. Trạng thái: `todo` + `blocked-by` chain; stage tương ứng để platform tự mở khoá theo thứ tự.
+Mỗi task = **1 issue, 1 PR** merge vào `main`, có acceptance criteria kiểm chứng được (lệnh + kết quả). Chuỗi tuần tự vì cùng một repo non trẻ, dùng chung `Cargo.toml`, `src/main.rs` (router registration) và `migrations/` → chạy song song sẽ conflict. Trạng thái: HYP-305 `todo`, HYP-306…HYP-311 `backlog`; thứ tự thực thi giữ bằng `stage` 1→7 của platform (mỗi issue 1 stage, stage trước xong mới promote stage sau — xem `## Sub-issue Creation`), **không** dùng `blocked-by` vì platform từ chối quan hệ block giữa cha và con.
 
 Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + form, layout/states đã chốt trong `docs/spec.md §3` và `docs/api.md §2`; Designer vào khi cần màn hình mới (v1.1).
 

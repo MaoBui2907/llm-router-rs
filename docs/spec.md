@@ -66,7 +66,7 @@ migrations/0001_init.sql
 | POST | `/v1/chat/completions` | stream + non-stream, **body pass-through nguyên văn** |
 | GET | `/v1/models` | trả danh sách alias đang bật, shape `{"object":"list",...}` |
 
-**Admin web (session cookie, HTML)** — `GET/POST` cho: `/login`, `/logout`, `/` (dashboard), `/providers[/new|/:id|/:id/delete]`, `/models[...]`, `/keys[...]`, `/keys/:id/reveal-once` (chỉ ngay sau khi tạo), `/usage`, `/settings`.
+**Admin web (session cookie, HTML)** — `GET/POST` cho: `/login`, `/logout`, `/` (dashboard), `/providers[/new|/:id|/:id/delete]`, `/models[...]`, `/keys[...]`, `/usage`, `/settings`. Secret của key **chỉ** hiện một lần trên trang kết quả của `POST /keys` (và `POST /keys/:id/rotate`); không có route đọc lại secret.
 
 **Vận hành:** `GET /healthz` (liveness, không chạm DB), `GET /readyz` (SELECT 1 + kiểm tra master key đã nạp).
 
@@ -114,7 +114,7 @@ Thiếu `ROUTER_MASTER_KEY` hoặc sai độ dài → **exit(1)** ngay, không c
 ### 6.1 Mã hoá upstream key at-rest — AES-256-GCM
 
 - Lưu dạng text: `v1:<base64(nonce(12) || ciphertext || tag(16))>`; nonce random 12 byte **mỗi lần mã hoá** (không bao giờ tái sử dụng với cùng key).
-- **AAD** = `<provider_id>|<field>` (vd `3|api_key`) → chống hoán vị ciphertext giữa các hàng bằng cách sửa DB.
+- **AAD** = `<provider_uid>|<field>` (vd `0193f0a2-...|api_key`) → chống hoán vị ciphertext giữa các hàng bằng cách sửa DB. Dùng `provider.uid` (uuid v7, sinh app-side **trước** INSERT) vì `id` autoincrement chỉ biết sau khi ghi.
 - Prefix version `v1` cho phép rotate: khi thêm `v2`, decrypt chọn theo prefix; re-encrypt bằng lệnh `router reencrypt` (v1.1, ghi trong `docs/schema.md`).
 - Khoá chỉ nằm trong env/process memory (`zeroize` sau khi dùng); **không** log, **không** trả về UI. UI chỉ hiện `api_key_last4` + nút "thay key".
 - Đánh đổi: AES-GCM một khoá chủ → mất `ROUTER_MASTER_KEY` là phải nhập lại upstream key (SQLite vẫn còn, ciphertext không đọc được). Backup khoá ngoài DB (secret manager) là trách nhiệm vận hành — ghi trong README.
@@ -149,6 +149,7 @@ Lý do: giá khác nhau theo model và cached/uncached token; "1 triệu token" 
 
 ```
 prompt_uncached = max(prompt_tokens - cached_tokens, 0)
+price_cached_in = COALESCE(price_cached_in_micro_per_mtok, price_in)  -- NULL = không giảm giá
 cost_micro = ceil( prompt_uncached  * price_in        / 1_000_000 )
            + ceil( cached_tokens   * price_cached_in / 1_000_000 )
            + ceil( completion_tokens * price_out    / 1_000_000 )
@@ -198,7 +199,7 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | # | Điểm cần quyết | Chốt | Vì sao |
 |---|---|---|---|
 | 1 | Admin UI | axum + askama + htmx vendored, server-rendered | 1 binary, không build frontend, offline được |
-| 2 | Mã hoá upstream key | AES-256-GCM, `ROUTER_MASTER_KEY`, AAD=`<provider_id>\|<field>`, prefix `v1:` | Authenticated; chống swap ciphertext; rotate theo prefix |
+| 2 | Mã hoá upstream key | AES-256-GCM, `ROUTER_MASTER_KEY`, AAD=`<provider_uid>\|<field>`, prefix `v1:` | Authenticated; chống swap ciphertext; rotate theo prefix |
 | 3 | Hash client key | argon2id (m=19456, t=2, p=1), key format `sk-lr-<key_id>_<secret>`, lookup theo `key_id` | argon2 per-request quá đắt; 1 row + cache auth_version giữ revoke tức thời |
 | 4 | Đơn vị quota | **micro-USD**, kỳ `day|month` UTC, warn 80% | Bảo vệ ngân sách thật; token giữ để thống kê |
 | 5 | Giá | snapshot vào `usage_log`, giá theo `model_alias`, micro-USD/1M token | Đối soát lại được, không bị đổi giá quá khứ |

@@ -55,13 +55,14 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | Cột | Kiểu | Ghi chú |
 |---|---|---|
 | `id` | INTEGER PK | |
+| `uid` | TEXT UNIQUE | uuid v7 sinh app-side **trước** INSERT; dùng trong AAD (id autoincrement chưa biết khi mã hoá) |
 | `name` | TEXT (slug) | unique **trong các hàng live** (partial index) |
 | `display_name` | TEXT | |
 | `base_url` | TEXT | `https://.../v1`, app validate scheme https (http chỉ khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` cho test) |
-| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<id>\|api_key` |
+| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key` |
 | `api_key_last4` | TEXT | hiển thị UI |
 | `api_key_fingerprint` | TEXT | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo |
-| `extra_headers_json` | TEXT | header tĩnh; giá trị secret cũng được mã hoá trước khi đưa vào JSON |
+| `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
 | `created_at`, `updated_at` | INTEGER | |
@@ -80,7 +81,7 @@ Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archi
 | `provider_id` | INTEGER FK → `provider(id)` ON DELETE RESTRICT | không xoá provider còn alias live |
 | `upstream_model` | TEXT | vd `deepseek-chat`, `deepseek-reasoner` |
 | `price_in_micro_per_mtok` | INTEGER ≥0 | input **uncached**, micro-USD / 1M token |
-| `price_cached_in_micro_per_mtok` | INTEGER ≥0 | mặc định 0 = không giảm giá cached |
+| `price_cached_in_micro_per_mtok` | INTEGER ≥0 NULL | NULL = **không giảm giá cached** (tính theo `price_in`); `0` = cached miễn phí; >0 = giá cached riêng |
 | `price_out_micro_per_mtok` | INTEGER ≥0 | completion |
 | `context_window` | INTEGER NULL | advisory, hiện ở UI + `/v1/models` |
 | `enabled`, `archived_at`, `created_at`, `updated_at` | | |
@@ -108,7 +109,7 @@ Giá **không** có bảng lịch sử: giá đúng tại thời điểm request
 | `created_at`, `updated_at` | | |
 
 Index: unique `key_id`; `ix_client_key_live(revoked_at) WHERE revoked_at IS NULL` (đếm/tra key đang hoạt động).
-Định dạng key: `sk-lr-` + `key_id` (12 base32) + `_` + `secret` (32 byte random, base64url không padding ≈ 43 ký tự) ≈ 59 ký tự. Entropy phần bí mật 256 bit.
+Định dạng key: `sk-lr-` (6) + `key_id` (12 base32) + `_` (1) + `secret` (32 byte random, base64url không padding = 43 ký tự) = **62 ký tự**. Entropy phần bí mật 256 bit.
 
 ## 6. `quota_window`
 
@@ -165,10 +166,12 @@ Retention: `setting.usage_retention_days` (mặc định 90). Job hằng ngày x
 
 ```text
 prompt_uncached = max(prompt_tokens - COALESCE(cached_tokens, 0), 0)
+price_cached_in = COALESCE(price_cached_in_micro_per_mtok, price_in_micro_per_mtok)  -- NULL = không giảm giá
 cost_micro_usd  = ceil_div(prompt_uncached * price_in,        1_000_000)
                 + ceil_div(cached_tokens  * price_cached_in,   1_000_000)
                 + ceil_div(completion_tokens * price_out,      1_000_000)
 ```
+- `price_cached_in_micro_per_mtok = NULL` → cached tính theo `price_in` (không giảm giá); `= 0` → cached **miễn phí**. Hai nghĩa khác nhau, đừng để lẫn: mặc định cột là NULL.
 - Dùng `i128` khi nhân rồi mới hạ về `i64` (tránh tràn: 10M token × 1e9 micro vẫn < i128).
 - Làm tròn **lên** từng thành phần (ceil) → không bao giờ ra 0 với request có token > 0 (tránh "request miễn phí" do làm tròn), sai số tối đa 3 micro-USD/request.
 - `cached_tokens` lấy từ `usage.prompt_tokens_details.cached_tokens` hoặc `usage.prompt_cache_hit_tokens` (DeepSeek) — field nào có trước dùng trước.

@@ -39,6 +39,7 @@ CREATE INDEX ix_admin_session_user    ON admin_session(admin_user_id);
 -- ---------------------------------------------------------------------------
 CREATE TABLE provider (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid                 TEXT    NOT NULL UNIQUE,            -- uuid v7 sinh app-side TRƯỚC insert; dùng làm AAD (id autoincrement chưa biết khi mã hoá)
     name                TEXT    NOT NULL,                  -- slug [a-z0-9_-]{1,40}, reused only after archive
     display_name        TEXT    NOT NULL,
     base_url            TEXT    NOT NULL,                  -- e.g. https://api.deepseek.com/v1 (no trailing slash)
@@ -63,7 +64,7 @@ CREATE TABLE model_alias (
     provider_id                   INTEGER NOT NULL REFERENCES provider(id) ON DELETE RESTRICT,
     upstream_model                TEXT    NOT NULL,         -- e.g. deepseek-chat
     price_in_micro_per_mtok       INTEGER NOT NULL CHECK (price_in_micro_per_mtok >= 0),        -- uncached input, micro-USD / 1M tokens
-    price_cached_in_micro_per_mtok INTEGER NOT NULL DEFAULT 0 CHECK (price_cached_in_micro_per_mtok >= 0),
+    price_cached_in_micro_per_mtok INTEGER CHECK (price_cached_in_micro_per_mtok >= 0),  -- NULL = không giảm giá cached (dùng price_in); 0 = cached miễn phí
     price_out_micro_per_mtok      INTEGER NOT NULL CHECK (price_out_micro_per_mtok >= 0),       -- completion
     context_window                INTEGER,                  -- advisory, shown in UI
     enabled                       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
