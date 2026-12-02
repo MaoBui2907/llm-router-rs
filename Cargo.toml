@@ -1,0 +1,65 @@
+[package]
+name = "llm-router"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "MIT"
+description = "Custom LLM router: OpenAI-compatible proxy with admin dashboard"
+publish = false
+
+[lib]
+name = "llm_router"
+path = "src/lib.rs"
+
+[[bin]]
+name = "llm-router"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "=1.0.93"
+aes-gcm = "=0.10.3"
+argon2 = { version = "=0.5.3", features = ["std"] }
+askama = "=0.12.1"
+axum = "=0.8.0"
+base64 = "=0.22.1"
+blake3 = "=1.5.5"
+chrono = { version = "=0.4.39", default-features = false, features = ["std", "clock"] }
+lru = "=0.12.5"
+reqwest = { version = "=0.12.4", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "=1.0.217", features = ["derive"] }
+serde_json = "=1.0.134"
+sha2 = "=0.10.8"
+# sqlx: runtime-checked queries only (`query`/`query_as`, never the compile-time
+# `query!` macros), so `cargo build`/`docker build` needs no DATABASE_URL. The
+# `macros` feature is enabled solely for `sqlx::migrate!`, which embeds
+# migrations/ into the binary at compile time.
+sqlx = { version = "=0.8.2", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "migrate",
+    "macros",
+] }
+# Version pins that keep the transitive tree buildable on Rust 1.83
+# (`rust:1.83-slim`, the MSRV in docs/spec.md §2). Newer releases of these
+# crates require edition2024 / Rust >= 1.85.
+home = "=0.5.9"
+icu_normalizer = "=1.5.0"
+indexmap = "=2.13.1"
+thiserror = "=2.0.9"
+tokio = { version = "=1.42.0", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync"] }
+tracing = "=0.1.41"
+tracing-subscriber = { version = "=0.3.19", features = ["env-filter", "json", "fmt"] }
+uuid = { version = "=1.11.0", features = ["v7"] }
+zeroize = "=1.8.1"
+
+[dev-dependencies]
+http-body-util = "=0.1.2"
+tempfile = "=3.14.0"
+tower = { version = "=0.5.2", features = ["util"] }
+wiremock = "=0.6.2"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = true

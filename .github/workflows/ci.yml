@@ -1,0 +1,87 @@
+name: CI
+
+# Gate for every push and PR: formatting, lints, tests, a release build (the
+# Docker image builds in release mode) and a secret scan.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned to the MSRV in docs/spec.md §2 and the Dockerfile builder image.
+      - name: Install Rust 1.83
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.83"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --all-targets
+
+      - name: cargo build --release
+        run: cargo build --release --locked
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t llm-router:ci .
+      - name: Boot the image and probe health
+        run: |
+          docker run -d --name router \
+            -e ROUTER_MASTER_KEY="$(openssl rand -base64 32)" \
+            -e ROUTER_DB_PATH=/tmp/router.db \
+            -p 8080:8080 llm-router:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz \
+               && curl -fsS http://127.0.0.1:8080/readyz; then
+              echo "healthy after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::container did not become healthy within 30s"
+          docker logs router
+          exit 1
+      - name: Container health status
+        if: always()
+        run: docker inspect --format '{{.State.Health.Status}}' router || true
+      - name: Cleanup
+        if: always()
+        run: docker rm -f router || true
+
+  secret-scan:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # AC-6: no real credential shapes in the tree. The only allowed hits are
+      # the deliberately fake fixtures under src/crypto and tests/.
+      - name: git grep for credential shapes
+        run: |
+          set -euo pipefail
+          if git grep -nE '(sk-[A-Za-z0-9]{20,}|ghp_|AKIA)' -- . \
+             ':!src/crypto/*' ':!tests/*' ':!Cargo.lock' ':!docs/*'; then
+            echo "::error::credential-shaped string found outside test fixtures"
+            exit 1
+          fi
+          echo "no credential-shaped strings outside fixtures"

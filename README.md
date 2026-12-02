@@ -6,7 +6,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 
 ## Trạng thái
 
-**Giai đoạn 0 — spec đã chốt, chưa có code.** Tài liệu là nguồn chuẩn cho Engineer:
+**T1 (nền tảng) đã xong** — crate, config fail-fast, SQLite pool + migration, crypto (AES-256-GCM/argon2id/KeyVerifyCache), `/healthz` + `/readyz`, Docker + CI. T2–T7 đang triển khai. Tài liệu là nguồn chuẩn cho Engineer:
 
 | Tài liệu | Nội dung |
 |---|---|
@@ -39,14 +39,36 @@ ROUTER_DB_PATH      # vd /data/router.db
 
 Mất `ROUTER_MASTER_KEY` = phải nhập lại toàn bộ upstream key qua UI (ciphertext vẫn trong DB nhưng không đọc được). Backup khoá ở secret manager, **không** để chung trong volume SQLite.
 
-## Dự kiến chạy (sau T1–T7)
+## Chạy
 
 ```bash
-cp .env.example .env      # điền ROUTER_MASTER_KEY + admin bootstrap
+cp .env.example .env         # điền ROUTER_MASTER_KEY (+ admin bootstrap cho lần đầu)
 docker compose up -d
-open http://localhost:8080   # đăng nhập admin
-curl http://localhost:8080/v1/models -H "Authorization: Bearer sk-lr-..."
+curl -fsS localhost:8080/healthz   # {"status":"ok"} — không chạm DB
+curl -fsS localhost:8080/readyz    # 200 khi SELECT 1 OK và master key đã nạp
 ```
+
+Chạy trực tiếp không cần Docker:
+
+```bash
+cargo run --release            # cần ROUTER_MASTER_KEY + ROUTER_DB_PATH
+cargo test                     # unit + integration (chạy binary thật trên cổng thật)
+cargo clippy --all-targets -- -D warnings
+```
+
+Health: `GET /healthz` = liveness (không chạm DB); `GET /readyz` = `SELECT 1` + master key đã nạp, trả `503` kèm `reason: "db"|"crypto"`. Image chạy non-root (uid 10001), root filesystem read-only, chỉ `/data` ghi được.
+
+SIGTERM → ngừng nhận kết nối mới, đóng pool trong tối đa 10 s (`stop_grace_period: 15s` trong compose).
+
+### Sao lưu
+
+`data/` là volume duy nhất. SQLite chạy WAL, nên backup bằng `VACUUM INTO` (không copy file khi đang chạy):
+
+```bash
+docker compose exec router sqlite3 /data/router.db "VACUUM INTO '/data/backup-$(date +%F).db'"
+```
+
+`ROUTER_MASTER_KEY` **không** nằm trong volume — cất ở secret manager. Mất khoá = ciphertext upstream key không đọc lại được (phải nhập lại qua UI).
 
 ## License
 
