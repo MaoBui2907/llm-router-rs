@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}{% if is_new %}Thêm alias{% else %}Sửa alias{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{% if is_new %}Thêm model alias{% else %}Sửa model alias{% endif %}</h1>
+    <p class="lede">Alias là chuỗi client gửi trong <code>model</code>. Giá theo micro-USD trên 1 triệu token; 1 USD = 1.000.000 micro-USD.</p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/models">Quay lại danh sách</a>
+  </div>
+</div>
+
+{% if !error.is_empty() %}
+  <div class="banner error" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if provider_missing %}
+  <div class="banner warn">
+    Chưa có provider đang hoạt động. <a href="/providers/new">Thêm provider</a> trước khi tạo alias.
+  </div>
+{% endif %}
+
+<form class="stack card" method="post"
+      action="{% if is_new %}/models{% else %}/models/{{ alias_id }}{% endif %}">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="alias">Alias (client gửi)</label>
+      <input id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
+             placeholder="ds-flash" autocomplete="off">
+      <span class="hint">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</span>
+    </div>
+    <div class="field">
+      <label for="provider_id">Provider</label>
+      <select id="provider_id" name="provider_id" required>
+        {% for p in providers %}
+          <option value="{{ p.id }}" {% if p.id == provider_id %}selected{% endif %}>
+            {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="upstream_model">Model upstream</label>
+      <input id="upstream_model" name="upstream_model" type="text" value="{{ upstream_model }}"
+             required maxlength="200" placeholder="deepseek-chat" autocomplete="off">
+      <span class="hint">Gửi nguyên văn tới upstream trong field <code>model</code>.</span>
+    </div>
+    <div class="field">
+      <label for="context_window">Context window (tuỳ chọn)</label>
+      <input id="context_window" name="context_window" type="number" min="0"
+             value="{{ context_window }}" placeholder="65536">
+      <span class="hint">Chỉ để hiển thị và trả trong <code>/v1/models</code>; không dùng để chặn.</span>
+    </div>
+  </div>
+
+  <h2 style="margin-top: 8px;">Giá — micro-USD / 1M token</h2>
+  <div class="grid-3">
+    <div class="field">
+      <label for="price_in">Input (uncached)</label>
+      <input id="price_in" name="price_in" type="number" min="0" step="1" value="{{ price_in }}" required>
+      <span class="hint">Bắt buộc. Ví dụ DeepSeek chat: <code>200000</code> = 0,20 USD / 1M token.</span>
+    </div>
+    <div class="field">
+      <label for="price_cached_in">Input cached</label>
+      <input id="price_cached_in" name="price_cached_in" type="number" min="0" step="1"
+             value="{{ price_cached_in }}">
+      <span class="hint">Để trống = không giảm giá cached (tính theo giá input). Nhập <code>0</code> = cached miễn phí.</span>
+    </div>
+    <div class="field">
+      <label for="price_out">Output</label>
+      <input id="price_out" name="price_out" type="number" min="0" step="1" value="{{ price_out }}" required>
+      <span class="hint">Bắt buộc. Tối đa 1.000.000.000 (= 1.000 USD / 1M token).</span>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button type="submit">{% if is_new %}Tạo alias{% else %}Lưu thay đổi{% endif %}</button>
+    <a class="button secondary" href="/models">Huỷ</a>
+  </div>
+</form>
+{% endblock %}

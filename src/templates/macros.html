@@ -1,0 +1,8 @@
+{#- Shared fragments. Keep every macro free of secret material: badges and
+    prices only, never a key, never a header value. -#}
+
+{%- macro micro(value) -%}{{ value }}{%- endmacro -%}
+
+{%- macro enabled_badge(enabled) -%}
+  {% if enabled %}<span class="badge ok">bật</span>{% else %}<span class="badge">tắt</span>{% endif %}
+{%- endmacro -%}

@@ -1,0 +1,1470 @@
+//! `/providers` — CRUD for upstream OpenAI-compatible endpoints, with the
+//! upstream key encrypted at rest (`docs/spec.md §6.1`, `docs/schema.md §3`,
+//! `docs/api.md §2`).
+//!
+//! Guarantees this module owns:
+//!
+//! * the plaintext key is used exactly once, to `crypto::seal` it with
+//!   AAD `<provider.uid>|api_key`; only `api_key_last4` and a blake3 fingerprint
+//!   remain readable;
+//! * an empty key field on update keeps the stored ciphertext byte-identical
+//!   (T2 AC-4) — and an empty key on create means **no key at all**
+//!   (`auth_kind='none'`, the three key columns empty; T2.8, Ollama);
+//! * a keyless provider is legal everywhere: no `Authorization` header is sent
+//!   on the probe or by the proxy, and the UI says "không dùng key";
+//! * the four presets are **form defaults only**: they fill `base_url` /
+//!   `auth_kind` / model suggestions and create no row, and no proxy code ever
+//!   branches on a preset name (T2.12, `docs/providers.md §1`);
+//! * `base_url` validation lets `http://` through for loopback, RFC1918/ULA
+//!   literals and `host.docker.internal` — Ollama's own default — without
+//!   lowering the https requirement for public hosts (T2.13);
+//! * archiving a provider that still has live aliases is a 400 with a message,
+//!   not a foreign-key error (T2 AC-5);
+//! * no page, fragment or error ever renders the key (T2 AC-3, AC-7).
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use askama::Template;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Form, Router};
+use serde::Deserialize;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::admin::view::{self, Base, Nav};
+use crate::admin::{AdminError, AdminSession};
+use crate::crypto;
+use crate::state::{now_ms, AppState};
+
+/// Timeout for the connectivity probe: a dashboard button must not hang for the
+/// full upstream budget (600 s by default).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Shown next to a successful probe of a *keyed* provider: `/models` is public on
+/// OpenRouter and Command Code, so reachability is all this check proves.
+pub const PUBLIC_MODELS_WARNING: &str =
+    "provider trả /models công khai — key chỉ được kiểm khi gọi chat";
+
+/// Headers the router owns or that would break the hop — never accepted as a
+/// static provider header.
+const FORBIDDEN_HEADERS: [&str; 12] = [
+    "authorization",
+    "host",
+    "content-length",
+    "content-type",
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "te",
+    "upgrade",
+    "cookie",
+    "set-cookie",
+    "accept-encoding",
+];
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/providers", get(list).post(create))
+        .route("/providers/new", get(new_form))
+        .route("/providers/{id}", get(edit_form).post(update))
+        .route("/providers/{id}/toggle", post(toggle))
+        .route("/providers/{id}/test", post(test_connectivity))
+        .route("/providers/{id}/archive", post(archive))
+}
+
+// ---------------------------------------------------------------------------
+// Row + view model
+// ---------------------------------------------------------------------------
+
+/// One provider row, including the number of live aliases (for the "in use"
+/// guard the list already displays).
+#[derive(Debug, Clone, FromRow)]
+pub struct ProviderRow {
+    pub id: i64,
+    pub uid: String,
+    pub name: String,
+    pub display_name: String,
+    pub base_url: String,
+    /// `'bearer'` (send `Authorization`) or `'none'` (Ollama, LM Studio, vLLM
+    /// local). Kept as a discriminator instead of nullable columns because
+    /// SQLite cannot drop `NOT NULL` inside sqlx's migration transaction —
+    /// `migrations/0002_provider_auth_kind.sql` explains the whole trade-off.
+    pub auth_kind: String,
+    /// Empty when `auth_kind = 'none'`.
+    pub api_key_cipher: String,
+    pub api_key_last4: String,
+    pub api_key_fingerprint: String,
+    pub extra_headers_json: String,
+    pub enabled: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Live (non-archived) aliases pointing at this provider.
+    pub live_aliases: i64,
+}
+
+impl ProviderRow {
+    /// Whether an upstream key is stored at all (Ollama has none).
+    pub fn has_key(&self) -> bool {
+        self.auth_kind == "bearer"
+    }
+
+    /// What the UI may show: the last four characters, or a dash.
+    pub fn masked_key(&self) -> String {
+        if self.has_key() && !self.api_key_last4.is_empty() {
+            format!("…{}", self.api_key_last4)
+        } else {
+            "—".to_string()
+        }
+    }
+
+    /// The label next to the key column, so a keyless provider is not mistaken
+    /// for one whose key failed to load.
+    pub fn auth_label(&self) -> &'static str {
+        if self.has_key() {
+            "bearer"
+        } else {
+            "không dùng key"
+        }
+    }
+
+    /// Header **names** of the encrypted static headers — values never leave the
+    /// database in cleartext, not even for the owner.
+    pub fn header_names(&self) -> String {
+        let names = static_header_names(&self.extra_headers_json);
+        if names.is_empty() {
+            "—".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled == 1
+    }
+
+    pub fn updated_display(&self) -> String {
+        crate::admin::view::format_ms(self.updated_at)
+    }
+}
+
+fn provider_select(where_clause: &str) -> String {
+    format!(
+        "SELECT p.id, p.uid, p.name, p.display_name, p.base_url, p.auth_kind, \
+                p.api_key_cipher, p.api_key_last4, p.api_key_fingerprint, \
+                p.extra_headers_json, p.enabled, p.created_at, p.updated_at, \
+                (SELECT COUNT(*) FROM model_alias a \
+                  WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases \
+           FROM provider p WHERE {where_clause}"
+    )
+}
+
+async fn load_provider(state: &AppState, id: i64) -> Result<ProviderRow, AdminError> {
+    sqlx::query_as::<_, ProviderRow>(&provider_select("p.id = ?1 AND p.archived_at IS NULL"))
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| {
+            AdminError::NotFound("Provider không tồn tại hoặc đã bị archive.".to_string())
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Presets — form defaults only (`docs/providers.md §1`, T2.12)
+// ---------------------------------------------------------------------------
+
+/// A pre-filled provider form. **Not** a provider: choosing a preset writes no
+/// row, and nothing outside this module ever reads a preset name — the proxy and
+/// the router dispatch on `provider.auth_kind` alone, never on a preset id.
+#[derive(Debug, Clone, Copy)]
+pub struct Preset {
+    pub slug: &'static str,
+    pub display_name: &'static str,
+    pub base_url: &'static str,
+    pub auth_kind: &'static str,
+    /// Placeholder in the "header phụ" box — attribution headers OpenRouter
+    /// accepts, never a secret.
+    pub extra_headers_hint: &'static str,
+    /// Suggested upstream model names. No prices: a stale pre-filled price
+    /// silently under-charges quota (`docs/providers.md §4`).
+    pub model_hints: &'static [&'static str],
+    pub note: &'static str,
+}
+
+/// The four presets, `deepseek` first because it is the default
+/// (`docs/providers.md §2`). Order is the dropdown order.
+pub const PRESETS: [Preset; 4] = [
+    Preset {
+        slug: "deepseek",
+        display_name: "DeepSeek API",
+        base_url: "https://api.deepseek.com/v1",
+        auth_kind: "bearer",
+        extra_headers_hint: "",
+        model_hints: &["deepseek-flash", "deepseek-v4-pro"],
+        note: "Mặc định của router. Giá theo bảng peak/off-peak của DeepSeek — nhập giá peak.",
+    },
+    Preset {
+        slug: "openrouter",
+        display_name: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        auth_kind: "bearer",
+        extra_headers_hint: "HTTP-Referer: https://your-site.example\nX-Title: llm-router",
+        model_hints: &[],
+        note: "Lấy giá từ GET /api/v1/models: pricing.prompt × 1e12 = micro-USD/1M token.",
+    },
+    Preset {
+        slug: "commandcode",
+        display_name: "Command Code",
+        base_url: "https://api.commandcode.ai/provider/v1",
+        auth_kind: "bearer",
+        extra_headers_hint: "",
+        model_hints: &[],
+        note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages).",
+    },
+    Preset {
+        slug: "ollama",
+        display_name: "Ollama (local)",
+        base_url: "http://localhost:11434/v1",
+        auth_kind: "none",
+        extra_headers_hint: "",
+        model_hints: &[],
+        note: "Không cần key. Trong Docker dùng http://host.docker.internal:11434/v1 + extra_hosts host-gateway.",
+    },
+];
+
+/// Upstream model ids worth suggesting from a `GET /models` payload (T2.15).
+///
+/// Command Code publishes `supported_endpoints` per model and 12 of its models
+/// (the `claude-*` group) only speak Anthropic's `/messages`, which this router
+/// does not translate. Suggesting them would hand the admin an alias that always
+/// fails, so a model is dropped only when it explicitly lists endpoints and
+/// `/chat/completions` is not among them. Upstreams that publish no
+/// `supported_endpoints` (OpenRouter, DeepSeek) keep every model.
+pub fn suggestable_models(payload: &serde_json::Value) -> Vec<String> {
+    let Some(data) = payload.get("data").and_then(|data| data.as_array()) else {
+        return Vec::new();
+    };
+    data.iter()
+        .filter(|model| {
+            let endpoints = model.get("supported_endpoints").and_then(|e| e.as_array());
+            match endpoints {
+                // No list published → the router cannot know, so keep it.
+                None => true,
+                Some(list) => list
+                    .iter()
+                    .filter_map(|endpoint| endpoint.as_str())
+                    .any(|endpoint| endpoint == "/chat/completions"),
+            }
+        })
+        .filter_map(|model| model.get("id").and_then(|id| id.as_str()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Resolve a `?preset=`/form value. Unknown or absent ids fall back to the
+/// default (DeepSeek) instead of erroring — a bookmarked form must still load.
+pub fn preset_by_slug(slug: &str) -> &'static Preset {
+    let wanted = slug.trim().to_ascii_lowercase();
+    PRESETS
+        .iter()
+        .find(|preset| preset.slug == wanted)
+        .unwrap_or(&PRESETS[0])
+}
+
+// ---------------------------------------------------------------------------
+// Validation (pure, unit-tested)
+// ---------------------------------------------------------------------------
+
+/// The values a provider form can hold, after validation and normalisation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderInput {
+    pub name: String,
+    pub display_name: String,
+    pub base_url: String,
+    /// `None` (or empty) means "no upstream key" — legal for Ollama.
+    pub api_key: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Lowercase slug used as `provider.name` and `owned_by` in `/v1/models`.
+pub fn validate_slug(raw: &str) -> Result<String, String> {
+    let slug = raw.trim().to_ascii_lowercase();
+    if slug.is_empty() {
+        return Err("Tên (slug) không được để trống.".to_string());
+    }
+    if slug.len() > 40 {
+        return Err("Tên (slug) tối đa 40 ký tự.".to_string());
+    }
+    if !slug
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(
+            "Tên (slug) chỉ dùng chữ thường a-z, số 0-9, '-' và '_' (dùng cho owned_by trong /v1/models)."
+                .to_string(),
+        );
+    }
+    if !slug
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        return Err("Tên (slug) phải bắt đầu bằng chữ thường hoặc số.".to_string());
+    }
+    Ok(slug)
+}
+
+/// Normalise `base_url`: absolute http(s), no query/fragment, no trailing slash.
+///
+/// `https` is required for public hosts. Plain `http` is allowed **without** any
+/// env switch only for addresses that cannot leave the machine or the local
+/// network — Ollama's own default is `http://localhost:11434/v1`, and forcing
+/// `ROUTER_ALLOW_INSECURE_UPSTREAM=1` on for it would also open plain http to
+/// every public host (`docs/providers.md §3.1`):
+///
+/// * loopback literals `127.0.0.0/8`, `::1`;
+/// * RFC1918 `10/8`, `172.16/12`, `192.168/16`, CGNAT `100.64/10`, link-local
+///   `169.254/16` + `fe80::/10`, IPv6 ULA `fc00::/7`;
+/// * the conventional names `localhost`, `*.localhost`,
+///   `host.docker.internal`.
+///
+/// Everything else over `http` is refused unless the switch is on. No DNS
+/// resolution happens here: a *name* that merely resolves to a private address
+/// (`10.0.0.5.example.com`) stays refused, so validation cannot be used as a
+/// DNS-rebinding oracle.
+pub fn validate_base_url(raw: &str, allow_insecure: bool) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Base URL không được để trống.".to_string());
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|_| {
+        "Base URL không phải URL hợp lệ (ví dụ: https://api.deepseek.com/v1).".to_string()
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(
+            "Base URL phải dùng http:// hoặc https:// (upstream OpenAI-compatible).".to_string(),
+        );
+    }
+    if url.host_str().unwrap_or_default().is_empty() {
+        return Err("Base URL thiếu host.".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("Base URL không được chứa query string hoặc fragment.".to_string());
+    }
+    if url.scheme() == "http" && !allow_insecure && !is_local_upstream_host(&url) {
+        return Err(format!(
+            "Base URL http:// tới host công khai '{host}' bị từ chối: key upstream sẽ đi trên kết nối \
+             không mã hoá. Dùng https://, hoặc bật ROUTER_ALLOW_INSECURE_UPSTREAM=1 nếu đây là \
+             upstream công khai nội bộ mà bạn chấp nhận. http:// tới loopback, IP private literal \
+             (10/8, 172.16/12, 192.168/16) và host.docker.internal thì luôn được phép.",
+            host = url.host_str().unwrap_or_default()
+        ));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// Whether an `http://` `base_url` stays inside the machine / local network.
+///
+/// Deliberately literal-only: no DNS lookup, so a public name that resolves to a
+/// private address is still refused.
+pub fn is_local_upstream_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host == "host.docker.internal" {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                // CGNAT 100.64.0.0/10 (what some tailnets hand out).
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                // Unique local fc00::/7.
+                || (first & 0xfe00) == 0xfc00
+                // Link-local fe80::/10.
+                || (first & 0xffc0) == 0xfe80
+                // IPv4-mapped 127.0.0.0/8 and 10/8 etc.
+                || v6.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local()
+                })
+        }
+        Err(_) => false,
+    }
+}
+
+fn has_control_chars(value: &str) -> bool {
+    value.chars().any(|c| c.is_control() && c != '\t')
+}
+
+/// Parse the `Name: value` header textarea. Blank lines and `#` comments are
+/// ignored; duplicates (case-insensitive) and router-owned headers are refused.
+pub fn parse_extra_headers(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (index, line) in raw.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(format!(
+                "Dòng {} của header phụ không đúng dạng 'Tên-Header: giá trị'.",
+                index + 1
+            ));
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || value.is_empty() {
+            return Err(format!(
+                "Dòng {} của header phụ thiếu tên hoặc giá trị.",
+                index + 1
+            ));
+        }
+        if name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!(
+                "Tên header phụ ở dòng {} không hợp lệ (chỉ a-z, A-Z, 0-9, '-', '_').",
+                index + 1
+            ));
+        }
+        let lower = name.to_ascii_lowercase();
+        if FORBIDDEN_HEADERS.contains(&lower.as_str()) {
+            return Err(format!(
+                "Header '{name}' do router quản lý — không đặt được trong header phụ."
+            ));
+        }
+        if has_control_chars(value) {
+            return Err(format!("Giá trị header '{name}' chứa ký tự điều khiển."));
+        }
+        if out
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("Header '{name}' bị khai báo hai lần."));
+        }
+        out.push((name.to_string(), value.to_string()));
+    }
+    Ok(out)
+}
+
+/// Validate a submitted provider form.
+pub fn validate_provider(
+    raw: &ProviderForm,
+    allow_insecure: bool,
+) -> Result<ProviderInput, String> {
+    let name = validate_slug(&raw.name)?;
+    let display_name = raw.display_name.trim().to_string();
+    if display_name.is_empty() {
+        return Err("Tên hiển thị không được để trống.".to_string());
+    }
+    if display_name.chars().count() > 80 {
+        return Err("Tên hiển thị tối đa 80 ký tự.".to_string());
+    }
+    let base_url = validate_base_url(&raw.base_url, allow_insecure)?;
+    let key = raw.api_key.trim();
+    if has_control_chars(key) {
+        return Err("Key upstream chứa ký tự điều khiển (xuống dòng?) — kiểm tra lại.".to_string());
+    }
+    let headers = parse_extra_headers(&raw.extra_headers)?;
+    Ok(ProviderInput {
+        name,
+        display_name,
+        base_url,
+        api_key: (!key.is_empty()).then(|| key.to_string()),
+        headers,
+    })
+}
+
+fn static_header_names(json: &str) -> Vec<String> {
+    serde_json::from_str::<BTreeMap<String, String>>(json)
+        .map(|map| map.into_keys().collect())
+        .unwrap_or_default()
+}
+
+fn seal_headers(
+    state: &AppState,
+    provider_uid: &str,
+    headers: &[(String, String)],
+) -> Result<String, AdminError> {
+    let mut sealed = BTreeMap::new();
+    for (name, value) in headers {
+        let bound = crypto::aad_header(provider_uid, name);
+        let cipher = crypto::seal(&state.master_key, &bound, value.as_bytes())
+            .map_err(|e| AdminError::Internal(format!("cannot seal header {name}: {e}")))?;
+        sealed.insert(name.clone(), cipher);
+    }
+    serde_json::to_string(&sealed)
+        .map_err(|e| AdminError::Internal(format!("cannot serialise extra headers: {e}")))
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "providers/list.html")]
+struct ListTemplate {
+    base: Base,
+    providers: Vec<ProviderRow>,
+}
+
+#[derive(Template)]
+#[template(path = "providers/form.html")]
+struct FormTemplate {
+    base: Base,
+    is_new: bool,
+    provider_id: i64,
+    /// Selected preset and the whole list, for the "điền sẵn" dropdown.
+    presets: &'static [Preset],
+    selected_preset: String,
+    preset_note: String,
+    model_hints: String,
+    headers_hint: String,
+    auth_kind: String,
+    name: String,
+    display_name: String,
+    base_url: String,
+    key_hint: String,
+    extra_header_names: String,
+    /// Never pre-filled: the form only accepts a *replacement* set of headers.
+    extra_headers_text: String,
+    error: String,
+    live_aliases: i64,
+}
+
+/// Fields every provider page passes to `FormTemplate`, preset included.
+struct FormSeed {
+    presets: &'static [Preset],
+    selected_preset: String,
+    preset_note: String,
+    model_hints: String,
+    headers_hint: String,
+    auth_kind: String,
+}
+
+impl FormSeed {
+    fn from_preset(preset: &'static Preset, note: Option<String>) -> Self {
+        Self {
+            presets: &PRESETS,
+            selected_preset: preset.slug.to_string(),
+            preset_note: note.unwrap_or_else(|| preset.note.to_string()),
+            model_hints: preset.model_hints.join(", "),
+            headers_hint: preset.extra_headers_hint.to_string(),
+            auth_kind: preset.auth_kind.to_string(),
+        }
+    }
+
+    /// Seed for an existing provider: no preset is selected, because the row is
+    /// the source of truth and the select must not claim it came from one.
+    fn for_existing(row: &ProviderRow) -> Self {
+        Self {
+            presets: &PRESETS,
+            selected_preset: "custom".to_string(),
+            preset_note: String::new(),
+            model_hints: String::new(),
+            headers_hint: String::new(),
+            auth_kind: row.auth_kind.clone(),
+        }
+    }
+}
+
+impl FormTemplate {
+    fn new_page(base: Base, seed: FormSeed) -> Self {
+        Self {
+            base,
+            is_new: true,
+            provider_id: 0,
+            presets: seed.presets,
+            selected_preset: seed.selected_preset,
+            preset_note: seed.preset_note,
+            model_hints: seed.model_hints,
+            headers_hint: seed.headers_hint,
+            auth_kind: seed.auth_kind,
+            name: String::new(),
+            display_name: String::new(),
+            base_url: String::new(),
+            key_hint: String::new(),
+            extra_header_names: String::new(),
+            extra_headers_text: String::new(),
+            error: String::new(),
+            live_aliases: 0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Forms
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ProviderForm {
+    #[serde(rename = "_csrf", default)]
+    pub csrf: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub extra_headers: String,
+    /// Checkbox "xoá key" on the edit form: turn a keyed provider keyless.
+    #[serde(default)]
+    pub remove_key: String,
+    /// Which preset the admin picked. Only used to re-render the form — it is
+    /// never stored and never affects the created row (T2.12).
+    #[serde(default)]
+    pub preset: String,
+}
+
+impl ProviderForm {
+    /// Whether the "xoá key" checkbox was ticked. Browsers send `on` for a
+    /// checked box and omit it entirely when unchecked, but a hand-written POST
+    /// may send any value, so treat only explicit falsy strings as "no".
+    pub fn remove_key_flag(&self) -> bool {
+        !matches!(
+            self.remove_key.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "off" | "false"
+        )
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct IdForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+}
+
+// ---------------------------------------------------------------------------
+// GET /providers
+// ---------------------------------------------------------------------------
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AdminError> {
+    let providers =
+        sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+            .fetch_all(&state.pool)
+            .await?;
+
+    let base = Base::load(
+        &state,
+        &session,
+        Nav::Providers,
+        view::flash_from(&query).to_string(),
+    )
+    .await;
+    Ok(Html(ListTemplate { base, providers }.render()?).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /providers/new
+// ---------------------------------------------------------------------------
+
+async fn new_form(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AdminError> {
+    let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
+    let preset = preset_by_slug(query.get("preset").map(String::as_str).unwrap_or_default());
+    // A preset only pre-fills the form; the admin can override every field and
+    // saving creates an ordinary `provider` row.
+    let mut template = FormTemplate::new_page(base, FormSeed::from_preset(preset, None));
+    template.name = preset.slug.to_string();
+    template.display_name = preset.display_name.to_string();
+    template.base_url = preset.base_url.to_string();
+    template.headers_hint = preset.extra_headers_hint.to_string();
+    Ok(Html(template.render()?).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// POST /providers
+// ---------------------------------------------------------------------------
+
+async fn create(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Form(form): Form<ProviderForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+
+    let input = match validate_provider(&form, state.config.allow_insecure_upstream) {
+        Ok(input) => input,
+        Err(message) => return form_error(&state, &session, None, form, message).await,
+    };
+
+    // The uid is generated *before* the insert because it is the AAD of the
+    // sealed key (`docs/spec.md §6.1`): the autoincrement id does not exist yet.
+    let uid = Uuid::now_v7().to_string();
+
+    // No key (Ollama) is `auth_kind='none'` with the three key columns empty —
+    // the marker the proxy and the connectivity test read as "do not send
+    // Authorization". The triggers in 0002 reject any half-set combination.
+    let auth_kind = if input.api_key.is_some() {
+        "bearer"
+    } else {
+        "none"
+    };
+    let (cipher, last4, fingerprint) = match input.api_key.as_deref() {
+        Some(key) => {
+            let bound = crypto::aad(&uid, "api_key");
+            let cipher = crypto::seal(&state.master_key, &bound, key.as_bytes())
+                .map_err(|e| AdminError::Internal(format!("cannot seal the upstream key: {e}")))?;
+            (cipher, tail4(key), crypto::blake3_hex(key))
+        }
+        None => (String::new(), String::new(), String::new()),
+    };
+
+    let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
+    let now = now_ms();
+
+    let result = sqlx::query(
+        "INSERT INTO provider \
+            (uid, name, display_name, base_url, auth_kind, api_key_cipher, api_key_last4, \
+             api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?10, ?5, ?6, ?7, ?8, 1, ?9, ?9)",
+    )
+    .bind(&uid)
+    .bind(&input.name)
+    .bind(&input.display_name)
+    .bind(&input.base_url)
+    .bind(&cipher)
+    .bind(&last4)
+    .bind(&fingerprint)
+    .bind(&extra_headers_json)
+    .bind(now)
+    .bind(auth_kind)
+    .execute(&state.pool)
+    .await;
+
+    match result {
+        Ok(_) => {
+            tracing::info!(
+                provider = %input.name,
+                base_url = %input.base_url,
+                auth_kind,
+                has_key = input.api_key.is_some(),
+                "provider created"
+            );
+            Ok(crate::admin::redirect(
+                "/providers?ok=provider_created",
+                Vec::new(),
+            ))
+        }
+        Err(err) if is_unique_violation(&err) => Ok(form_error(
+            &state,
+            &session,
+            None,
+            form,
+            "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
+        )
+        .await?),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .map(|db| db.message().to_ascii_lowercase().contains("unique"))
+        .unwrap_or(false)
+}
+
+/// Last four characters of a key, for display only.
+fn tail4(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let start = chars.len().saturating_sub(4);
+    chars[start..].iter().collect()
+}
+
+async fn form_error(
+    state: &AppState,
+    session: &AdminSession,
+    existing: Option<&ProviderRow>,
+    form: ProviderForm,
+    message: String,
+) -> Result<Response, AdminError> {
+    let base = Base::load(state, session, Nav::Providers, String::new()).await;
+    let template = match existing {
+        Some(row) => {
+            let seed = FormSeed::for_existing(row);
+            FormTemplate {
+                base,
+                is_new: false,
+                provider_id: row.id,
+                presets: seed.presets,
+                selected_preset: seed.selected_preset,
+                preset_note: seed.preset_note,
+                model_hints: seed.model_hints,
+                headers_hint: form.extra_headers.clone(),
+                auth_kind: seed.auth_kind,
+                name: form.name,
+                display_name: form.display_name,
+                base_url: form.base_url,
+                key_hint: row.masked_key(),
+                extra_header_names: row.header_names(),
+                extra_headers_text: form.extra_headers,
+                error: message,
+                live_aliases: row.live_aliases,
+            }
+        }
+        None => {
+            // Re-render with what the admin typed, but keep the preset they had
+            // picked so the note and model hints do not silently switch.
+            let preset = preset_by_slug(&form.preset);
+            let mut seed = FormSeed::from_preset(preset, None);
+            seed.selected_preset = if form.preset.trim().is_empty() {
+                preset.slug.to_string()
+            } else {
+                form.preset.trim().to_ascii_lowercase()
+            };
+            FormTemplate {
+                base,
+                is_new: true,
+                provider_id: 0,
+                presets: seed.presets,
+                selected_preset: seed.selected_preset,
+                preset_note: seed.preset_note,
+                model_hints: seed.model_hints,
+                headers_hint: form.extra_headers.clone(),
+                auth_kind: match form.api_key.trim().is_empty() {
+                    true => "none".to_string(),
+                    false => "bearer".to_string(),
+                },
+                name: form.name,
+                display_name: form.display_name,
+                base_url: form.base_url,
+                key_hint: String::new(),
+                extra_header_names: String::new(),
+                extra_headers_text: form.extra_headers,
+                error: message,
+                live_aliases: 0,
+            }
+        }
+    };
+    Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /providers/{id}
+// ---------------------------------------------------------------------------
+
+async fn edit_form(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+) -> Result<Response, AdminError> {
+    let row = load_provider(&state, id).await?;
+    let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
+    // Read the derived display values before the plain fields are moved into the
+    // template struct.
+    let key_hint = row.masked_key();
+    let extra_header_names = row.header_names();
+    let seed = FormSeed::for_existing(&row);
+    let template = FormTemplate {
+        base,
+        is_new: false,
+        provider_id: row.id,
+        presets: seed.presets,
+        selected_preset: seed.selected_preset,
+        preset_note: seed.preset_note,
+        model_hints: seed.model_hints,
+        headers_hint: seed.headers_hint,
+        auth_kind: seed.auth_kind,
+        name: row.name,
+        display_name: row.display_name,
+        base_url: row.base_url,
+        key_hint,
+        extra_header_names,
+        extra_headers_text: String::new(),
+        error: String::new(),
+        live_aliases: row.live_aliases,
+    };
+    Ok(Html(template.render()?).into_response())
+}
+// ---------------------------------------------------------------------------
+// POST /providers/{id}
+// ---------------------------------------------------------------------------
+
+async fn update(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<ProviderForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let existing = load_provider(&state, id).await?;
+
+    let input = match validate_provider(&form, state.config.allow_insecure_upstream) {
+        Ok(input) => input,
+        Err(message) => return form_error(&state, &session, Some(&existing), form, message).await,
+    };
+
+    // Three intents on this form, and they must not be ambiguous:
+    //   "xoá key" ticked            → the provider becomes keyless (all NULL);
+    //   key field filled            → replace the sealed key;
+    //   key field empty, no tick    → keep the stored value untouched (AC-4): the
+    //                                 AAD is the provider uid, which never changes.
+    let remove_key = form.remove_key_flag();
+    if remove_key && input.api_key.is_some() {
+        return form_error(
+            &state,
+            &session,
+            Some(&existing),
+            form,
+            "Chọn 'xoá key' và nhập key mới cùng lúc là mâu thuẫn — bỏ tick hoặc bỏ trống ô key."
+                .to_string(),
+        )
+        .await;
+    }
+
+    let (auth_kind, cipher, last4, fingerprint) = if remove_key {
+        ("none", String::new(), String::new(), String::new())
+    } else {
+        match input.api_key.as_deref() {
+            Some(key) => {
+                let bound = crypto::aad(&existing.uid, "api_key");
+                let cipher =
+                    crypto::seal(&state.master_key, &bound, key.as_bytes()).map_err(|e| {
+                        AdminError::Internal(format!("cannot seal the upstream key: {e}"))
+                    })?;
+                ("bearer", cipher, tail4(key), crypto::blake3_hex(key))
+            }
+            // Empty field, no tick: keep the stored key *and* its kind. A
+            // keyless provider stays keyless instead of being forced to bearer.
+            None => (
+                existing.auth_kind.as_str(),
+                existing.api_key_cipher.clone(),
+                existing.api_key_last4.clone(),
+                existing.api_key_fingerprint.clone(),
+            ),
+        }
+    };
+
+    // Same rule for the static headers: an empty textarea keeps the encrypted
+    // set, a non-empty one replaces it (and re-seals every value).
+    let extra_headers_json = if input.headers.is_empty() {
+        existing.extra_headers_json.clone()
+    } else {
+        seal_headers(&state, &existing.uid, &input.headers)?
+    };
+
+    let result = sqlx::query(
+        "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
+                auth_kind = ?10, api_key_cipher = ?5, api_key_last4 = ?6, \
+                api_key_fingerprint = ?7, extra_headers_json = ?8, updated_at = ?9 \
+          WHERE id = ?1 AND archived_at IS NULL",
+    )
+    .bind(existing.id)
+    .bind(&input.name)
+    .bind(&input.display_name)
+    .bind(&input.base_url)
+    .bind(&cipher)
+    .bind(&last4)
+    .bind(&fingerprint)
+    .bind(&extra_headers_json)
+    .bind(now_ms())
+    .bind(auth_kind)
+    .execute(&state.pool)
+    .await;
+
+    match result {
+        Ok(done) if done.rows_affected() == 0 => Ok(crate::admin::redirect(
+            "/providers?err=provider_not_found",
+            Vec::new(),
+        )),
+        Ok(_) => {
+            tracing::info!(
+                provider_id = existing.id,
+                key_replaced = input.api_key.is_some(),
+                key_removed = remove_key,
+                "provider updated"
+            );
+            Ok(crate::admin::redirect(
+                "/providers?ok=provider_updated",
+                Vec::new(),
+            ))
+        }
+        Err(err) if is_unique_violation(&err) => Ok(form_error(
+            &state,
+            &session,
+            Some(&existing),
+            form,
+            "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
+        )
+        .await?),
+        Err(err) => Err(err.into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// POST /providers/{id}/toggle
+// ---------------------------------------------------------------------------
+
+async fn toggle(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let done = sqlx::query(
+        "UPDATE provider SET enabled = 1 - enabled, updated_at = ?2 \
+          WHERE id = ?1 AND archived_at IS NULL",
+    )
+    .bind(id)
+    .bind(now_ms())
+    .execute(&state.pool)
+    .await?;
+
+    if done.rows_affected() == 0 {
+        return Err(AdminError::NotFound(
+            "Provider không tồn tại hoặc đã bị archive.".to_string(),
+        ));
+    }
+    Ok(crate::admin::redirect(
+        "/providers?ok=provider_toggled",
+        Vec::new(),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// POST /providers/{id}/archive
+// ---------------------------------------------------------------------------
+
+async fn archive(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+
+    // AC-5: a provider that still routes live aliases cannot be archived — the
+    // client would get `model_not_found` for traffic that used to work.
+    if row.live_aliases > 0 {
+        return Err(AdminError::BadRequest(format!(
+            "Không archive được provider '{}': còn {} alias đang hoạt động trỏ tới nó. \
+             Archive các alias đó trước (trang Model alias).",
+            row.name, row.live_aliases
+        )));
+    }
+
+    sqlx::query("UPDATE provider SET archived_at = ?2, updated_at = ?2 WHERE id = ?1")
+        .bind(row.id)
+        .bind(now_ms())
+        .execute(&state.pool)
+        .await?;
+
+    tracing::info!(provider_id = row.id, provider = %row.name, "provider archived");
+    Ok(crate::admin::redirect(
+        "/providers?ok=provider_archived",
+        Vec::new(),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// POST /providers/{id}/test
+// ---------------------------------------------------------------------------
+
+/// Result codes of the connectivity probe (`docs/api.md §2`, T2 AC-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    Ok,
+    Unauthorized,
+    Unreachable,
+}
+
+impl ProbeOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProbeOutcome::Ok => "ok",
+            ProbeOutcome::Unauthorized => "unauthorized",
+            ProbeOutcome::Unreachable => "unreachable",
+        }
+    }
+}
+
+/// Map an upstream `GET {base_url}/models` status to the three documented
+/// outcomes.
+pub fn classify_probe(status: u16) -> ProbeOutcome {
+    match status {
+        200..=299 => ProbeOutcome::Ok,
+        401 | 403 => ProbeOutcome::Unauthorized,
+        _ => ProbeOutcome::Unreachable,
+    }
+}
+
+async fn test_connectivity(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+
+    let started = Instant::now();
+    let (outcome, detail) = probe_upstream(&state, &row).await;
+    let elapsed_ms = started.elapsed().as_millis();
+
+    // T2.14: OpenRouter and Command Code answer `GET /models` with 200 while
+    // sending **no** credentials, so a 2xx does not prove the key is valid. Say
+    // so instead of promising more than this check can deliver — and never fire
+    // a real chat request here (it costs money and is not idempotent).
+    let warning = match (outcome, row.has_key()) {
+        (ProbeOutcome::Ok, true) => PUBLIC_MODELS_WARNING,
+        _ => "",
+    };
+
+    tracing::info!(
+        provider_id = row.id,
+        provider = %row.name,
+        result = outcome.as_str(),
+        elapsed_ms = elapsed_ms as u64,
+        "provider connectivity probe"
+    );
+
+    // The response carries the outcome and the upstream status only — never the
+    // key, never the decrypted headers.
+    let (class, label) = match outcome {
+        ProbeOutcome::Ok => ("badge ok", "kết nối OK"),
+        ProbeOutcome::Unauthorized => ("badge warn", "upstream từ chối key (401/403)"),
+        ProbeOutcome::Unreachable => ("badge danger", "không tới được upstream"),
+    };
+    let mut html = format!(
+        "<span class=\"{class}\" data-result=\"{result}\">{label} · {detail} · {elapsed_ms} ms</span>",
+        result = outcome.as_str()
+    );
+    if !warning.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"footnote warn-note\" data-warning=\"public-models\">{warning}</div>"
+        ));
+    }
+
+    let mut response = Html(html).into_response();
+    if let Ok(value) = axum::http::HeaderValue::from_str(outcome.as_str()) {
+        response
+            .headers_mut()
+            .insert("x-provider-test-result", value);
+    }
+    Ok(response)
+}
+
+async fn probe_upstream(state: &AppState, row: &ProviderRow) -> (ProbeOutcome, String) {
+    let mut request = state
+        .http
+        .get(format!("{}/models", row.base_url))
+        .timeout(PROBE_TIMEOUT);
+
+    // `auth_kind='none'` means the upstream takes no credentials at all: sending
+    // an empty `Authorization: Bearer ` would be worse than sending nothing
+    // (T2.10).
+    if row.has_key() {
+        let stored = row.api_key_cipher.as_str();
+        let bound = crypto::aad(&row.uid, "api_key");
+        match crypto::open(&state.master_key, &bound, stored) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(key) => {
+                    request = request.bearer_auth(key);
+                }
+                Err(err) => {
+                    tracing::error!(provider_id = row.id, error = %err, "stored upstream key is not UTF-8");
+                    return (
+                        ProbeOutcome::Unreachable,
+                        "không giải mã được key đã lưu".to_string(),
+                    );
+                }
+            },
+            Err(err) => {
+                tracing::error!(
+                    provider_id = row.id,
+                    error = %err,
+                    "cannot decrypt the stored upstream key (wrong ROUTER_MASTER_KEY?)"
+                );
+                return (
+                    ProbeOutcome::Unreachable,
+                    "không giải mã được key đã lưu".to_string(),
+                );
+            }
+        }
+    }
+
+    // Static provider headers (OpenRouter attribution, etc.) are sealed per
+    // value; a value that cannot be decrypted aborts the probe instead of
+    // silently sending a partial header set.
+    match decrypt_headers(state, row) {
+        Ok(headers) => {
+            for (name, value) in headers {
+                if let (Ok(name), Ok(value)) = (
+                    axum::http::HeaderName::try_from(name.as_str()),
+                    axum::http::HeaderValue::from_str(&value),
+                ) {
+                    request = request.header(name, value);
+                }
+            }
+        }
+        Err(detail) => return (ProbeOutcome::Unreachable, detail),
+    }
+
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let outcome = classify_probe(status);
+            (outcome, format!("HTTP {status}"))
+        }
+        Err(err) => {
+            let kind = if err.is_timeout() {
+                "timeout"
+            } else if err.is_connect() {
+                "connect"
+            } else {
+                "request"
+            };
+            tracing::warn!(provider_id = row.id, error = %err, "provider probe failed");
+            (ProbeOutcome::Unreachable, format!("lỗi {kind}"))
+        }
+    }
+}
+
+fn decrypt_headers(state: &AppState, row: &ProviderRow) -> Result<Vec<(String, String)>, String> {
+    let sealed: BTreeMap<String, String> =
+        serde_json::from_str(&row.extra_headers_json).unwrap_or_default();
+    let mut out = Vec::with_capacity(sealed.len());
+    for (name, cipher) in sealed {
+        let bound = crypto::aad_header(&row.uid, &name);
+        let bytes = crypto::open(&state.master_key, &bound, &cipher).map_err(|err| {
+            tracing::error!(provider_id = row.id, header = %name, error = %err, "cannot decrypt a static header");
+            format!("không giải mã được header {name}")
+        })?;
+        let value =
+            String::from_utf8(bytes).map_err(|_| format!("header {name} không phải UTF-8"))?;
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(name: &str, base_url: &str) -> ProviderForm {
+        ProviderForm {
+            csrf: "csrf".into(),
+            name: name.into(),
+            display_name: "Test provider".into(),
+            base_url: base_url.into(),
+            api_key: "  sk-upstream-test-key-1234  ".into(),
+            extra_headers: String::new(),
+            remove_key: String::new(),
+            preset: String::new(),
+        }
+    }
+
+    #[test]
+    fn slug_is_normalised_and_validated() {
+        assert_eq!(validate_slug(" DeepSeek ").unwrap(), "deepseek");
+        assert_eq!(validate_slug("or-2_x").unwrap(), "or-2_x");
+        assert!(validate_slug("").is_err());
+        assert!(validate_slug("bad slug").is_err());
+        assert!(validate_slug("-leading").is_err());
+        assert!(validate_slug(&"a".repeat(41)).is_err());
+        assert!(validate_slug("có-dấu").is_err());
+    }
+
+    /// T2.13 / `docs/providers.md §3.1`: `http://` is fine for loopback,
+    /// `host.docker.internal` and RFC1918 literals; a public host needs https
+    /// unless `ROUTER_ALLOW_INSECURE_UPSTREAM=1`.
+    #[test]
+    fn base_url_follows_the_documented_http_rules() {
+        // Row 1: https, trailing slash normalised away.
+        assert_eq!(
+            validate_base_url("https://api.deepseek.com/v1/", false).unwrap(),
+            "https://api.deepseek.com/v1"
+        );
+
+        // Rows 2-7: plain http to a local address, **without** the env switch.
+        for allowed in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://[::1]:11434/v1",
+            "http://host.docker.internal:11434/v1",
+            "http://10.0.0.5:8000/v1",
+            "http://192.168.1.9:8000/v1",
+            "http://172.16.4.2:8000/v1",
+        ] {
+            assert_eq!(
+                validate_base_url(allowed, false).unwrap(),
+                allowed,
+                "{allowed} must be allowed without ROUTER_ALLOW_INSECURE_UPSTREAM"
+            );
+        }
+
+        // Row 8: a public host over http needs the switch, and the message has
+        // to name it — that is the only hint the admin gets.
+        let err = validate_base_url("http://api.example.com/v1", false).unwrap_err();
+        assert!(
+            err.contains("ROUTER_ALLOW_INSECURE_UPSTREAM"),
+            "the message must name the env var: {err}"
+        );
+        assert_eq!(
+            validate_base_url("http://api.example.com/v1", true).unwrap(),
+            "http://api.example.com/v1"
+        );
+
+        // Row 9: a *name* that merely resolves to a private address stays
+        // refused — validation never resolves DNS.
+        assert!(validate_base_url("http://10.0.0.5.example.com/v1", false).is_err());
+
+        // Row 10-11: wrong scheme, query/fragment.
+        assert!(validate_base_url("ftp://example.com", true).is_err());
+        assert!(validate_base_url("https://example.com/v1?x=1", false).is_err());
+        assert!(validate_base_url("https://example.com/v1#frag", false).is_err());
+
+        // Degenerate input never panics.
+        assert!(validate_base_url("not a url", true).is_err());
+        assert!(validate_base_url("  ", true).is_err());
+        assert!(validate_base_url("http://", true).is_err());
+    }
+
+    /// The private-address classifier is what lets Ollama work out of the box,
+    /// so its edges are worth pinning down.
+    #[test]
+    fn local_host_detection_covers_the_documented_ranges() {
+        let local = |raw: &str| is_local_upstream_host(&reqwest::Url::parse(raw).unwrap());
+
+        for yes in [
+            "http://localhost:1/v1",
+            "http://api.localhost/v1",
+            "http://host.docker.internal:11434/v1",
+            "http://127.0.0.1/v1",
+            "http://127.1.2.3/v1",
+            "http://10.255.255.254/v1",
+            "http://172.16.0.1/v1",
+            "http://172.31.255.254/v1",
+            "http://192.168.0.1/v1",
+            "http://169.254.1.1/v1",
+            "http://100.100.1.1/v1",
+            "http://[::1]/v1",
+            "http://[fc00::1]/v1",
+            "http://[fe80::1]/v1",
+            "http://[::ffff:127.0.0.1]/v1",
+        ] {
+            assert!(local(yes), "{yes} must count as local");
+        }
+
+        for no in [
+            "http://api.example.com/v1",
+            "http://172.15.0.1/v1",
+            "http://172.32.0.1/v1",
+            "http://8.8.8.8/v1",
+            "http://100.200.1.1/v1",
+            "http://[2001:db8::1]/v1",
+            // Only the literal `host.docker.internal`, not a lookalike.
+            "http://host.docker.internal.evil.test/v1",
+        ] {
+            assert!(!local(no), "{no} must not count as local");
+        }
+    }
+
+    #[test]
+    fn extra_headers_parse_and_reject_bad_input() {
+        let parsed = parse_extra_headers(
+            "X-Title: llm-router\n\n# comment\nHTTP-Referer: https://example.com\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("X-Title".to_string(), "llm-router".to_string()),
+                (
+                    "HTTP-Referer".to_string(),
+                    "https://example.com".to_string()
+                ),
+            ]
+        );
+        assert!(parse_extra_headers("no colon here").is_err());
+        assert!(parse_extra_headers("X-Title:").is_err());
+        assert!(parse_extra_headers("Authorization: Bearer x").is_err());
+        assert!(parse_extra_headers("X-A: 1\nx-a: 2").is_err());
+        assert!(parse_extra_headers("Bad Name: 1").is_err());
+        assert!(parse_extra_headers("X-A: line\nX-B: bad\rvalue").is_err());
+    }
+
+    #[test]
+    fn provider_form_trims_the_key_and_allows_empty() {
+        let mut f = form("ok-provider", "https://example.com/v1");
+        let input = validate_provider(&f, false).unwrap();
+        assert_eq!(input.api_key.as_deref(), Some("sk-upstream-test-key-1234"));
+
+        f.name = "ollama".into();
+        f.api_key = "   ".into();
+        let input = validate_provider(&f, false).unwrap();
+        assert_eq!(input.api_key, None, "empty key must stay optional");
+
+        f.api_key = "key\nwith-newline".into();
+        assert!(validate_provider(&f, false).is_err());
+    }
+
+    #[test]
+    fn tail4_takes_last_four_chars_safely() {
+        assert_eq!(tail4("sk-upstream-test-key-1234"), "1234");
+        assert_eq!(tail4("ab"), "ab");
+        assert_eq!(tail4(""), "");
+    }
+
+    #[test]
+    fn probe_classification_matches_the_contract() {
+        assert_eq!(classify_probe(200), ProbeOutcome::Ok);
+        assert_eq!(classify_probe(204), ProbeOutcome::Ok);
+        assert_eq!(classify_probe(401), ProbeOutcome::Unauthorized);
+        assert_eq!(classify_probe(403), ProbeOutcome::Unauthorized);
+        assert_eq!(classify_probe(404), ProbeOutcome::Unreachable);
+        assert_eq!(classify_probe(500), ProbeOutcome::Unreachable);
+    }
+
+    #[test]
+    fn header_names_are_readable_but_values_are_not_exposed() {
+        let row = ProviderRow {
+            id: 1,
+            uid: "uid".into(),
+            name: "p".into(),
+            display_name: "P".into(),
+            base_url: "https://example.com/v1".into(),
+            auth_kind: "bearer".into(),
+            api_key_cipher: "v1:abcdef".into(),
+            api_key_last4: "9f2c".into(),
+            api_key_fingerprint: "deadbeef".into(),
+            extra_headers_json: r#"{"X-Title":"v1:secret"}"#.into(),
+            enabled: 1,
+            created_at: 0,
+            updated_at: 0,
+            live_aliases: 0,
+        };
+        assert!(row.has_key());
+        assert_eq!(row.masked_key(), "…9f2c");
+        assert_eq!(row.header_names(), "X-Title");
+        assert!(!row.masked_key().contains("abcdef"));
+    }
+}
