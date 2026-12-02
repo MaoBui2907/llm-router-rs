@@ -67,7 +67,7 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | POST | `/models/:id/toggle`, `/models/:id/archive` | |
 | GET | `/keys` | danh sách key: label, `hint`, quota dùng/hạn mức, kỳ, rpm, hết hạn, lần dùng cuối |
 | GET | `/keys/new`, `POST /keys` | tạo key → trang kết quả hiện **plaintext một lần** + nút copy; refresh không hiện lại (plaintext không nằm trong DB/URL/log) |
-| GET/POST | `/keys/:id` | sửa label/quota/periode/rpm/expires (không xem/sửa secret) |
+| GET/POST | `/keys/:id` | sửa label/quota/quota_period/rpm/expires (không xem/sửa secret) |
 | POST | `/keys/:id/revoke` | thu hồi ngay (`revoked_at`, `auth_version+1`) |
 | POST | `/keys/:id/rotate` | tạo secret mới, trả plaintext một lần, `auth_version+1` |
 | GET | `/usage` | bảng usage_log có filter: khoảng thời gian, key, alias, outcome, `stream`, `missing usage`; phân trang cursor theo `(ts,id)`; cột: ts, key, alias, upstream model, prompt/completion/cached token, cost, status, latency, ttft |

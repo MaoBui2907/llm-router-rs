@@ -149,10 +149,11 @@ Lý do: giá khác nhau theo model và cached/uncached token; "1 triệu token" 
 
 ```
 prompt_uncached = max(prompt_tokens - cached_tokens, 0)
-cost_micro = round( prompt_uncached * price_in        / 1_000_000 )
-           + round( cached_tokens  * price_cached_in / 1_000_000 )
-           + round( completion_tokens * price_out    / 1_000_000 )
+cost_micro = ceil( prompt_uncached  * price_in        / 1_000_000 )
+           + ceil( cached_tokens   * price_cached_in / 1_000_000 )
+           + ceil( completion_tokens * price_out    / 1_000_000 )
 ```
+Chi tiết + lý do làm tròn lên từng thành phần: `docs/schema.md §7.1`.
 - `price_*` đơn vị **micro-USD / 1 triệu token** (khớp cách DeepSeek/OpenAI công bố giá), lưu ý: `prompt_tokens` của OpenAI **đã bao gồm** cached token → trừ ra để không tính đôi.
 - `cached_tokens` = `usage.prompt_tokens_details.cached_tokens` (OpenAI) **hoặc** `usage.prompt_cache_hit_tokens` (DeepSeek, chuẩn OpenAI-compatible) — nhận cả hai key, ưu tiên key đầu.
 - Không markup, không phí nền. Không đổi giá theo thời gian của log cũ (đã snapshot).
