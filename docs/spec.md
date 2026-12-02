@@ -79,7 +79,7 @@ migrations/0001_init.sql
 1. `Authorization` → parse `sk-lr-<key_id>_<secret>` → tra `client_key` theo `key_id` (index unique) → xác thực argon2 (hoặc cache hit, §6.2) → kiểm tra `revoked_at`, `expires_at`, `rpm_limit`.
 2. Quota guard: tính `period_start` theo `quota_period` (day/month, UTC) → `INSERT … ON CONFLICT DO NOTHING` cửa sổ → đọc `used_micro_usd`; nếu `used >= limit` → **429** `quota_exceeded` (không gọi upstream). Nếu `used >= warn_ratio` → header cảnh báo + banner trên dashboard.
 3. Parse body **chỉ để lấy field `model`** (routing) bằng `serde_json::Value` trên bản copy; body gửi upstream là **đúng byte nhận được** (`Bytes`, không serialize lại). `model` không map alias → **404** `model_not_found`.
-4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length`), thêm `Authorization: Bearer <upstream key đã giải mã>`.
+4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length`), thêm header tĩnh từ `provider.extra_headers_json`. Nhánh auth: `api_key_cipher` **có** → `Authorization: Bearer <key đã giải mã>`; **NULL** (Ollama/LM Studio/vLLM local) → **không** gửi header `Authorization` nào. Không có nhánh "key rỗng": NULL là cách duy nhất biểu diễn không-auth.
 5. Response: forward status + header (trừ hop-by-hop) + body nguyên văn.
 6. Sau khi nhận đủ body: trích `usage` → tính cost → ghi `usage_log` (bất đồng bộ, §7.3) → cộng `used_micro_usd` nguyên tử.
 7. Trả header: `x-request-id`, các header rate-limit (§8.3).

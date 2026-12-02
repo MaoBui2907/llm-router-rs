@@ -31,7 +31,12 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 
 ## T2 — Admin auth + provider/alias CRUD
 
-**Phạm vi:** login/logout, session DB + cookie + CSRF + lockout; `admin` module + askama templates + htmx vendored + `app.css`; CRUD provider (key upstream nhập 1 lần → mã hoá), toggle, archive, test connectivity; CRUD model_alias với 3 giá.
+**Phạm vi:** login/logout, session DB + cookie + CSRF + lockout; `admin` module + askama templates + htmx vendored + `app.css`; CRUD provider (key upstream nhập 1 lần → mã hoá, **key tuỳ chọn**), header tĩnh `extra_headers_json`, toggle, archive, test connectivity; CRUD model_alias với 3 giá.
+
+**Thay đổi phạm vi (CEO chốt, provider sắp dùng: OpenRouter, DeepSeek, Command Code, Ollama):**
+- **Ollama không có upstream key** → key phải là tuỳ chọn. `migrations/0002_provider_optional_key.sql` cho `api_key_cipher/last4/fingerprint` thành NULL và thêm CHECK “cùng NULL hoặc cùng có”. `POST /providers` không bắt buộc key; `test connectivity` không gửi `Authorization` khi không có key; proxy bỏ header auth.
+- **OpenRouter cần header tĩnh** → `extra_headers_json` (đã có trong schema) phải có form UI: thêm/xoá dòng name/value, value secret mã hoá per-value AAD `<uid>|header:<tên lowercase>`.
+- **Không hard-code provider**: DeepSeek vẫn là seed mặc định duy nhất; OpenRouter/Command Code/Ollama chỉ là dòng dữ liệu người dùng tạo.
 
 **AC:**
 1. Login sai 5 lần → `locked_until` set, login đúng vẫn bị chặn tới hết hạn (test tích hợp).
@@ -41,6 +46,10 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 5. Archive provider còn alias live → 400 + message rõ; archive sau khi archive alias → OK.
 6. `POST /providers/:id/test` trả `ok|unauthorized|unreachable`, không trả key.
 7. `GET /providers` và `/models` không chứa chuỗi `ROUTER_MASTER_KEY`/plaintext key (test grep HTML body).
+8. **Provider không key (Ollama)**: tạo provider để trống ô key → `api_key_cipher/last4/fingerprint` đều NULL, form lưu thành công, `GET /providers` và trang detail không lỗi; chuyển provider đang có key → không key (tick “xoá key”) → cả 3 cột về NULL.
+9. **Migration 0002 an toàn**: chạy `0001` + seed 1 provider có key + 1 alias + 1 usage_log, rồi `0002` → dữ liệu còn nguyên, `PRAGMA foreign_key_check` rỗng, `PRAGMA foreign_keys` = 1 sau migration (không bị tắt vĩnh viễn trên connection pool), insert provider NULL-key được, insert nửa NULL bị CHECK từ chối.
+10. **Test connectivity không auth**: provider không key trỏ wiremock trả 200 → `ok`; wiremock assert request **không** có header `Authorization`. Provider có key → có `Authorization: Bearer …`.
+11. **Header tĩnh**: provider có `extra_headers_json = {"HTTP-Referer":"https://x","X-Title":"y"}` → request test/proxy mang dủ 2 header; value secret không xuất hiện plaintext trong DB (ciphertext `v1:`) và không lộ trong HTML.
 
 ## T3 — Client key + quota + rate limit
 

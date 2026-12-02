@@ -21,7 +21,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 1. Admin dashboard (login, CRUD provider/model-alias/client-key, quota + usage)
 2. Key management — plaintext hiện **một lần**, lưu argon2id
 3. Quota theo key — **credit USD (micro-USD)**, kỳ ngày/tháng UTC, ngưỡng cảnh báo
-4. Provider config trên UI — upstream key **mã hoá at-rest** (AES-256-GCM), hiện 4 ký tự cuối
+4. Provider config trên UI — upstream key **mã hoá at-rest** (AES-256-GCM), hiện 4 ký tự cuối; **key tuỳ chọn** (Ollama/LM Studio local không cần key) + header tĩnh cho provider cần attribution (OpenRouter)
 5. Chat proxy OpenAI-compatible: `/v1/chat/completions` (stream + non-stream), `/v1/models`, **pass-through body nguyên văn**
 6. Usage log + cost mỗi request (token, cached token, cost, status, latency, ttft)
 7. Docker: 1 image, `docker compose up`, volume SQLite, healthcheck
