@@ -1,6 +1,6 @@
 # Schema dữ liệu — SQLite (WAL)
 
-Nguồn chuẩn: `migrations/0001_init.sql`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota.
+Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_optional_key.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
 ## Quy ước chung
 
@@ -13,7 +13,7 @@ Nguồn chuẩn: `migrations/0001_init.sql`. Tài liệu này giải thích ki�
 | Token | `INTEGER`, NULL = provider không trả usage |
 | Boolean | `INTEGER` 0/1 + `CHECK (x IN (0,1))` |
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
-| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo |
+| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo. Migration đã merge là **bất biến** (sqlx checksum) — sửa schema phải thêm file mới. Lưu ý: driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction và bỏ qua `-- no-transaction`, nên migration không được dựa vào `PRAGMA foreign_keys=OFF` hay rebuild bảng có FK trỏ tới |
 
 Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `model_alias` → `client_key` → `quota_window` → `usage_log` → `setting`.
 
@@ -58,17 +58,43 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `uid` | TEXT UNIQUE | uuid v7 sinh app-side **trước** INSERT; dùng trong AAD (id autoincrement chưa biết khi mã hoá) |
 | `name` | TEXT (slug) | unique **trong các hàng live** (partial index) |
 | `display_name` | TEXT | |
-| `base_url` | TEXT | `https://.../v1`, app validate scheme https (http chỉ khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` cho test) |
-| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key` |
-| `api_key_last4` | TEXT | hiển thị UI |
-| `api_key_fingerprint` | TEXT | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo |
-| `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
+| `base_url` | TEXT | `https://host/v1` (không có `/` cuối). http **chỉ** cho loopback/IP private literal/`localhost`/`host.docker.internal` (Ollama local); host công khai phải https trừ `ROUTER_ALLOW_INSECURE_UPSTREAM=1`. Bảng validate đầy đủ: `docs/providers.md` §4.2 |
+| `api_key_cipher` | TEXT **NULL** | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. **NULL = provider không cần auth** (Ollama/LM Studio/vLLM local). Nullable từ `0002_provider_optional_key.sql` |
+| `api_key_last4` | TEXT **NULL** | hiển thị UI; NULL khi không có key |
+| `api_key_fingerprint` | TEXT **NULL** | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; NULL khi không có key |
+| `extra_headers_json` | TEXT NOT NULL DEFAULT `'{}'` | header tĩnh gửi kèm mọi request upstream (JSON object `{"tên":"giá trị"}`); dùng cho provider cần attribution như OpenRouter (`HTTP-Referer`, `X-Title`); **secret thì mã hoá riêng từng value**, AAD = `<uid>\|header:<tên lowercase>` |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
 | `created_at`, `updated_at` | INTEGER | |
 
 Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
+
+**Provider không cần auth (Ollama, LM Studio, vLLM local):** cả 3 cột key để **NULL**. NULL là
+cách duy nhất biểu diễn "không có key": `seal("")` vẫn sinh envelope `v1:…` hợp lệ, nên chuỗi rỗng sẽ
+buộc mọi consumer phải nhớ một quy ước ngầm thay vì đọc được từ dữ liệu. `CHECK` trên bảng bắt buộc
+**cùng NULL hoặc cùng có giá trị** — không có trạng thái nửa vời. Proxy chỉ thêm `Authorization` khi
+`api_key_cipher IS NOT NULL`; `test connectivity` cũng vậy.
+
+Nullable đến từ `0002_provider_optional_key.sql`, migration này **rebuild bảng** (SQLite không có
+`ALTER TABLE … DROP NOT NULL`): tạo `provider_new` → `INSERT … SELECT` → `DROP TABLE provider` →
+`ALTER TABLE … RENAME` → tạo lại index. Bốn điểm đã đo, ghi lại để không ai "sửa" thành hỏng:
+
+1. `DROP TABLE provider` fail (`FOREIGN KEY constraint failed`) khi FK đang bật, vì `model_alias` và
+   `usage_log` còn trỏ tới nó.
+2. `PRAGMA foreign_keys` là **no-op bên trong transaction**, mà driver SQLite của sqlx **luôn** bọc
+   mỗi migration trong transaction (`sqlx-sqlite::migrate::apply()` gọi `begin()`); `-- no-transaction`
+   chỉ được driver Postgres tôn trọng. Nên khai pragma trong file migration là vô nghĩa.
+3. `defer_foreign_keys=ON` cũng không đủ: nó hoãn kiểm tra tới `COMMIT`, mà `COMMIT` vẫn kiểm và fail.
+4. ⇒ Việc tắt/bật FK nằm ở **runner** `db::migrate`: giữ một connection, tắt `foreign_keys` **ngoài**
+   transaction, chạy migrator, rồi bật lại **trước khi trả connection về pool**, để `PRAGMA
+   foreign_keys` = 1 trên mọi connection sau đó. Rebuild vẫn nằm trong transaction do sqlx mở ⇒ atomic:
+   lỗi giữa chừng thì rollback, không có nửa bảng. File migration vì thế **không** tự `BEGIN`/`COMMIT`
+   (sẽ thành transaction lồng nhau → "cannot start a transaction within a transaction").
+
+Ghi chú chung ở bảng Quy ước ("migration không được dựa vào `PRAGMA foreign_keys=OFF` hay rebuild bảng
+có FK trỏ tới") áp cho migration **thường**; `0002` là ngoại lệ có chủ đích, được phép vì runner xử lý
+FK. Migration sau này **không** được tự làm lại mẹo đó mà không sửa runner.
 
 ## 4. `model_alias`
 
