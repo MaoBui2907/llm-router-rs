@@ -1,0 +1,252 @@
+//! Shared application state and the top-level router (`docs/spec.md §2`).
+//!
+//! `AppState` is cloned into every request: the fields are all `Arc`-backed or
+//! cheap handles, and it owns the pieces the later tasks plug into — the pool,
+//! the decrypted-at-use master key, the argon2 verification cache and one
+//! `reqwest::Client` (a per-request client would leak connections and defeat the
+//! 10 s connect timeout contract).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Serialize;
+use sqlx::SqlitePool;
+
+use crate::config::Config;
+use crate::crypto::KeyVerifyCache;
+use crate::db;
+
+/// Upstream connect timeout (`docs/api.md §1`): 10 s, independent of the total
+/// request timeout from `ROUTER_UPSTREAM_TIMEOUT_SECS`.
+pub const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Everything a handler needs.
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: SqlitePool,
+    pub config: Arc<Config>,
+    pub master_key: Arc<crate::config::MasterKey>,
+    pub key_cache: Arc<KeyVerifyCache>,
+    pub http: reqwest::Client,
+    /// Boot instant, unix milliseconds — used by `/readyz` detail and logs.
+    pub started_at_ms: i64,
+}
+
+impl AppState {
+    /// Build the state from a resolved config: create the DB directory, open the
+    /// pool, run migrations and construct the HTTP client.
+    ///
+    /// Returns `Err` on any failure so `main` can exit non-zero — a router that
+    /// cannot reach its database must not start listening.
+    pub async fn bootstrap(config: Config) -> anyhow::Result<Self> {
+        if let Some(dir) = config.db_dir() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
+        }
+
+        let pool = db::open(&config.db_path).await.map_err(|e| {
+            anyhow::anyhow!("cannot open SQLite at {}: {e}", config.db_path.display())
+        })?;
+
+        tracing::info!(path = %config.db_path.display(), "running migrations");
+        db::migrate(&pool).await?;
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+            .timeout(config.upstream_timeout)
+            .build()
+            .map_err(|e| anyhow::anyhow!("cannot build the upstream HTTP client: {e}"))?;
+
+        Ok(Self {
+            pool,
+            master_key: Arc::new(config.master_key.clone()),
+            key_cache: Arc::new(KeyVerifyCache::spec_default()),
+            http,
+            started_at_ms: now_ms(),
+            config: Arc::new(config),
+        })
+    }
+
+    /// Whether the master key holds usable material (`/readyz` crypto probe).
+    pub fn master_key_loaded(&self) -> bool {
+        self.master_key.is_usable()
+    }
+
+    /// Database probe (`/readyz`).
+    pub async fn db_ready(&self) -> bool {
+        db::ping(&self.pool).await.is_ok()
+    }
+}
+
+/// Current unix time in milliseconds.
+///
+/// Every timestamp column in `migrations/0001_init.sql` is `INTEGER` unix
+/// milliseconds (`docs/schema.md §1`), so this is the only clock helper code
+/// should use.
+pub fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The router. For T1 it serves only the two operational endpoints; T2–T6 mount
+/// `admin::router()` and `proxy::router()` alongside.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+struct HealthBody {
+    status: &'static str,
+}
+
+/// Liveness: `200 {"status":"ok"}`, never touches the database (`docs/api.md`).
+async fn healthz() -> impl IntoResponse {
+    (StatusCode::OK, Json(HealthBody { status: "ok" }))
+}
+
+#[derive(Serialize)]
+struct ReadyBody {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+/// Readiness: `200` when `SELECT 1` works **and** the master key is loaded,
+/// otherwise `503 {"status":"degraded","reason":"db"|"crypto"}`.
+async fn readyz(State(state): State<AppState>) -> Response {
+    if !state.db_ready().await {
+        tracing::warn!("readiness probe failed: database unavailable");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ReadyBody {
+                status: "degraded",
+                reason: Some("db"),
+            }),
+        )
+            .into_response();
+    }
+
+    if !state.master_key_loaded() {
+        tracing::warn!("readiness probe failed: master key not loaded");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ReadyBody {
+                status: "degraded",
+                reason: Some("crypto"),
+            }),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(ReadyBody {
+            status: "ok",
+            reason: None,
+        }),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::MasterKey;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    /// 32 bytes, base64 — the only accepted forms are base64 or 64 hex chars.
+    const MASTER_KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+    async fn test_state(dir: &tempfile::TempDir) -> AppState {
+        let mut env = std::collections::HashMap::new();
+        env.insert("ROUTER_MASTER_KEY".to_string(), MASTER_KEY.to_string());
+        env.insert(
+            "ROUTER_DB_PATH".to_string(),
+            dir.path().join("router.db").display().to_string(),
+        );
+        let config = Config::load(&env).expect("valid test config");
+        AppState::bootstrap(config).await.expect("boots")
+    }
+
+    async fn call(state: AppState, uri: &str) -> (StatusCode, serde_json::Value) {
+        let response = router(state)
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn healthz_is_ok_and_db_free() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = test_state(&dir).await;
+        let (status, body) = call(state.clone(), "/healthz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+
+        // Liveness must not depend on the DB: close the pool and it still passes.
+        db::close(state.pool.clone(), Duration::from_secs(5)).await;
+        let (status, _) = call(state, "/healthz").await;
+        assert_eq!(status, StatusCode::OK, "healthz must not touch the DB");
+    }
+
+    #[tokio::test]
+    async fn readyz_is_ok_when_db_and_key_are_loaded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = test_state(&dir).await;
+        let (status, body) = call(state, "/readyz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert!(body.get("reason").is_none(), "no reason on success");
+    }
+
+    #[tokio::test]
+    async fn readyz_reports_db_degraded_after_pool_close() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = test_state(&dir).await;
+        db::close(state.pool.clone(), Duration::from_secs(5)).await;
+
+        let (status, body) = call(state, "/readyz").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "degraded");
+        assert_eq!(body["reason"], "db");
+    }
+
+    #[tokio::test]
+    async fn readyz_reports_crypto_degraded_for_a_zero_key() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = test_state(&dir).await;
+        state.master_key = Arc::new(MasterKey::new([0u8; 32]));
+
+        let (status, body) = call(state, "/readyz").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "degraded");
+        assert_eq!(body["reason"], "crypto");
+    }
+
+    #[test]
+    fn now_ms_is_unix_milliseconds() {
+        let now = now_ms();
+        // 2020-01-01 .. 2100-01-01 in ms: catches a seconds/micros mistake.
+        assert!(
+            (1_577_836_800_000..4_102_444_800_000).contains(&now),
+            "{now}"
+        );
+    }
+}

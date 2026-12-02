@@ -1,0 +1,13 @@
+target/
+data/
+.env
+*.db
+*.db-wal
+*.db-shm
+backup-*.db
+.git/
+.github/
+docs/
+.idea/
+.vscode/
+**/*.md

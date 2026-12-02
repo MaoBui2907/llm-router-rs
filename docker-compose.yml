@@ -1,0 +1,42 @@
+# `docker compose up -d` on a clean host is the T1 acceptance path (AC-4).
+# Layout follows docs/spec.md §8.1: port 8080, `env_file: .env`,
+# bind mount `./data:/data`, `restart: unless-stopped`, `stop_grace_period: 30s`.
+#
+# Secrets live in .env (gitignored), never in this file: compose only passes the
+# variable names through. Generate a key with `openssl rand -base64 32`.
+
+services:
+  router:
+    build: .
+    image: llm-router:dev
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ROUTER_DB_PATH: /data/router.db
+      ROUTER_BIND: 0.0.0.0:8080
+      LOG_FORMAT: json
+    ports:
+      - "8080:8080"
+    volumes:
+      # Bind mount, not a named volume: §8.1, and it makes AC-3
+      # (`sqlite3 $DB ".tables"`) work on the host path ./data/router.db.
+      # The container runs as uid 10001, so ./data must be writable by it:
+      #   mkdir -p data && sudo chown -R 10001:10001 data
+      - ./data:/data
+    # The image runs unprivileged with a read-only root filesystem; /data is the
+    # only writable path (SQLite WAL) plus a small tmpfs for anything transient.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    stop_grace_period: 30s  # docs/spec.md §8.1 (> the 10 s drain budget, §7.5)
