@@ -1,0 +1,114 @@
+# Phân rã task — Router v1
+
+Mỗi task = **1 issue, 1 PR** merge vào `main`, có acceptance criteria kiểm chứng được (lệnh + kết quả). Chuỗi tuần tự vì cùng một repo non trẻ, dùng chung `Cargo.toml`, `src/main.rs` (router registration) và `migrations/` → chạy song song sẽ conflict. Trạng thái: HYP-305 `todo`, HYP-306…HYP-311 `backlog`; thứ tự thực thi giữ bằng `stage` 1→7 của platform (mỗi issue 1 stage, stage trước xong mới promote stage sau — xem `## Sub-issue Creation`), **không** dùng `blocked-by` vì platform từ chối quan hệ block giữa cha và con.
+
+Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + form, layout/states đã chốt trong `docs/spec.md §3` và `docs/api.md §2`; Designer vào khi cần màn hình mới (v1.1).
+
+| # | Task | Assignee | Depends on | Deliverable |
+|---|---|---|---|---|
+| T1 | Nền tảng: config, DB, crypto, Docker, health | Engineer | HYP-304 (spec duyệt) | `docker compose up` chạy, migrations + crypto có test |
+| T2 | Admin auth + provider/alias CRUD (mã hoá key at-rest) | Engineer | T1 | CRUD qua UI, key chỉ lưu ciphertext |
+| T3 | Client key + quota + rate limit | Engineer | T2 | Tạo/revoke key, chặn quota/rpm, cost đúng công thức |
+| T4 | Proxy non-stream + `/v1/models` + usage log | Engineer | T3 | Pass-through bytes, log đủ trường |
+| T5 | Proxy SSE streaming + ttft | Engineer | T4 | Stream nguyên văn, ttft/usage, client-close |
+| T6 | Dashboard usage/quota/settings + export CSV | Engineer | T5 | Bảng usage, filter, export, settings |
+| T7 | QA gate end-to-end trên Docker | QA | T6 | Verdict PASS/FAIL từng AC + bằng chứng |
+| PR | Mở PR tổng kết + báo CEO merge | CTO | T7 | PR link, head SHA, bằng chứng |
+
+---
+
+## T1 — Nền tảng
+
+**Phạm vi:** cargo workspace một crate; `config.rs` đọc env fail-fast; `db/` pool (WAL/busy_timeout/foreign_keys qua `after_connect`); `sqlx::migrate!` với `migrations/0001_init.sql`; `crypto/` (aes-gcm seal/open có AAD, argon2 hash/verify, `KeyVerifyCache`); `GET /healthz`, `GET /readyz`; `Dockerfile` multi-stage + `docker-compose.yml` + `.env.example` (chỉ tên biến); graceful shutdown; `LICENSE` (MIT); CI `cargo fmt --check`/`clippy -D warnings`/`test`.
+
+**AC (kiểm chứng được):**
+1. `cargo build --release && cargo clippy --all-targets -- -D warnings && cargo test` → exit 0.
+2. Thiếu `ROUTER_MASTER_KEY` hoặc độ dài ≠ 32 byte → process exit 1, stderr nêu tên biến; có test `#[test]`.
+3. Boot 2 lần trên cùng DB file → exit 0 cả hai (migration idempotent); `sqlite3 $DB ".tables"` có đủ 8 bảng + `v_usage_daily`.
+4. `docker compose up -d` trên volume rỗng → `curl -fsS localhost:8080/healthz` = 200 và `/readyz` = 200 trong ≤ 10 s; `docker inspect` thấy `HEALTHCHECK` healthy.
+5. Test crypto: seal→open roundtrip đúng; AAD khác → open lỗi; 2 lần seal cùng plaintext cho ciphertext khác nhau (nonce ngẫu nhiên).
+6. `git grep -nE '(sk-[A-Za-z0-9]{20,}|ghp_|AKIA)'` không có kết quả ngoài fixture test giả.
+
+## T2 — Admin auth + provider/alias CRUD
+
+**Phạm vi:** login/logout, session DB + cookie + CSRF + lockout; `admin` module + askama templates + htmx vendored + `app.css`; CRUD provider (key upstream nhập 1 lần → mã hoá), toggle, archive, test connectivity; CRUD model_alias với 3 giá.
+
+**AC:**
+1. Login sai 5 lần → `locked_until` set, login đúng vẫn bị chặn tới hết hạn (test tích hợp).
+2. POST form không có/không đúng `_csrf` → 403.
+3. Tạo provider qua UI → `SELECT api_key_cipher FROM provider` bắt đầu `v1:` và **không** chứa plaintext; HTML `/providers` chỉ có 4 ký tự cuối.
+4. Sửa provider để trống ô key → `api_key_cipher` không đổi; nhập key mới → ciphertext đổi, `last4` đổi.
+5. Archive provider còn alias live → 400 + message rõ; archive sau khi archive alias → OK.
+6. `POST /providers/:id/test` trả `ok|unauthorized|unreachable`, không trả key.
+7. `GET /providers` và `/models` không chứa chuỗi `ROUTER_MASTER_KEY`/plaintext key (test grep HTML body).
+
+## T3 — Client key + quota + rate limit
+
+**Phạm vi:** tạo key (plaintext 1 lần), revoke, rotate, sửa quota/kỳ/rpm/expires; middleware auth client key với cache; quota window lazy; guard chặn; token bucket; công thức cost.
+
+**AC:**
+1. Tạo key → response chứa `sk-lr-<12>_<43>`; DB chỉ có PHC argon2 (`$argon2id$`); request lại `/keys/new` hoặc reload không trả plaintext lần nữa.
+2. Revoke → request kế tiếp (cùng giây) 401 `key_revoked` (chứng minh cache verify bị vô hiệu qua `auth_version`).
+3. `expires_at` quá khứ → 401 `key_expired`.
+4. `quota_period=day` → lần request đầu tạo `quota_window` với `period_start` = 00:00 UTC hôm nay; giả lập sang ngày mới (inject clock) → hàng mới.
+5. `used_micro_usd >= quota_limit_micro_usd` → 429 `quota_exceeded`, wiremock assert **0** request upstream.
+6. `rpm_limit=2` → request 3 trong 60 s → 429 `rate_limited` + `retry-after`; header `x-ratelimit-*` đúng số.
+7. Bảng test cost (≥8 case: cached 0/khác 0, cached>prompt clamp, 0 token, làm tròn ceil) khớp `docs/schema.md §7.1`; `used_micro_usd` sau N request = Σ cost (±0).
+8. `quota_period` đổi `day`→`month` khi đã có cửa sổ: ngày 1 đầu tháng tạo **2 hàng khác nhau** (`period_kind='day'` và `'month'`, cùng `period_start`) — chứng minh không dùng nhầm cửa sổ, `period_end` mỗi hàng đúng loại kỳ.
+9. Admission đồng bộ: 2 request đồng thời khi còn 1 slot → đúng 1 nhận, 1 `429`; `pending_micro_usd > 0` trong lúc bay, về `0` sau khi xong; wiremock thấy đúng 1 request upstream.
+10. Tràn số: alias có `price_out = 1e9` + `completion_tokens = 1e8` → `cost_micro_usd` clamp `i64::MAX`, **không** panic, có log `error`; tạo alias giá `> 1e9` bị từ chối bởi CHECK.
+
+## T4 — Proxy non-stream + `/v1/models` + usage log
+
+**Phạm vi:** `POST /v1/chat/completions` non-stream, `GET /v1/models`, mapping alias→provider, forward header/status/body, usage writer batching, `usage_log` + cộng quota.
+
+**AC:**
+1. Test wiremock: body nhận được ở upstream **bằng bytes** body client gửi (so `Vec<u8>`), kể cả key lạ/unicode.
+2. Header `authorization` được thay bằng key upstream; `host` không forward; header khác (`x-custom`) forward nguyên.
+3. Status + body + header upstream forward nguyên văn; response có `x-request-id` và `x-quota-*`.
+4. Alias không tồn tại → 404 `model_not_found`, không gọi upstream.
+5. Sau 1 request: `usage_log` có 1 hàng đủ trường (ts, key, alias, upstream_model, prompt/completion/cached, cost, status, latency); `quota_window.used_micro_usd` = cost.
+6. `/v1/models` chỉ trả alias `enabled=1` + provider live.
+7. Log stdout (JSON) không chứa nội dung `messages` (test bắt stdout khi chạy request có marker string, assert không xuất hiện).
+
+## T5 — Proxy SSE streaming + ttft
+
+**Phạm vi:** forward SSE theo chunk, tee-parser usage, ttft, client-close handling, retry policy.
+
+**AC:**
+1. Fixture SSE của wiremock → client nhận **đúng chuỗi byte** (so toàn bộ body stream); không thêm/xoá event, không đổi thứ tự.
+2. Chunk đầu tới client trước khi upstream kết thúc (wiremock delay 200 ms giữa chunk): `ttft_ms` < `latency_ms`, cả hai > 0.
+3. Chunk cuối có `usage` → `usage_source='upstream'`, token/cost đúng.
+4. Không có usage → `usage_source='missing'`, token NULL, cost 0; dashboard `requests_missing_usage` tăng.
+5. Client đóng kết nối giữa stream → `usage_log` vẫn có hàng `outcome='client_closed'` (test drop future).
+6. Lỗi upstream trước byte đầu → status lỗi + `outcome='upstream_error'`; không retry sau khi đã gửi byte (test đếm request upstream).
+
+## T6 — Dashboard usage/quota/settings + CSV
+
+**Phạm vi:** `/`, `/usage` (filter + cursor pagination), `/usage/export.csv`, `/settings`, `/sessions`, hiển thị quota/badge.
+
+**AC:**
+1. `/` hiển thị cost 14 ngày lấy từ `v_usage_daily`, badge "thiếu usage", top 5 key theo cost.
+2. `/usage` filter (khoảng thời gian/key/alias/outcome/missing) + phân trang cursor: trang 2 không lặp/không mất hàng (test 250 hàng).
+3. CSV export dùng đúng filter, header cột đúng, có `request_id`; export 10k hàng không OOM (stream).
+4. `/settings` sửa `usage_retention_days`/`warn_ratio_default` → có hiệu lực ngay cho request kế tiếp (không restart).
+5. Không trang HTML nào chứa plaintext upstream key / client secret (grep toàn bộ output của 8 trang).
+6. Số query DB cho 1 trang `/usage` ≤ 3 (đếm bằng `tracing` hoặc middleware test) — không N+1.
+
+## T7 — QA gate end-to-end
+
+**Phạm vi:** nghiệm thu độc lập (không dùng lại test/output của Engineer). Môi trường: `docker compose up` volume rỗng, upstream = wiremock local, không dùng provider thật, không dùng key thật.
+
+**AC / ma trận bắt buộc:**
+1. Đối chiếu **từng** mục 1–7 trong phạm vi MVP (`docs/spec.md`), ghi PASS/FAIL + lệnh + output ngắn.
+2. Pass-through: so hash body/stream với fixture; khẳng định không rewrite.
+3. Quota: chặn đúng, ngưỡng cảnh báo, và admission **đồng bộ**: bắn 2 request đồng thời khi còn 1 slot → đúng 1 request được nhận, request kia `429 quota_exceeded` (chứng minh `pending_micro_usd` được giữ trước khi gọi upstream); `pending` trả về 0 sau khi cả hai xong.
+4. Revoke key có hiệu lực tức thời (không cần restart, không chờ TTL).
+5. Cost: 3 case (non-stream, stream có usage, cached token) khớp công thức tính tay.
+6. Docker: `docker compose up` từ volume rỗng → healthy; `docker compose down && up` giữ nguyên dữ liệu.
+7. Không secret: grep repo + grep log container + `sqlite3 .dump | grep -i 'sk-'` không thấy plaintext key (client secret cũng không).
+8. Báo cáo có verdict cuối `PASS`/`FAIL`; FAIL phải nêu danh sách lỗi tái hiện được (lệnh + kỳ vọng vs thực tế).
+
+## PR (CTO)
+
+Gom bằng chứng T1–T7, mở PR (title chứa `HYP-304`), mô tả: phạm vi, danh sách file chính, bảng AC ↔ bằng chứng, rủi ro đã biết (§7.4 spec), hướng dẫn `docker compose up` cho reviewer, đề nghị CEO merge.
