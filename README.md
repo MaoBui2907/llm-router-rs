@@ -11,10 +11,10 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 | Tài liệu | Nội dung |
 |---|---|
 | [`docs/spec.md`](docs/spec.md) | Kiến trúc module, tech stack, luồng request (stream/non-stream), quyết định bảo mật, quota & cost, Docker |
+| [`docs/providers.md`](docs/providers.md) | Preset 4 provider (OpenRouter/DeepSeek/Command Code/Ollama): `base_url`, `auth_kind`, header tĩnh, model gợi ý, luật `http` cho Ollama, cách nhập giá |
 | [`docs/schema.md`](docs/schema.md) | Kiểu/index/FK từng bảng, công thức cost, batching, retention |
 | [`migrations/0001_init.sql`](migrations/0001_init.sql) | DDL thực thi được cho 8 bảng + 1 view |
 | [`docs/api.md`](docs/api.md) | Endpoint proxy + admin, mã lỗi, header rate-limit/quota |
-| [`docs/providers.md`](docs/providers.md) | Preset 4 provider (OpenRouter/DeepSeek/Command Code/Ollama): `base_url`, provider không key (NULL), header tĩnh, luật `http` cho Ollama, cách nhập giá |
 | [`docs/tasks.md`](docs/tasks.md) | Phân rã task T1→T7 với acceptance criteria kiểm chứng được |
 
 ## Phạm vi MVP
@@ -22,7 +22,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 1. Admin dashboard (login, CRUD provider/model-alias/client-key, quota + usage)
 2. Key management — plaintext hiện **một lần**, lưu argon2id
 3. Quota theo key — **credit USD (micro-USD)**, kỳ ngày/tháng UTC, ngưỡng cảnh báo
-4. Provider config trên UI — upstream key **mã hoá at-rest** (AES-256-GCM), hiện 4 ký tự cuối; **key tuỳ chọn** (Ollama/LM Studio local không cần key) + header tĩnh cho provider cần attribution (OpenRouter)
+4. Provider config trên UI — upstream key **mã hoá at-rest** (AES-256-GCM), hiện 4 ký tự cuối
 5. Chat proxy OpenAI-compatible: `/v1/chat/completions` (stream + non-stream), `/v1/models`, **pass-through body nguyên văn**
 6. Usage log + cost mỗi request (token, cached token, cost, status, latency, ttft)
 7. Docker: 1 image, `docker compose up`, volume SQLite, healthcheck
@@ -77,8 +77,8 @@ docker compose exec router sqlite3 /data/router.db "VACUUM INTO '/data/backup-$(
 
 ### Ollama trên máy host (hoặc LAN)
 
-Router chạy trong container, nên `localhost` **trong container** không phải máy host. Ollama ở host phải
-trỏ qua `host.docker.internal`:
+Router chạy trong container, nên `localhost` **trong container** không phải máy host. Ollama ở host
+phải trỏ qua `host.docker.internal`:
 
 1. Thêm vào service `router` trong `docker-compose.yml` (Linux cần dòng này; Docker Desktop đã có sẵn):
 
@@ -87,13 +87,13 @@ trỏ qua `host.docker.internal`:
      - "host.docker.internal:host-gateway"
    ```
 
-2. Tạo provider trên UI với `base_url = http://host.docker.internal:11434/v1`, để **trống ô key**
-   (provider không cần auth → 3 cột key NULL).
+2. Tạo provider trên UI với `base_url = http://host.docker.internal:11434/v1`, `auth_kind = none`
+   (ô key để trống → provider không cần auth).
 3. `http` cho host này được phép **không** cần bật cờ, vì `host.docker.internal` nằm trong allowlist
-   so khớp chính xác của `base_url` (`docs/providers.md §4.2`). Ollama trên máy khác trong LAN thì dùng
-   IP private literal, ví dụ `http://192.168.1.9:11434/v1`.
+   so khớp **chính xác** của `base_url` (`docs/providers.md` §4.2). Ollama trên máy khác trong LAN thì
+   dùng IP private literal, ví dụ `http://192.168.1.9:11434/v1`.
 
-Ollama Cloud thì dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
+Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
 `http://localhost:11434/v1` — sửa lại thành `host.docker.internal` khi chạy bằng Docker.
 
 ## License
