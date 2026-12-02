@@ -8,8 +8,10 @@
 //!   AAD `<provider.uid>|api_key`; only `api_key_last4` and a blake3 fingerprint
 //!   remain readable;
 //! * an empty key field on update keeps the stored ciphertext byte-identical
-//!   (T2 AC-4) — and an empty key on create is legal, because Ollama-style
-//!   upstreams have no key at all;
+//!   (T2 AC-4) — and an empty key on create means **no key at all**: all three
+//!   key columns are NULL, not an empty ciphertext (T2.8, Ollama);
+//! * a keyless provider is legal everywhere: no `Authorization` header is sent
+//!   on the probe or by the proxy, and the UI says "không dùng key";
 //! * archiving a provider that still has live aliases is a 400 with a message,
 //!   not a foreign-key error (T2 AC-5);
 //! * no page, fragment or error ever renders the key (T2 AC-3, AC-7).
@@ -76,9 +78,10 @@ pub struct ProviderRow {
     pub name: String,
     pub display_name: String,
     pub base_url: String,
-    pub api_key_cipher: String,
-    pub api_key_last4: String,
-    pub api_key_fingerprint: String,
+    /// `NULL` = the upstream needs no auth (Ollama, LM Studio, vLLM local).
+    pub api_key_cipher: Option<String>,
+    pub api_key_last4: Option<String>,
+    pub api_key_fingerprint: Option<String>,
     pub extra_headers_json: String,
     pub enabled: i64,
     pub created_at: i64,
@@ -90,15 +93,14 @@ pub struct ProviderRow {
 impl ProviderRow {
     /// Whether an upstream key is stored at all (Ollama has none).
     pub fn has_key(&self) -> bool {
-        !self.api_key_cipher.is_empty()
+        self.api_key_cipher.is_some()
     }
 
     /// What the UI may show: the last four characters, or a dash.
     pub fn masked_key(&self) -> String {
-        if self.has_key() {
-            format!("…{}", self.api_key_last4)
-        } else {
-            "—".to_string()
+        match self.api_key_last4.as_deref() {
+            Some(last4) if self.has_key() && !last4.is_empty() => format!("…{last4}"),
+            _ => "—".to_string(),
         }
     }
 
@@ -389,6 +391,21 @@ pub struct ProviderForm {
     pub api_key: String,
     #[serde(default)]
     pub extra_headers: String,
+    /// Checkbox "xoá key" on the edit form: turn a keyed provider keyless.
+    #[serde(default)]
+    pub remove_key: String,
+}
+
+impl ProviderForm {
+    /// Whether the "xoá key" checkbox was ticked. Browsers send `on` for a
+    /// checked box and omit it entirely when unchecked, but a hand-written POST
+    /// may send any value, so treat only explicit falsy strings as "no".
+    pub fn remove_key_flag(&self) -> bool {
+        !matches!(
+            self.remove_key.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "off" | "false"
+        )
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -458,11 +475,15 @@ async fn create(
             let bound = crypto::aad(&uid, "api_key");
             let cipher = crypto::seal(&state.master_key, &bound, key.as_bytes())
                 .map_err(|e| AdminError::Internal(format!("cannot seal the upstream key: {e}")))?;
-            (cipher, tail4(key), crypto::blake3_hex(key))
+            (
+                Some(cipher),
+                Some(tail4(key)),
+                Some(crypto::blake3_hex(key)),
+            )
         }
-        // No key (Ollama): an empty ciphertext is the marker the proxy and the
-        // connectivity test read as "do not send Authorization".
-        None => (String::new(), String::new(), String::new()),
+        // No key (Ollama): all three columns NULL is the marker the proxy and
+        // the connectivity test read as "do not send Authorization".
+        None => (None, None, None),
     };
 
     let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
@@ -611,21 +632,46 @@ async fn update(
         Err(message) => return form_error(&state, &session, Some(&existing), form, message).await,
     };
 
-    // An empty key field means "keep the stored ciphertext unchanged" (AC-4):
-    // the AAD is the provider uid, which never changes, so the existing value
-    // stays valid.
-    let (cipher, last4, fingerprint) = match input.api_key.as_deref() {
-        Some(key) => {
-            let bound = crypto::aad(&existing.uid, "api_key");
-            let cipher = crypto::seal(&state.master_key, &bound, key.as_bytes())
-                .map_err(|e| AdminError::Internal(format!("cannot seal the upstream key: {e}")))?;
-            (cipher, tail4(key), crypto::blake3_hex(key))
+    // Three intents on this form, and they must not be ambiguous:
+    //   "xoá key" ticked            → the provider becomes keyless (all NULL);
+    //   key field filled            → replace the sealed key;
+    //   key field empty, no tick    → keep the stored value untouched (AC-4): the
+    //                                 AAD is the provider uid, which never changes.
+    let remove_key = form.remove_key_flag();
+    if remove_key && input.api_key.is_some() {
+        return form_error(
+            &state,
+            &session,
+            Some(&existing),
+            form,
+            "Chọn 'xoá key' và nhập key mới cùng lúc là mâu thuẫn — bỏ tick hoặc bỏ trống ô key."
+                .to_string(),
+        )
+        .await;
+    }
+
+    let (cipher, last4, fingerprint) = if remove_key {
+        (None, None, None)
+    } else {
+        match input.api_key.as_deref() {
+            Some(key) => {
+                let bound = crypto::aad(&existing.uid, "api_key");
+                let cipher =
+                    crypto::seal(&state.master_key, &bound, key.as_bytes()).map_err(|e| {
+                        AdminError::Internal(format!("cannot seal the upstream key: {e}"))
+                    })?;
+                (
+                    Some(cipher),
+                    Some(tail4(key)),
+                    Some(crypto::blake3_hex(key)),
+                )
+            }
+            None => (
+                existing.api_key_cipher.clone(),
+                existing.api_key_last4.clone(),
+                existing.api_key_fingerprint.clone(),
+            ),
         }
-        None => (
-            existing.api_key_cipher.clone(),
-            existing.api_key_last4.clone(),
-            existing.api_key_fingerprint.clone(),
-        ),
     };
 
     // Same rule for the static headers: an empty textarea keeps the encrypted
@@ -663,6 +709,7 @@ async fn update(
             tracing::info!(
                 provider_id = existing.id,
                 key_replaced = input.api_key.is_some(),
+                key_removed = remove_key,
                 "provider updated"
             );
             Ok(crate::admin::redirect(
@@ -829,9 +876,9 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> (ProbeOutcome, S
         .get(format!("{}/models", row.base_url))
         .timeout(PROBE_TIMEOUT);
 
-    if row.has_key() {
+    if let Some(stored) = row.api_key_cipher.as_deref() {
         let bound = crypto::aad(&row.uid, "api_key");
-        match crypto::open(&state.master_key, &bound, &row.api_key_cipher) {
+        match crypto::open(&state.master_key, &bound, stored) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(key) => {
                     request = request.bearer_auth(key);
@@ -924,6 +971,7 @@ mod tests {
             base_url: base_url.into(),
             api_key: "  sk-upstream-test-key-1234  ".into(),
             extra_headers: String::new(),
+            remove_key: String::new(),
         }
     }
 
@@ -1020,9 +1068,9 @@ mod tests {
             name: "p".into(),
             display_name: "P".into(),
             base_url: "https://example.com/v1".into(),
-            api_key_cipher: "v1:abcdef".into(),
-            api_key_last4: "9f2c".into(),
-            api_key_fingerprint: "deadbeef".into(),
+            api_key_cipher: Some("v1:abcdef".into()),
+            api_key_last4: Some("9f2c".into()),
+            api_key_fingerprint: Some("deadbeef".into()),
             extra_headers_json: r#"{"X-Title":"v1:secret"}"#.into(),
             enabled: 1,
             created_at: 0,

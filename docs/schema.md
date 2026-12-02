@@ -13,7 +13,7 @@ Nguồn chuẩn: `migrations/0001_init.sql`. Tài liệu này giải thích ki�
 | Token | `INTEGER`, NULL = provider không trả usage |
 | Boolean | `INTEGER` 0/1 + `CHECK (x IN (0,1))` |
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
-| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo. Migration đã merge là **bất biến** (sqlx checksum) — sửa schema phải thêm file mới, không sửa file cũ. Rebuild bảng (SQLite không có `DROP NOT NULL`) cần `-- no-transaction` + `PRAGMA foreign_keys=OFF` ngoài transaction: xem `migrations/0002_provider_optional_key.sql` |
+| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo. Migration đã merge là **bất biến** (sqlx checksum) — sửa schema phải thêm file mới, không sửa file cũ. Rebuild bảng (SQLite không có `DROP NOT NULL`): `PRAGMA foreign_keys=OFF` phải chạy **ngoài** transaction và trên **cùng connection** với migrator — `sqlx` 0.8 luôn bọc migration trong transaction và chỉ driver Postgres tôn trọng `-- no-transaction`, nên việc tắt/bật FK nằm ở `db::migrate`, không nằm trong file `.sql` (xem `migrations/0002_provider_optional_key.sql` và `tests/migrations.rs`) |
 
 Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `model_alias` → `client_key` → `quota_window` → `usage_log` → `setting`.
 

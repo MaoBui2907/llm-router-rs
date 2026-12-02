@@ -92,8 +92,35 @@ pub async fn open(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
 }
 
 /// Run the embedded migrations. Forward-only; safe to call on every boot.
+///
+/// `PRAGMA foreign_keys` is turned **off** for the single connection that runs
+/// the migrations, then back on, because a SQLite migration that rebuilds a
+/// table (`migrations/0002_provider_optional_key.sql` must, since SQLite has no
+/// `ALTER TABLE … DROP NOT NULL`) has to `DROP TABLE provider` while
+/// `model_alias` and `usage_log` still reference it.
+///
+/// Why not inside the SQL file: `sqlx-sqlite` wraps every migration in its own
+/// transaction, `PRAGMA foreign_keys` is a no-op **inside** a transaction, and
+/// `-- no-transaction` is only honoured by the Postgres driver. The pragma has
+/// to be issued outside, on the same connection, which is what this function
+/// does — and it restores `foreign_keys=ON` before returning the connection so
+/// later requests on the pool keep the constraint.
 pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .map_err(sqlx::migrate::MigrateError::from)?;
+
+    let result = sqlx::migrate!("./migrations").run(&mut *conn).await;
+
+    // Restore before the connection goes back to the pool, whatever happened.
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .map_err(sqlx::migrate::MigrateError::from)?;
+
+    result
 }
 
 /// `SELECT 1` — the `/readyz` database probe (AC-4).
@@ -226,7 +253,7 @@ mod tests {
         assert_eq!(tables, EXPECTED_TABLES.to_vec(), "AC-3: 8 tables");
 
         assert_eq!(views(&pool).await.unwrap(), EXPECTED_VIEWS.to_vec());
-        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1]);
+        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1, 2]);
 
         close(pool, Duration::from_secs(5)).await;
     }
@@ -242,7 +269,7 @@ mod tests {
         }
         // Second boot on the same file, as AC-3 requires.
         let pool = open_and_migrate(&path).await.unwrap();
-        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1]);
+        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1, 2]);
         assert_eq!(tables(&pool).await.unwrap().len(), EXPECTED_TABLES.len());
         close(pool, Duration::from_secs(5)).await;
     }

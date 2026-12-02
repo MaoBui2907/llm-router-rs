@@ -333,6 +333,9 @@ input[readonly] {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin-top: 8px;
 }
 
 .check input {
@@ -340,8 +343,9 @@ input[readonly] {
   max-width: none;
 }
 
-.check label {
-  font-size: 14px;
+.opt {
+  color: var(--ink-faint);
+  font-weight: 400;
 }
 
 .actions {

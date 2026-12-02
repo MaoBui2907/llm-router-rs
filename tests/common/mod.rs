@@ -320,9 +320,11 @@ pub async fn provider_row(state: &AppState, name: &str) -> ProviderSnapshot {
 pub struct ProviderSnapshot {
     pub id: i64,
     pub uid: String,
-    pub api_key_cipher: String,
-    pub api_key_last4: String,
-    pub api_key_fingerprint: String,
+    /// All three are `NULL` together for a keyless provider (Ollama) — the
+    /// schema CHECK forbids a half-set key (`migrations/0002_…`).
+    pub api_key_cipher: Option<String>,
+    pub api_key_last4: Option<String>,
+    pub api_key_fingerprint: Option<String>,
     pub extra_headers_json: String,
     pub enabled: i64,
     pub archived_at: Option<i64>,

@@ -32,24 +32,24 @@ async fn creating_a_provider_seals_the_key_and_the_page_only_shows_last4() {
     assert_eq!(reply.status, 302, "{}", reply.body);
 
     let row = provider_row(&harness.state, "deepseek").await;
+    let cipher = row.api_key_cipher.as_deref().expect("a keyed provider");
     // AC-3: ciphertext is a v1 envelope and holds no plaintext.
     assert!(
-        row.api_key_cipher.starts_with("v1:"),
-        "cipher must be versioned: {}",
-        row.api_key_cipher
+        cipher.starts_with("v1:"),
+        "cipher must be versioned: {cipher}"
     );
     assert!(
-        !row.api_key_cipher.contains(UPSTREAM_KEY),
+        !cipher.contains(UPSTREAM_KEY),
         "ciphertext must not contain the plaintext"
     );
     assert!(
-        !row.api_key_cipher.contains("FIXTURE"),
+        !cipher.contains("FIXTURE"),
         "no fragment of the key may leak into the ciphertext"
     );
-    assert_eq!(row.api_key_last4, "7d3e");
+    assert_eq!(row.api_key_last4.as_deref(), Some("7d3e"));
     assert_eq!(
-        row.api_key_fingerprint,
-        llm_router::crypto::blake3_hex(UPSTREAM_KEY),
+        row.api_key_fingerprint.as_deref(),
+        Some(llm_router::crypto::blake3_hex(UPSTREAM_KEY).as_str()),
         "fingerprint is blake3(plaintext)"
     );
     // Trailing slash is normalised away.
@@ -138,26 +138,23 @@ async fn an_empty_key_field_keeps_the_ciphertext_and_a_new_key_replaces_everythi
     let replaced = provider_row(&harness.state, "deepseek").await;
     assert_ne!(replaced.api_key_cipher, after.api_key_cipher);
     assert_ne!(replaced.api_key_last4, after.api_key_last4);
-    assert_eq!(replaced.api_key_last4, "1d8e");
+    assert_eq!(replaced.api_key_last4.as_deref(), Some("1d8e"));
     assert_ne!(replaced.api_key_fingerprint, after.api_key_fingerprint);
     assert_eq!(
-        replaced.api_key_fingerprint,
-        llm_router::crypto::blake3_hex(UPSTREAM_KEY_2)
+        replaced.api_key_fingerprint.as_deref(),
+        Some(llm_router::crypto::blake3_hex(UPSTREAM_KEY_2).as_str())
     );
 
     // The sealed value really decrypts to the new key under the provider AAD.
+    let cipher = replaced.api_key_cipher.as_deref().expect("keyed provider");
     let tag = llm_router::crypto::aad(&replaced.uid, "api_key");
-    let opened =
-        llm_router::crypto::open(&harness.state.master_key, &tag, &replaced.api_key_cipher)
-            .expect("opens with the provider uid as AAD");
+    let opened = llm_router::crypto::open(&harness.state.master_key, &tag, cipher)
+        .expect("opens with the provider uid as AAD");
     assert_eq!(String::from_utf8(opened).unwrap(), UPSTREAM_KEY_2);
 
     // AAD is bound to the row: the same ciphertext under another uid fails.
     let wrong = llm_router::crypto::aad("00000000-0000-7000-8000-000000000000", "api_key");
-    assert!(
-        llm_router::crypto::open(&harness.state.master_key, &wrong, &replaced.api_key_cipher)
-            .is_err()
-    );
+    assert!(llm_router::crypto::open(&harness.state.master_key, &wrong, cipher).is_err());
 }
 
 /// T2 AC-5: archive is blocked while live aliases point at the provider.
@@ -410,9 +407,9 @@ async fn a_keyless_provider_is_allowed_and_probes_without_authorization() {
     .await;
 
     let row = provider_row(&harness.state, "ollama").await;
-    assert_eq!(row.api_key_cipher, "", "no key means no ciphertext");
-    assert_eq!(row.api_key_last4, "");
-    assert_eq!(row.api_key_fingerprint, "");
+    assert_eq!(row.api_key_cipher, None, "no key means NULL, not ''");
+    assert_eq!(row.api_key_last4, None);
+    assert_eq!(row.api_key_fingerprint, None);
 
     let csrf = browser.csrf("/providers").await;
     let reply = browser

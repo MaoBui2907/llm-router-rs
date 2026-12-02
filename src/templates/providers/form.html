@@ -56,16 +56,23 @@
   </div>
 
   <div class="field">
-    <label for="api_key">Key upstream</label>
+    <label for="api_key">Key upstream <span class="opt">(tuỳ chọn)</span></label>
     <input id="api_key" name="api_key" type="password" value="" autocomplete="new-password"
            placeholder="{% if is_new %}bỏ trống nếu upstream không cần key (Ollama){% else %}để trống = giữ nguyên key hiện tại{% endif %}">
     <span class="hint">
       {% if is_new %}
-        Key được mã hoá at-rest và không bao giờ hiện lại đầy đủ.
+        Bỏ trống nếu upstream không cần auth (Ollama, LM Studio, vLLM local): khi đó router <strong>không</strong>
+        gửi header <code>Authorization</code>. Có key thì key được mã hoá at-rest và không bao giờ hiện lại đầy đủ.
       {% else %}
-        Key đang lưu: <span class="mono">{{ key_hint }}</span>. Nhập key mới để thay.
+        Key đang lưu: <span class="mono">{{ key_hint }}</span>. Để trống ô này = giữ nguyên; nhập key mới = thay.
       {% endif %}
     </span>
+    {% if !is_new && !key_hint.is_empty() && key_hint != "—" %}
+      <label class="check" for="remove_key">
+        <input id="remove_key" name="remove_key" type="checkbox" value="1">
+        Xoá key — chuyển provider này thành không cần auth
+      </label>
+    {% endif %}
   </div>
 
   <div class="field">
