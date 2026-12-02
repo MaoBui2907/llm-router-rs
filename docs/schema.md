@@ -118,9 +118,11 @@ Một hàng / (key, kỳ). Tạo **lazy** bằng `INSERT … ON CONFLICT DO NOTH
 | Cột | Kiểu | Ghi chú |
 |---|---|---|
 | `client_key_id` | INTEGER FK → `client_key(id)` ON DELETE CASCADE | PK phần 1 |
-| `period_start` | INTEGER | PK phần 2: 00:00 UTC của ngày/đầu tháng |
+| `period_kind` | TEXT `day\|month` | PK phần 2 — ngày 1 đầu tháng, kỳ `day` và `month` cùng `period_start` |
+| `period_start` | INTEGER | PK phần 3: 00:00 UTC của ngày/đầu tháng |
 | `period_end` | INTEGER | exclusive; dùng để hiển thị "reset lúc …" |
 | `used_micro_usd` | INTEGER ≥0 | tăng nguyên tử trong transaction ghi usage |
+| `pending_micro_usd` | INTEGER ≥0 | reservation của request **đang bay** (admission đồng bộ trước khi gọi upstream) |
 | `used_tokens`, `used_requests` | INTEGER | thống kê |
 | `warned_at` | INTEGER NULL | đánh dấu đã cảnh báo ngưỡng (không spam) |
 | `updated_at` | INTEGER | |
@@ -142,9 +144,9 @@ Bất biến: `used_micro_usd = Σ usage_log.cost_micro_usd` của key trong k�
 | `status_code` | INTEGER | status trả client |
 | `outcome` | TEXT `ok\|upstream_error\|client_error\|client_closed\|internal_error` | |
 | `stream` | INTEGER 0/1 | |
-| `prompt_tokens`, `completion_tokens`, `cached_tokens`, `total_tokens` | INTEGER NULL | NULL khi `usage_source='missing'` |
+| `prompt_tokens`, `completion_tokens`, `cached_tokens`, `total_tokens` | INTEGER NULL, bound ≤ 1e8/2e8 | NULL khi `usage_source='missing'`; CHECK trong DDL chặn tràn |
 | `price_in_snapshot`, `price_cached_in_snapshot`, `price_out_snapshot` | INTEGER | micro-USD/1M token tại thời điểm request |
-| `cost_micro_usd` | INTEGER ≥0 | tính theo §7.1 |
+| `cost_micro_usd` | INTEGER ≥0 | tính theo §7.1; clamp `i64::MAX` + log `error` nếu tràn (không panic) |
 | `latency_ms` | INTEGER | tổng thời gian |
 | `ttft_ms` | INTEGER NULL | stream only |
 | `usage_source` | TEXT `upstream\|missing` | minh bạch: số liệu có thật hay không |
@@ -166,11 +168,14 @@ Retention: `setting.usage_retention_days` (mặc định 90). Job hằng ngày x
 
 ```text
 prompt_uncached = max(prompt_tokens - COALESCE(cached_tokens, 0), 0)
+cached          = COALESCE(cached_tokens, 0)
+complete        = COALESCE(completion_tokens, 0)
 price_cached_in = COALESCE(price_cached_in_micro_per_mtok, price_in_micro_per_mtok)  -- NULL = không giảm giá
 cost_micro_usd  = ceil_div(prompt_uncached * price_in,        1_000_000)
-                + ceil_div(cached_tokens  * price_cached_in,   1_000_000)
-                + ceil_div(completion_tokens * price_out,      1_000_000)
+                + ceil_div(cached          * price_cached_in,  1_000_000)
+                + ceil_div(complete        * price_out,        1_000_000)
 ```
+- **Mọi tham số token đều `COALESCE(..., 0)`** trước khi nhân — không có chỗ nào nhân thẳng một giá trị có thể NULL.
 - `price_cached_in_micro_per_mtok = NULL` → cached tính theo `price_in` (không giảm giá); `= 0` → cached **miễn phí**. Hai nghĩa khác nhau, đừng để lẫn: mặc định cột là NULL.
 - Dùng `i128` khi nhân rồi mới hạ về `i64` (tránh tràn: 10M token × 1e9 micro vẫn < i128).
 - Làm tròn **lên** từng thành phần (ceil) → không bao giờ ra 0 với request có token > 0 (tránh "request miễn phí" do làm tròn), sai số tối đa 3 micro-USD/request.
@@ -183,7 +188,8 @@ cost_micro_usd  = ceil_div(prompt_uncached * price_in,        1_000_000)
 |---|---|---|---|
 | Non-stream, provider trả `usage` | `upstream` | đầy đủ | tính |
 | Stream có `stream_options.include_usage` và chunk cuối có `usage` | `upstream` | đầy đủ | tính |
-| Stream không có usage, hoặc client ngắt giữa stream | `missing` | NULL | 0 |
+| **Client ngắt sau khi đã thấy `usage`** | `upstream` | đầy đủ | tính (không vứt usage đã có) |
+| Stream không có usage, hoặc client ngắt **trước khi** có usage | `missing` | NULL | 0 |
 | Lỗi trước khi có response | `missing` | NULL | 0 |
 
 Dashboard hiển thị badge **"thiếu usage"** + đếm `requests_missing_usage` để người vận hành biết quota đang được đếm thiếu.
@@ -195,11 +201,13 @@ Dashboard hiển thị badge **"thiếu usage"** + đếm `requests_missing_usag
 BEGIN IMMEDIATE;
   INSERT INTO usage_log (...) VALUES (...);   -- batch
   INSERT INTO quota_window (...) VALUES (...) ON CONFLICT DO NOTHING;
-  UPDATE quota_window SET used_micro_usd = used_micro_usd + ?, used_tokens = used_tokens + ?,
-                          used_requests = used_requests + 1, updated_at = ?
-   WHERE client_key_id = ? AND period_start = ?;
+  UPDATE quota_window SET used_micro_usd = used_micro_usd + ?, pending_micro_usd = MAX(pending_micro_usd - ?, 0),
+                          used_tokens = used_tokens + ?, used_requests = used_requests + 1, updated_at = ?
+   WHERE client_key_id = ? AND period_kind = ? AND period_start = ?;
 COMMIT;
 ```
+- `pending_micro_usd` giảm bằng đúng `est_cost` đã giữ lúc admission; dùng `MAX(..., 0)` để không âm khi ước lượng lệch.
+- Nếu crash giữa chừng: `pending` chỉ phình ra, **không** chặn oan quá 1 chu kỳ; job khởi động reconcile `pending = Σ est của request còn sống` (đơn giản: reset `pending = 0` khi boot vì request cũ đã chết).
 
 ## 8. `setting`
 

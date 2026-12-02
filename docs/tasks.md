@@ -54,6 +54,9 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 5. `used_micro_usd >= quota_limit_micro_usd` → 429 `quota_exceeded`, wiremock assert **0** request upstream.
 6. `rpm_limit=2` → request 3 trong 60 s → 429 `rate_limited` + `retry-after`; header `x-ratelimit-*` đúng số.
 7. Bảng test cost (≥8 case: cached 0/khác 0, cached>prompt clamp, 0 token, làm tròn ceil) khớp `docs/schema.md §7.1`; `used_micro_usd` sau N request = Σ cost (±0).
+8. `quota_period` đổi `day`→`month` khi đã có cửa sổ: ngày 1 đầu tháng tạo **2 hàng khác nhau** (`period_kind='day'` và `'month'`, cùng `period_start`) — chứng minh không dùng nhầm cửa sổ, `period_end` mỗi hàng đúng loại kỳ.
+9. Admission đồng bộ: 2 request đồng thời khi còn 1 slot → đúng 1 nhận, 1 `429`; `pending_micro_usd > 0` trong lúc bay, về `0` sau khi xong; wiremock thấy đúng 1 request upstream.
+10. Tràn số: alias có `price_out = 1e9` + `completion_tokens = 1e8` → `cost_micro_usd` clamp `i64::MAX`, **không** panic, có log `error`; tạo alias giá `> 1e9` bị từ chối bởi CHECK.
 
 ## T4 — Proxy non-stream + `/v1/models` + usage log
 
@@ -99,7 +102,7 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 **AC / ma trận bắt buộc:**
 1. Đối chiếu **từng** mục 1–7 trong phạm vi MVP (`docs/spec.md`), ghi PASS/FAIL + lệnh + output ngắn.
 2. Pass-through: so hash body/stream với fixture; khẳng định không rewrite.
-3. Quota: chặn đúng, ngưỡng cảnh báo, overshoot ≤ 1 request (đo bằng test đồng thời 2 request khi còn 1 slot).
+3. Quota: chặn đúng, ngưỡng cảnh báo, và admission **đồng bộ**: bắn 2 request đồng thời khi còn 1 slot → đúng 1 request được nhận, request kia `429 quota_exceeded` (chứng minh `pending_micro_usd` được giữ trước khi gọi upstream); `pending` trả về 0 sau khi cả hai xong.
 4. Revoke key có hiệu lực tức thời (không cần restart, không chờ TTL).
 5. Cost: 3 case (non-stream, stream có usage, cached token) khớp công thức tính tay.
 6. Docker: `docker compose up` từ volume rỗng → healthy; `docker compose down && up` giữ nguyên dữ liệu.

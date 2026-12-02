@@ -13,7 +13,7 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 - Response: status + header (trừ hop-by-hop và `content-length` khi stream) + body upstream, không biến đổi.
 - Stream: khi body có `"stream": true` và upstream trả `text/event-stream`, forward từng chunk; **không** đệm; **không** thêm/sửa/ xoá event.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
-- Retry: tối đa 1 lần, chỉ khi lỗi connect/timeout **trước khi** gửi byte nào về client, và method an toàn (chỉ upstream đọc). Không retry sau khi đã stream.
+- Retry: **không retry** ở MVP. POST `/v1/chat/completions` không idempotent — timeout trước byte đầu **không** chứng minh upstream chưa xử lý/trừ tiền, retry = double-charge. Chỉ thêm khi upstream có idempotency key.
 
 Ví dụ (không stream):
 

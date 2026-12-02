@@ -63,9 +63,9 @@ CREATE TABLE model_alias (
     alias                         TEXT    NOT NULL,         -- exact string accepted in body "model"
     provider_id                   INTEGER NOT NULL REFERENCES provider(id) ON DELETE RESTRICT,
     upstream_model                TEXT    NOT NULL,         -- e.g. deepseek-chat
-    price_in_micro_per_mtok       INTEGER NOT NULL CHECK (price_in_micro_per_mtok >= 0),        -- uncached input, micro-USD / 1M tokens
-    price_cached_in_micro_per_mtok INTEGER CHECK (price_cached_in_micro_per_mtok >= 0),  -- NULL = không giảm giá cached (dùng price_in); 0 = cached miễn phí
-    price_out_micro_per_mtok      INTEGER NOT NULL CHECK (price_out_micro_per_mtok >= 0),       -- completion
+    price_in_micro_per_mtok       INTEGER NOT NULL CHECK (price_in_micro_per_mtok >= 0 AND price_in_micro_per_mtok <= 1000000000),        -- uncached input, micro-USD / 1M tokens; <= 1e9 (=1000 USD/1M tok) chặn tràn
+    price_cached_in_micro_per_mtok INTEGER CHECK (price_cached_in_micro_per_mtok >= 0 AND price_cached_in_micro_per_mtok <= 1000000000),  -- NULL = không giảm giá cached (dùng price_in); 0 = cached miễn phí
+    price_out_micro_per_mtok      INTEGER NOT NULL CHECK (price_out_micro_per_mtok >= 0 AND price_out_micro_per_mtok <= 1000000000),       -- completion
     context_window                INTEGER,                  -- advisory, shown in UI
     enabled                       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
     archived_at                   INTEGER,
@@ -103,14 +103,16 @@ CREATE INDEX ix_client_key_live ON client_key(revoked_at) WHERE revoked_at IS NU
 -- ---------------------------------------------------------------------------
 CREATE TABLE quota_window (
     client_key_id   INTEGER NOT NULL REFERENCES client_key(id) ON DELETE CASCADE,
+    period_kind     TEXT    NOT NULL CHECK (period_kind IN ('day','month')),  -- loại kỳ nằm trong identity: ngày 1 đầu tháng, day và month cùng period_start
     period_start    INTEGER NOT NULL,                       -- start of UTC day/month, unix ms
     period_end      INTEGER NOT NULL,                       -- exclusive
     used_micro_usd  INTEGER NOT NULL DEFAULT 0 CHECK (used_micro_usd >= 0),
+    pending_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (pending_micro_usd >= 0),  -- reservation của request đang bay (admission đồng bộ)
     used_tokens     INTEGER NOT NULL DEFAULT 0,
     used_requests   INTEGER NOT NULL DEFAULT 0,
     warned_at       INTEGER,                                -- set once when warn_ratio crossed
     updated_at      INTEGER NOT NULL,
-    PRIMARY KEY (client_key_id, period_start)
+    PRIMARY KEY (client_key_id, period_kind, period_start)
 ) WITHOUT ROWID;
 CREATE INDEX ix_quota_window_period_end ON quota_window(period_end);
 
@@ -132,10 +134,10 @@ CREATE TABLE usage_log (
     outcome                   TEXT    NOT NULL DEFAULT 'ok'
         CHECK (outcome IN ('ok','upstream_error','client_error','client_closed','internal_error')),
     stream                    INTEGER NOT NULL DEFAULT 0 CHECK (stream IN (0,1)),
-    prompt_tokens             INTEGER,                      -- NULL when provider returned no usage
-    completion_tokens         INTEGER,
-    cached_tokens             INTEGER,
-    total_tokens              INTEGER,
+    prompt_tokens             INTEGER CHECK (prompt_tokens IS NULL OR (prompt_tokens >= 0 AND prompt_tokens <= 100000000)),        -- NULL when provider returned no usage; <= 1e8 chặn tràn
+    completion_tokens         INTEGER CHECK (completion_tokens IS NULL OR (completion_tokens >= 0 AND completion_tokens <= 100000000)),
+    cached_tokens             INTEGER CHECK (cached_tokens IS NULL OR (cached_tokens >= 0 AND cached_tokens <= 100000000)),
+    total_tokens              INTEGER CHECK (total_tokens IS NULL OR (total_tokens >= 0 AND total_tokens <= 200000000)),
     price_in_snapshot         INTEGER,                      -- micro-USD / 1M tokens at request time
     price_cached_in_snapshot  INTEGER,
     price_out_snapshot        INTEGER,

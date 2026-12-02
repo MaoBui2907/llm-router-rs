@@ -142,7 +142,7 @@ Thiếu `ROUTER_MASTER_KEY` hoặc sai độ dài → **exit(1)** ngay, không c
 Lý do: giá khác nhau theo model và cached/uncached token; "1 triệu token" của model rẻ và model đắt không cùng giá trị → quota token không bảo vệ được ngân sách. Đánh đổi đã chấp nhận: (a) phải khai báo giá đúng khi tạo alias — giá sai ⇒ chặn sai/không chặn; (b) chi phí phụ thuộc bảng giá, nên **snapshot giá vào từng `usage_log`** để đối soát lại lịch sử; (c) vẫn lưu token để hiển thị/thống kê.
 
 - Kiểu tiền: **INTEGER micro-USD** (1 USD = 1_000_000). Không dùng float.
-- Chu kỳ: `quota_period` ∈ `day|month`, múi giờ **UTC**, `period_start` = đầu ngày/đầu tháng (unix ms). Cửa sổ tạo lazy theo request → **không cần cron**, reset tự nhiên khi sang kỳ mới.
+- Chu kỳ: `quota_period` ∈ `day|month`, múi giờ **UTC**, `period_start` = đầu ngày/đầu tháng (unix ms). Cửa sổ tạo lazy theo request → **không cần cron**, reset tự nhiên khi sang kỳ mới. **Identity cửa sổ = `(client_key_id, period_kind, period_start)`** — phải có `period_kind`, vì ngày 1 đầu tháng thì kỳ `day` và kỳ `month` trùng `period_start`; thiếu nó sẽ dùng lại nhầm cửa sổ ngày cho kỳ tháng (trộn spend, sai `period_end`).
 - Ngưỡng cảnh báo: `warn_ratio_pct` (mặc định 80). Có `warned_at` để dashboard bôi đỏ + header `x-quota-warning: 1` (không chặn).
 
 ### 7.2 Công thức cost (chốt)
@@ -161,13 +161,17 @@ Chi tiết + lý do làm tròn lên từng thành phần: `docs/schema.md §7.1`
 
 ### 7.3 Ghi usage bất đồng bộ
 
-Proxy chỉ gửi 1 message vào `mpsc` (không chờ DB). Writer task gom tối đa 200 row hoặc 250 ms → 1 transaction `INSERT` + `UPDATE quota_window` trong cùng transaction. Mất log tối đa khi crash = 1 batch (chấp nhận được cho log usage; quota lệch tối đa 250 ms chi tiêu).
-Khi client ngắt giữa stream: vẫn ghi `usage_log` với `outcome='client_closed'` và usage đã thấy (thường thiếu → `usage_source='missing'`).
+Proxy chỉ gửi 1 message vào `mpsc` (không chờ DB). Writer task gom tối đa 200 row hoặc 250 ms → 1 transaction `INSERT` + `UPDATE quota_window` trong cùng transaction. Mất log tối đa khi crash = 1 batch (chấp nhận được cho log usage).
+Khi client ngắt giữa stream: vẫn ghi `usage_log` với `outcome='client_closed'`; nếu đã parse được `usage` trước khi ngắt → `usage_source='upstream'` + tính cost bình thường (không vứt usage đã thấy); chỉ khi chưa từng có `usage` → `usage_source='missing'`, token NULL, cost 0.
 
 ### 7.4 Giới hạn đã biết của MVP (ghi rõ, không giấu)
 
-- **Check-then-spend**: quota kiểm tra trước request, chi phí biết sau → có thể vượt hạn mức tối đa **một request** (overshoot ≤ cost của request đang bay). Hard cap cần reservation (`max_tokens` × đơn giá) → v1.1.
+- **Quota admission — đồng bộ, không qua batch**: bước kiểm tra + trừ **pending** phải nằm trong **một transaction đồng bộ** (`BEGIN IMMEDIATE`) trên dòng `quota_window` của request đó, **trước** khi gọi upstream — không dựa vào writer async (250 ms batch cho nhiều request cùng lọt cửa). Ghi nhận: `pending_micro_usd += est_cost`; upstream xong → `pending -= est`, `used += actual` trong cùng transaction writer.
+  - `est_cost` = `max_tokens × price_out` nếu client có gửi `max_tokens`, ngược lại dùng hạn mức còn lại (chặn khi đã cạn).
+  - **Cam kết thật**: overshoot ≤ `max(0, actual − est)` của **các request đang bay**, không phải hằng số ≤ 1 request. Dashboard hiện `pending` để thấy phần đang giữ.
+  - Hard cap tuyệt đối (không phụ thuộc `max_tokens`) → v1.1.
 - **Stream thiếu usage**: provider chỉ trả `usage` trong stream khi client gửi `stream_options.include_usage`. Vì ràng buộc pass-through, proxy **không** tự thêm field đó; khi thiếu usage: `prompt/completion_tokens = NULL`, `cost_micro = 0`, `usage_source='missing'`, dashboard hiện badge "thiếu usage" + đếm theo key. Không ước lượng bằng tokenizer (sai và tạo cảm giác chính xác giả).
+- **Tràn số**: giá bị chặn ≤ `1e9` micro/1M token và token ≤ `1e8` (CHECK trong DDL + validate khi tạo alias); nhân bằng `i128`, `cost_micro_usd` kết quả phải ≤ `i64::MAX`, vượt → clamp về `i64::MAX` + log `error` + đếm metric (không panic). Cộng dồn `quota_window` cũng dùng checked arithmetic, tràn → clamp + cảnh báo.
 - Rate limit theo key dùng token bucket **in-memory** → đúng cho 1 instance (MVP chạy 1 replica; HA ngoài phạm vi).
 
 ## 8. Vận hành, Docker, quan sát
@@ -206,12 +210,12 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 6 | Cost cached | trừ `cached_tokens` khỏi `prompt_tokens` rồi cộng theo giá cached | Không tính đôi |
 | 7 | Body handling | pass-through byte-identical; chỉ **đọc** `model` + tee-parse usage | Ràng buộc cứng của project |
 | 8 | Thiếu usage ở stream | NULL + `usage_source='missing'`, cost 0, có badge | Không bịa số; pass-through vẫn đúng |
-| 9 | Quota enforcement | check-then-spend, overshoot ≤ 1 request | Đơn giản, đủ cho MVP; reservation ở v1.1 |
+| 9 | Quota enforcement | **Admission đồng bộ**: kiểm tra + giữ `pending_micro_usd` trong 1 transaction `BEGIN IMMEDIATE` **trước** khi gọi upstream; writer batch chỉ hạ `pending` và cộng `used` | Không dựa vào batch 250 ms (nhiều request cùng lọt cửa); overshoot chỉ còn do ước lượng `est` thấp hơn `actual`, không phải hằng số 1 request |
 | 10 | Reset quota | cửa sổ lazy theo UTC, không cron | Ít bộ phận chuyển động |
 | 11 | Delete provider/alias | **archive** (`archived_at`), không hard delete | `usage_log` FK giữ lịch sử |
 | 12 | Admin session | DB-backed, sha256(token), TTL 12 h + CSRF | Revoke được, không cần JWT secret |
 | 13 | Rate limit | per-key RPM, in-memory bucket | 1 instance; HA ngoài phạm vi |
-| 14 | Retry upstream | 1 lần, **chỉ** khi lỗi connect/timeout và chưa gửi byte nào | Tránh double-charge, vẫn chịu được lỗi mạng |
+| 14 | Retry upstream | **Không retry** cho MVP (kể cả connect/timeout trước byte đầu) | POST không idempotent; timeout không chứng minh upstream chưa xử lý → retry = double-charge. Chỉ thêm khi có idempotency key của upstream |
 | 15 | License | **MIT** | Đơn giản, tương thích; không copy code AGPL/GPL |
 | 16 | Migration | `sqlx::migrate!` nhúng, chạy lúc boot, forward-only | Image tự nâng schema khi deploy |
 | 17 | Test upstream | `wiremock` (in-process) + fixture OpenAI/DeepSeek | Test contract không cần key thật, chạy được CI |
