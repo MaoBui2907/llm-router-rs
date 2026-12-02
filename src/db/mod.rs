@@ -242,7 +242,10 @@ mod tests {
         assert_eq!(tables, EXPECTED_TABLES.to_vec(), "AC-3: 8 tables");
 
         assert_eq!(views(&pool).await.unwrap(), EXPECTED_VIEWS.to_vec());
-        assert_eq!(applied_migrations(&pool).await.unwrap(), embedded_migration_versions());
+        assert_eq!(
+            applied_migrations(&pool).await.unwrap(),
+            embedded_migration_versions()
+        );
 
         close(pool, Duration::from_secs(5)).await;
     }
@@ -258,7 +261,10 @@ mod tests {
         }
         // Second boot on the same file, as AC-3 requires.
         let pool = open_and_migrate(&path).await.unwrap();
-        assert_eq!(applied_migrations(&pool).await.unwrap(), embedded_migration_versions());
+        assert_eq!(
+            applied_migrations(&pool).await.unwrap(),
+            embedded_migration_versions()
+        );
         assert_eq!(tables(&pool).await.unwrap().len(), EXPECTED_TABLES.len());
         close(pool, Duration::from_secs(5)).await;
     }
