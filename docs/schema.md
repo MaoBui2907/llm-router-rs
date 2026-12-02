@@ -13,7 +13,7 @@ Nguồn chuẩn: `migrations/0001_init.sql`. Tài liệu này giải thích ki�
 | Token | `INTEGER`, NULL = provider không trả usage |
 | Boolean | `INTEGER` 0/1 + `CHECK (x IN (0,1))` |
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
-| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo. Migration đã merge là **bất biến** (sqlx checksum) — sửa schema phải thêm file mới, không sửa file cũ. Rebuild bảng (SQLite không có `DROP NOT NULL`) cần `-- no-transaction` + `PRAGMA foreign_keys=OFF` ngoài transaction: xem `migrations/0002_provider_optional_key.sql` |
+| Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo. Migration đã merge là **bất biến** (sqlx checksum) — sửa schema phải thêm file mới. Lưu ý: driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction và bỏ qua `-- no-transaction`, nên migration không được dựa vào `PRAGMA foreign_keys=OFF` hay rebuild bảng có FK trỏ tới |
 
 Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `model_alias` → `client_key` → `quota_window` → `usage_log` → `setting`.
 
@@ -59,9 +59,10 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `name` | TEXT (slug) | unique **trong các hàng live** (partial index) |
 | `display_name` | TEXT | |
 | `base_url` | TEXT | `https://.../v1`, app validate scheme https (http chỉ khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` cho test) |
-| `api_key_cipher` | TEXT NULL | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. **NULL = provider không cần auth** (Ollama local, LM Studio…); khác NULL = key đã mã hoá |
-| `api_key_last4` | TEXT NULL | hiển thị UI; NULL khi không có key |
-| `api_key_fingerprint` | TEXT NULL | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; NULL khi không có key |
+| `api_key_cipher` | TEXT NOT NULL | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. Rỗng `''` khi `auth_kind='none'` |
+| `api_key_last4` | TEXT NOT NULL | hiển thị UI; rỗng khi `auth_kind='none'` |
+| `api_key_fingerprint` | TEXT NOT NULL | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; rỗng khi `auth_kind='none'` |
+| `auth_kind` | TEXT NOT NULL DEFAULT `'bearer'` | `'bearer'` (có upstream key) hoặc `'none'` (Ollama/LM Studio/vLLM local — không auth). Thêm ở `migrations/0002_provider_auth_kind.sql` |
 | `extra_headers_json` | TEXT NOT NULL DEFAULT `'{}'` | header tĩnh gửi kèm mọi request upstream (JSON object `{"tên":"giá trị"}`); dùng cho provider cần attribution như OpenRouter (`HTTP-Referer`, `X-Title`); **secret thì mã hoá riêng từng value**, AAD = `<uid>\|header:<tên lowercase>` |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
@@ -70,7 +71,9 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
 
-**Provider không cần auth (Ollama, LM Studio, vLLM local):** cả bộ `api_key_cipher`/`last4`/`fingerprint` đều NULL — không bịa ciphertext rỗng, vì `seal("")` vẫn là một envelope "có key" và làm UI/audit hiểu sai. Proxy chỉ thêm header `Authorization` khi `api_key_cipher IS NOT NULL`; `test connectivity` bỏ qua bước auth-retry khi không có key (vẫn phân biệt `unreachable` vs `ok`).
+**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` + cả 3 cột key để **chuỗi rỗng** (không dùng NULL: 3 cột vẫn NOT NULL vì SQLite không bỏ được NOT NULL trong transaction của sqlx — xem ghi chú migration bên dưới). Hai trigger `provider_auth_kind_ins/upd` giữ bất biến: `'none'` ⇒ 3 cột rỗng; `'bearer'` ⇒ `api_key_cipher` dạng `v1:` và `last4`/`fingerprint` khác rỗng. Proxy chỉ thêm header `Authorization` khi `auth_kind='bearer'`; `test connectivity` bỏ qua auth khi `'none'`.
+
+**Vì sao không dùng NULL / không rebuild bảng:** rebuild bảng (cách chuẩn của SQLite để bỏ NOT NULL) cần `PRAGMA foreign_keys=OFF` **ngoài** transaction — trong transaction pragma đó là no-op, và `defer_foreign_keys=ON` vẫn fail ở COMMIT vì `model_alias`/`usage_log` trỏ tới bảng bị DROP (đã đo trên SQLite 3.40). `sqlx` 0.8.2 parse `-- no-transaction` nhưng driver SQLite **không dùng** cờ đó (`sqlx-sqlite::migrate::apply()` luôn `begin()`). Nên chọn discriminator `auth_kind` + trigger: chạy được trong transaction, không đụng FK/AUTOINCREMENT/index.
 
 ## 4. `model_alias`
 

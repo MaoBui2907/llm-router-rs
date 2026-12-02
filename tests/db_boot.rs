@@ -37,7 +37,11 @@ async fn second_boot_on_the_same_file_succeeds() {
     let migrations = db::applied_migrations(&second.pool).await.unwrap();
 
     assert_eq!(tables_first, tables_second, "schema is stable across boots");
-    assert_eq!(migrations, vec![1], "migration runs once, then is a no-op");
+    assert_eq!(
+        migrations,
+        db::embedded_migration_versions(),
+        "migration runs once, then is a no-op"
+    );
 
     db::close(second.pool.clone(), Duration::from_secs(5)).await;
 }
