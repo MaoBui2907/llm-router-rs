@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>Đăng nhập · {{ site_name }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <main class="narrow">
+    <div class="card">
+      <h1>Đăng nhập quản trị</h1>
+      <p class="lede">Bảng điều khiển quản lý provider, alias, key và hạn mức của router.</p>
+
+      {% if !error.is_empty() %}
+        <div class="banner error" role="alert">{{ error }}</div>
+      {% endif %}
+
+      <form class="stack" method="post" action="/login" autocomplete="on">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" value="{{ email }}"
+                 autocomplete="username" required autofocus>
+        </div>
+        <div class="field">
+          <label for="password">Mật khẩu</label>
+          <input id="password" name="password" type="password"
+                 autocomplete="current-password" required>
+          <span class="hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</span>
+        </div>
+        <div class="actions">
+          <button type="submit">Đăng nhập</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

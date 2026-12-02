@@ -6,7 +6,11 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 
 ## Trạng thái
 
-**T1 (nền tảng) đã xong** — crate, config fail-fast, SQLite pool + migration, crypto (AES-256-GCM/argon2id/KeyVerifyCache), `/healthz` + `/readyz`, Docker + CI. T2–T7 đang triển khai. Tài liệu là nguồn chuẩn cho Engineer:
+**T1 (nền tảng) đã xong** — crate, config fail-fast, SQLite pool + migration, crypto (AES-256-GCM/argon2id/KeyVerifyCache), `/healthz` + `/readyz`, Docker + CI.
+
+**T2 (admin auth + CRUD provider/alias) đã xong** — login/session DB + CSRF + lockout, CRUD provider (upstream key mã hoá at-rest, hiện 4 ký tự cuối), test kết nối, CRUD alias với 3 giá micro-USD/1M token. T3–T7 đang triển khai.
+
+Tài liệu là nguồn chuẩn cho Engineer:
 
 | Tài liệu | Nội dung |
 |---|---|
@@ -48,6 +52,16 @@ docker compose up -d
 curl -fsS localhost:8080/healthz   # {"status":"ok"} — không chạm DB
 curl -fsS localhost:8080/readyz    # 200 khi SELECT 1 OK và master key đã nạp
 ```
+
+### Lần boot đầu tiên — tạo owner
+
+Đặt `ROUTER_BOOTSTRAP_ADMIN_EMAIL` + `ROUTER_BOOTSTRAP_ADMIN_PASSWORD` (≥ 12 ký tự) trong `.env` rồi `docker compose up -d`. Chỉ dùng khi bảng `admin_user` còn rỗng; **xoá hai biến đó** sau lần boot đầu (log chỉ ghi tên biến, không ghi giá trị). Mật khẩu quá ngắn ⇒ container **exit 1** ngay, không boot với owner yếu.
+
+Đăng nhập tại `http://localhost:8080/login`. Session lưu DB (`sha256(token)`), TTL `ROUTER_SESSION_TTL_HOURS`, cookie `HttpOnly; SameSite=Lax`, `Secure` khi `ROUTER_COOKIE_SECURE=1`. Sai 5 lần → khoá 15 phút.
+
+Provider: `GET /providers` → tạo mới, nhập upstream key **một lần** (mã hoá AES-256-GCM, AAD = `<provider_uid>|api_key`); ô key để trống khi sửa = giữ nguyên ciphertext. Provider không khoá (vd Ollama) hợp lệ: để trống key. `Test kết nối` gọi `GET {base_url}/models` và trả `ok | unauthorized | unreachable`, **không** trả key. Archive (không xoá) — bị chặn khi còn alias live.
+
+Alias: `GET /models` → alias → provider + upstream model + 3 giá (input / cached input / output) theo **micro-USD cho 1 triệu token**; `cached input` để trống = dùng giá input, `0` = miễn phí.
 
 Chạy trực tiếp không cần Docker:
 

@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}{% if is_new %}Thêm provider{% else %}Sửa provider{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{% if is_new %}Thêm provider{% else %}Sửa provider{% endif %}</h1>
+    <p class="lede">
+      {% if is_new %}
+        Key upstream được mã hoá ngay khi lưu; sau đó giao diện chỉ hiện 4 ký tự cuối.
+      {% else %}
+        Để trống ô key nghĩa là giữ nguyên key đã lưu. Nhập key mới sẽ mã hoá lại và thay thế.
+      {% endif %}
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/providers">Quay lại danh sách</a>
+  </div>
+</div>
+
+{% if !error.is_empty() %}
+  <div class="banner error" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if !is_new && live_aliases > 0 %}
+  <div class="banner warn">
+    Provider này đang có {{ live_aliases }} alias hoạt động — phải archive các alias đó trước khi archive provider.
+  </div>
+{% endif %}
+
+<form class="stack card" method="post"
+      action="{% if is_new %}/providers{% else %}/providers/{{ provider_id }}{% endif %}">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="name">Tên (slug)</label>
+      <input id="name" name="name" type="text" value="{{ name }}" required
+             pattern="[a-z0-9][a-z0-9_-]*" maxlength="40" autocomplete="off">
+      <span class="hint">Chữ thường a-z, số, <code>-</code>, <code>_</code>. Dùng làm <code>owned_by</code> trong <code>/v1/models</code>.</span>
+    </div>
+    <div class="field">
+      <label for="display_name">Tên hiển thị</label>
+      <input id="display_name" name="display_name" type="text" value="{{ display_name }}"
+             required maxlength="80" autocomplete="off">
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="base_url">Base URL</label>
+    <input id="base_url" name="base_url" type="url" value="{{ base_url }}" required
+           placeholder="https://api.deepseek.com/v1" autocomplete="off">
+    <span class="hint">
+      Phải là <code>https://</code> (http chỉ khi bật <code>ROUTER_ALLOW_INSECURE_UPSTREAM=1</code> cho upstream nội bộ như Ollama).
+      Không có dấu <code>/</code> ở cuối.
+    </span>
+  </div>
+
+  <div class="field">
+    <label for="api_key">Key upstream</label>
+    <input id="api_key" name="api_key" type="password" value="" autocomplete="new-password"
+           placeholder="{% if is_new %}bỏ trống nếu upstream không cần key (Ollama){% else %}để trống = giữ nguyên key hiện tại{% endif %}">
+    <span class="hint">
+      {% if is_new %}
+        Key được mã hoá at-rest và không bao giờ hiện lại đầy đủ.
+      {% else %}
+        Key đang lưu: <span class="mono">{{ key_hint }}</span>. Nhập key mới để thay.
+      {% endif %}
+    </span>
+  </div>
+
+  <div class="field">
+    <label for="extra_headers">Header phụ (tuỳ chọn)</label>
+    <textarea id="extra_headers" name="extra_headers" rows="3"
+              placeholder="X-Title: llm-router&#10;HTTP-Referer: https://example.com">{{ extra_headers_text }}</textarea>
+    <span class="hint">
+      Mỗi dòng một header dạng <code>Tên: giá trị</code>. Giá trị được mã hoá at-rest; giao diện chỉ hiện tên header.
+      {% if !is_new && !extra_header_names.is_empty() %}
+        Đang lưu: <span class="mono">{{ extra_header_names }}</span> — để trống để giữ nguyên, nhập để thay toàn bộ.
+      {% endif %}
+    </span>
+  </div>
+
+  <div class="actions">
+    <button type="submit">{% if is_new %}Tạo provider{% else %}Lưu thay đổi{% endif %}</button>
+    <a class="button secondary" href="/providers">Huỷ</a>
+  </div>
+</form>
+{% endblock %}

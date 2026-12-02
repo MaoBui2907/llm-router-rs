@@ -1,0 +1,681 @@
+//! `/providers` contract: encryption at rest, key masking, archive guard and the
+//! connectivity probe (`docs/spec.md §6.1`, `docs/schema.md §3`, T2 AC-3…AC-7).
+//!
+//! Upstreams are `wiremock` servers or a closed local port — never a real
+//! provider, never a real key.
+
+mod common;
+
+use common::*;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[tokio::test]
+async fn creating_a_provider_seals_the_key_and_the_page_only_shows_last4() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers/new").await;
+
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "deepseek"),
+                ("display_name", "DeepSeek"),
+                ("base_url", "https://api.deepseek.com/v1/"),
+                ("api_key", UPSTREAM_KEY),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let row = provider_row(&harness.state, "deepseek").await;
+    // AC-3: ciphertext is a v1 envelope and holds no plaintext.
+    assert!(
+        row.api_key_cipher.starts_with("v1:"),
+        "cipher must be versioned: {}",
+        row.api_key_cipher
+    );
+    assert!(
+        !row.api_key_cipher.contains(UPSTREAM_KEY),
+        "ciphertext must not contain the plaintext"
+    );
+    assert!(
+        !row.api_key_cipher.contains("FIXTURE"),
+        "no fragment of the key may leak into the ciphertext"
+    );
+    assert_eq!(row.api_key_last4, "7d3e");
+    assert_eq!(
+        row.api_key_fingerprint,
+        llm_router::crypto::blake3_hex(UPSTREAM_KEY),
+        "fingerprint is blake3(plaintext)"
+    );
+    // Trailing slash is normalised away.
+    let base_url: String = sqlx::query_scalar("SELECT base_url FROM provider WHERE id = ?1")
+        .bind(row.id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(base_url, "https://api.deepseek.com/v1");
+
+    // The list page shows only the last four characters.
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("7d3e"), "last4 is shown");
+    assert!(!page.body.contains(UPSTREAM_KEY), "plaintext key in HTML!");
+    assert!(!page.body.contains("FIXTURE"), "key fragment in HTML!");
+    assert!(
+        !page.body.contains("v1:"),
+        "ciphertext must not be rendered"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_key_field_keeps_the_ciphertext_and_a_new_key_replaces_everything() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    create_provider_form(
+        &mut browser,
+        &harness,
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        UPSTREAM_KEY,
+    )
+    .await;
+
+    let before = provider_row(&harness.state, "deepseek").await;
+    let csrf = browser.csrf(&format!("/providers/{}", before.id)).await;
+
+    // AC-4, first half: whitespace-only key field ⇒ keep the stored value.
+    let reply = browser
+        .post_form(
+            &format!("/providers/{}", before.id),
+            &[
+                ("name", "deepseek"),
+                ("display_name", "DeepSeek (renamed)"),
+                ("base_url", "https://api.deepseek.com/v1"),
+                ("api_key", "   "),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let after = provider_row(&harness.state, "deepseek").await;
+    assert_eq!(
+        after.api_key_cipher, before.api_key_cipher,
+        "empty key field must not re-encrypt"
+    );
+    assert_eq!(after.api_key_last4, before.api_key_last4);
+    assert_eq!(after.api_key_fingerprint, before.api_key_fingerprint);
+    let display: String = sqlx::query_scalar("SELECT display_name FROM provider WHERE id = ?1")
+        .bind(before.id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(display, "DeepSeek (renamed)", "other fields still update");
+
+    // AC-4, second half: a new key changes ciphertext, last4 and fingerprint.
+    let csrf = browser.csrf(&format!("/providers/{}", before.id)).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{}", before.id),
+            &[
+                ("name", "deepseek"),
+                ("display_name", "DeepSeek (renamed)"),
+                ("base_url", "https://api.deepseek.com/v1"),
+                ("api_key", UPSTREAM_KEY_2),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let replaced = provider_row(&harness.state, "deepseek").await;
+    assert_ne!(replaced.api_key_cipher, after.api_key_cipher);
+    assert_ne!(replaced.api_key_last4, after.api_key_last4);
+    assert_eq!(replaced.api_key_last4, "1d8e");
+    assert_ne!(replaced.api_key_fingerprint, after.api_key_fingerprint);
+    assert_eq!(
+        replaced.api_key_fingerprint,
+        llm_router::crypto::blake3_hex(UPSTREAM_KEY_2)
+    );
+
+    // The sealed value really decrypts to the new key under the provider AAD.
+    let tag = llm_router::crypto::aad(&replaced.uid, "api_key");
+    let opened =
+        llm_router::crypto::open(&harness.state.master_key, &tag, &replaced.api_key_cipher)
+            .expect("opens with the provider uid as AAD");
+    assert_eq!(String::from_utf8(opened).unwrap(), UPSTREAM_KEY_2);
+
+    // AAD is bound to the row: the same ciphertext under another uid fails.
+    let wrong = llm_router::crypto::aad("00000000-0000-7000-8000-000000000000", "api_key");
+    assert!(
+        llm_router::crypto::open(&harness.state.master_key, &wrong, &replaced.api_key_cipher)
+            .is_err()
+    );
+}
+
+/// T2 AC-5: archive is blocked while live aliases point at the provider.
+#[tokio::test]
+async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let provider_id = {
+        let csrf = browser.csrf("/providers/new").await;
+        let reply = browser
+            .post_form(
+                "/providers",
+                &[
+                    ("name", "deepseek"),
+                    ("display_name", "DeepSeek"),
+                    ("base_url", "https://api.deepseek.com/v1"),
+                    ("api_key", UPSTREAM_KEY),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 302);
+        provider_row(&harness.state, "deepseek").await.id
+    };
+
+    let csrf = browser.csrf("/models/new").await;
+    let created = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_cached_in", ""),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(created.status, 302, "{}", created.body);
+
+    let csrf = browser.csrf("/providers").await;
+    let blocked = browser
+        .post_form(
+            &format!("/providers/{provider_id}/archive"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(blocked.status, 400, "AC-5: must refuse, not 500");
+    assert!(
+        blocked.body.contains("alias đang hoạt động"),
+        "the message must explain why: {}",
+        blocked.body
+    );
+    assert_eq!(
+        provider_row(&harness.state, "deepseek").await.archived_at,
+        None,
+        "nothing was archived"
+    );
+
+    // Archive the alias first, then the provider goes through.
+    let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    let csrf = browser.csrf("/models").await;
+    let archived_alias = browser
+        .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(archived_alias.status, 302, "{}", archived_alias.body);
+
+    let csrf = browser.csrf("/providers").await;
+    let ok = browser
+        .post_form(
+            &format!("/providers/{provider_id}/archive"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(ok.status, 302, "now it must succeed: {}", ok.body);
+    assert!(ok
+        .location
+        .as_deref()
+        .unwrap_or_default()
+        .contains("provider_archived"));
+    assert!(
+        provider_row(&harness.state, "deepseek")
+            .await
+            .archived_at
+            .is_some(),
+        "provider is archived, not deleted"
+    );
+
+    // The archived provider disappears from the live list, and the row survives.
+    let page = browser.get("/providers").await;
+    assert!(!page.body.contains("deepseek"));
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 1, "archive must not hard-delete");
+}
+
+/// T2 AC-6: the probe returns `ok|unauthorized|unreachable`, and never the key.
+#[tokio::test]
+async fn connectivity_probe_reports_ok_unauthorized_and_unreachable() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // --- ok -------------------------------------------------------------
+    let ok_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"object":"list","data":[]}"#))
+        .mount(&ok_server)
+        .await;
+    let ok_id = create_provider_form(
+        &mut browser,
+        &harness,
+        "up-ok",
+        &format!("{}/v1", ok_server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{ok_id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.header("x-provider-test-result"), Some("ok"));
+    assert!(reply.body.contains("kết nối OK"), "{}", reply.body);
+    assert!(
+        !reply.body.contains(UPSTREAM_KEY),
+        "probe must not echo the key"
+    );
+
+    // The upstream saw the *decrypted* key as a bearer token.
+    let requests = ok_server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "one probe request");
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("Bearer {UPSTREAM_KEY}").as_str()),
+        "the stored ciphertext must decrypt to the upstream key"
+    );
+    // ... and the sealed static header was applied.
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-title")
+            .and_then(|v| v.to_str().ok()),
+        Some("llm-router")
+    );
+
+    // --- unauthorized ---------------------------------------------------
+    let denied_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&denied_server)
+        .await;
+    let denied_id = create_provider_form(
+        &mut browser,
+        &harness,
+        "up-denied",
+        &format!("{}/v1", denied_server.uri()),
+        UPSTREAM_KEY_2,
+    )
+    .await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{denied_id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("x-provider-test-result"), Some("unauthorized"));
+    assert!(!reply.body.contains(UPSTREAM_KEY_2));
+
+    // 5xx is "unreachable", not "unauthorized".
+    let broken_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&broken_server)
+        .await;
+    let broken_id = create_provider_form(
+        &mut browser,
+        &harness,
+        "up-broken",
+        &format!("{}/v1", broken_server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{broken_id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.header("x-provider-test-result"), Some("unreachable"));
+
+    // --- unreachable (nothing listening) --------------------------------
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let closed_id = create_provider_form(
+        &mut browser,
+        &harness,
+        "up-closed",
+        &format!("http://127.0.0.1:{closed_port}/v1"),
+        "",
+    )
+    .await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{closed_id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("x-provider-test-result"), Some("unreachable"));
+    assert!(
+        !reply.body.contains("127.0.0.1"),
+        "no internal detail leak: {}",
+        reply.body
+    );
+}
+
+/// A keyless provider (Ollama) is legal: empty ciphertext, and the probe sends
+/// **no** `Authorization` header.
+#[tokio::test]
+async fn a_keyless_provider_is_allowed_and_probes_without_authorization() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let id = create_provider_form(
+        &mut browser,
+        &harness,
+        "ollama",
+        &format!("{}/v1", server.uri()),
+        "",
+    )
+    .await;
+
+    let row = provider_row(&harness.state, "ollama").await;
+    assert_eq!(row.api_key_cipher, "", "no key means no ciphertext");
+    assert_eq!(row.api_key_last4, "");
+    assert_eq!(row.api_key_fingerprint, "");
+
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.header("x-provider-test-result"), Some("ok"));
+
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].headers.get("authorization").is_none(),
+        "a keyless upstream must not receive an Authorization header"
+    );
+}
+
+/// T2 AC-7: no page ever renders the plaintext upstream key or the master key.
+#[tokio::test]
+async fn no_page_contains_a_plaintext_key_or_the_master_key_name() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let provider_id = create_provider_form(
+        &mut browser,
+        &harness,
+        "deepseek",
+        &format!("{}/v1", server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let created = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_cached_in", "100000"),
+                ("price_out", "800000"),
+                ("context_window", "65536"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(created.status, 302, "{}", created.body);
+    let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+
+    // A keyless provider too, so the empty-ciphertext path is covered.
+    create_provider_form(
+        &mut browser,
+        &harness,
+        "ollama",
+        &format!("{}/v1", server.uri()),
+        "",
+    )
+    .await;
+
+    // A rejected submission renders the form again with an error message.
+    let csrf = browser.csrf("/providers/new").await;
+    let rejected = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "Bad Name"),
+                ("display_name", "Bad"),
+                ("base_url", "https://example.test/v1"),
+                ("api_key", UPSTREAM_KEY),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(rejected.status, 400);
+
+    let pages = [
+        "/".to_string(),
+        "/providers".to_string(),
+        "/providers/new".to_string(),
+        format!("/providers/{provider_id}"),
+        "/models".to_string(),
+        "/models/new".to_string(),
+        format!("/models/{alias_id}"),
+        "/providers/9999".to_string(),
+    ];
+
+    let mut bodies = vec![rejected.body.clone()];
+    for page in &pages {
+        let reply = browser.get(page).await;
+        assert!(
+            reply.status == 200 || reply.status == 404,
+            "{page} → {}",
+            reply.status
+        );
+        bodies.push(reply.body);
+    }
+
+    for body in &bodies {
+        assert!(
+            !body.contains(UPSTREAM_KEY),
+            "plaintext upstream key in HTML"
+        );
+        assert!(
+            !body.contains(UPSTREAM_KEY_2),
+            "plaintext upstream key in HTML"
+        );
+        assert!(!body.contains("FIXTURE"), "key fragment in HTML");
+        assert!(
+            !body.contains("ROUTER_MASTER_KEY"),
+            "env name leaked into HTML"
+        );
+        assert!(
+            !body.contains(MASTER_KEY),
+            "the master key value must never be rendered"
+        );
+        assert!(!body.contains("$argon2id$"), "no password hash in HTML");
+    }
+
+    // AC-3 restated at the storage layer: the provider columns hold ciphertext.
+    let dump: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT api_key_cipher, api_key_last4, api_key_fingerprint, extra_headers_json FROM provider",
+    )
+    .fetch_all(&harness.state.pool)
+    .await
+    .unwrap();
+    let dump = format!("{dump:?}");
+    assert!(
+        !dump.contains(UPSTREAM_KEY),
+        "plaintext key in the database"
+    );
+    assert!(!dump.contains(MASTER_KEY), "master key in the database");
+    assert!(
+        dump.contains("v1:"),
+        "the stored ciphertext is a v1 envelope"
+    );
+}
+
+/// Shorthand used by the probe tests.
+async fn create_provider_form(
+    browser: &mut Browser,
+    harness: &Harness,
+    name: &str,
+    base_url: &str,
+    key: &str,
+) -> i64 {
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", name),
+                ("display_name", name),
+                ("base_url", base_url),
+                ("api_key", key),
+                ("extra_headers", "X-Title: llm-router"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 302,
+        "creating {name} must succeed, got {} {}",
+        reply.status, reply.body
+    );
+    let id: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1")
+        .bind(name)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("provider exists");
+    id
+}
+
+#[tokio::test]
+async fn invalid_provider_forms_are_rejected_with_a_message_not_a_500() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers/new").await;
+
+    // `DeepSeek` is *normalised* to `deepseek` rather than rejected (covered by
+    // the unit test), so the failures here are the genuinely invalid shapes.
+    let cases: [(&str, &str, &str, &str, &str); 5] = [
+        ("", "DeepSeek", "https://example.test/v1", "", "Tên (slug)"),
+        (
+            "bad name",
+            "Bad",
+            "https://example.test/v1",
+            "",
+            "Tên (slug)",
+        ),
+        ("ok-slug", "", "https://example.test/v1", "", "Tên hiển thị"),
+        ("ok-slug", "Ok", "not-a-url", "", "Base URL"),
+        ("ok-slug", "Ok", "ftp://example.test/v1", "", "Base URL"),
+    ];
+
+    for (name, display, base_url, key, expected) in cases {
+        let reply = browser
+            .post_form(
+                "/providers",
+                &[
+                    ("name", name),
+                    ("display_name", display),
+                    ("base_url", base_url),
+                    ("api_key", key),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 400, "case {name}/{base_url}");
+        assert!(
+            reply.body.contains(expected),
+            "case {name}/{base_url}: expected '{expected}' in {}",
+            reply.body
+        );
+        // The rejected form still never echoes a key that was submitted.
+        assert!(!reply.body.contains(UPSTREAM_KEY));
+    }
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "no invalid provider was stored");
+}
+
+/// The http:// rule depends on the deployment switch, so it is checked with the
+/// switch **off**: an upstream key must not travel in clear by accident.
+#[tokio::test]
+async fn http_base_url_is_refused_unless_the_insecure_switch_is_on() {
+    let harness = Harness::start_secure_only().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers/new").await;
+
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "local-ollama"),
+                ("display_name", "Ollama"),
+                ("base_url", "http://127.0.0.1:11434/v1"),
+                ("api_key", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "http:// must be refused: {}", reply.body);
+    assert!(
+        reply.body.contains("ROUTER_ALLOW_INSECURE_UPSTREAM"),
+        "the message must name the switch: {}",
+        reply.body
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}

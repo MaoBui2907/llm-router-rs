@@ -103,6 +103,8 @@ migrations/0001_init.sql
 | `ROUTER_BIND` | – | mặc định `0.0.0.0:8080` |
 | `ROUTER_BOOTSTRAP_ADMIN_EMAIL` / `ROUTER_BOOTSTRAP_ADMIN_PASSWORD` | – | chỉ dùng khi **chưa có** admin nào; log cảnh báo "hãy xoá biến này sau lần chạy đầu" (không log giá trị) |
 | `ROUTER_SESSION_TTL_HOURS` | – | mặc định 12 |
+| `ROUTER_COOKIE_SECURE` | – | `1` → cookie session thêm `Secure` (chạy sau TLS) |
+| `ROUTER_ALLOW_INSECURE_UPSTREAM` | – | `1` → cho provider `base_url` là `http://` (Ollama/gateway nội bộ) |
 | `ROUTER_UPSTREAM_TIMEOUT_SECS` | – | mặc định 600 (stream dài) |
 | `ROUTER_USAGE_FLUSH_MS` | – | mặc định 250 (batching, §7.3) |
 | `LOG_FORMAT`, `RUST_LOG` | – | `json`/`text`, filter |

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Provider{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Provider</h1>
+    <p class="lede">Upstream OpenAI-compatible. Key upstream được mã hoá at-rest (AES-256-GCM); giao diện chỉ hiện 4 ký tự cuối.</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="/providers/new">Thêm provider</a>
+  </div>
+</div>
+
+{% if providers.is_empty() %}
+  <div class="empty">
+    Chưa có provider nào. <a href="/providers/new">Thêm provider đầu tiên</a>.
+  </div>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th>Tên</th>
+      <th>Base URL</th>
+      <th>Key</th>
+      <th>Header phụ</th>
+      <th class="num">Alias live</th>
+      <th>Trạng thái</th>
+      <th>Cập nhật</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in providers %}
+    <tr>
+      <td>
+        <a href="/providers/{{ p.id }}"><strong>{{ p.display_name }}</strong></a><br>
+        <span class="mono">{{ p.name }}</span>
+      </td>
+      <td class="mono">{{ p.base_url }}</td>
+      <td class="mono">{{ p.masked_key() }}</td>
+      <td class="mono">{{ p.header_names() }}</td>
+      <td class="num">{{ p.live_aliases }}</td>
+      <td>
+        {% if p.enabled() %}<span class="badge ok">bật</span>{% else %}<span class="badge">tắt</span>{% endif %}
+      </td>
+      <td class="mono">{{ p.updated_display() }}</td>
+      <td>
+        <div class="actions">
+          <button class="tiny secondary" type="button"
+                  hx-post="/providers/{{ p.id }}/test"
+                  hx-vals='{"_csrf":"{{ base.csrf }}"}'
+                  hx-target="#probe-{{ p.id }}"
+                  hx-swap="innerHTML">Test kết nối</button>
+          <form class="inline-form" method="post" action="/providers/{{ p.id }}/toggle">
+            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+            <button class="tiny secondary" type="submit">{% if p.enabled() %}Tắt{% else %}Bật{% endif %}</button>
+          </form>
+          <form class="inline-form" method="post" action="/providers/{{ p.id }}/archive"
+                onsubmit="return confirm('Archive provider {{ p.name }}? Alias đang trỏ tới nó phải được archive trước.');">
+            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+            <button class="tiny danger" type="submit">Archive</button>
+          </form>
+        </div>
+        <div id="probe-{{ p.id }}" class="footnote"></div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="footnote">Danh sách chỉ gồm provider đang hoạt động (chưa archive). Archive không xoá dữ liệu: lịch sử usage vẫn giữ nguyên.</p>
+{% endif %}
+{% endblock %}
