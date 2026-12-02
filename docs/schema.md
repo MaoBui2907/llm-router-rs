@@ -1,6 +1,6 @@
 # Schema dữ liệu — SQLite (WAL)
 
-Nguồn chuẩn: `migrations/0001_init.sql`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota.
+Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
 ## Quy ước chung
 
@@ -58,10 +58,11 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `uid` | TEXT UNIQUE | uuid v7 sinh app-side **trước** INSERT; dùng trong AAD (id autoincrement chưa biết khi mã hoá) |
 | `name` | TEXT (slug) | unique **trong các hàng live** (partial index) |
 | `display_name` | TEXT | |
-| `base_url` | TEXT | `https://.../v1`, app validate scheme https (http chỉ khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` cho test) |
-| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key` |
-| `api_key_last4` | TEXT | hiển thị UI |
-| `api_key_fingerprint` | TEXT | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo |
+| `base_url` | TEXT | `https://host/v1` (bỏ `/` cuối). `http` chỉ cho loopback / IP private literal / **đúng** tên `localhost`, `host.docker.internal` (**không** wildcard `*.localhost`); host công khai phải https trừ `ROUTER_ALLOW_INSECURE_UPSTREAM=1`. Bảng validate đầy đủ: `docs/providers.md` §4.2 |
+| `auth_kind` | TEXT NOT NULL DEFAULT `'bearer'` | `'bearer'` (có upstream key) hoặc `'none'` (Ollama/LM Studio/vLLM local — không auth). Thêm ở `migrations/0002_provider_auth_kind.sql` bằng `ALTER TABLE ADD COLUMN` |
+| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. **Rỗng `''` khi `auth_kind='none'`** |
+| `api_key_last4` | TEXT | hiển thị UI; rỗng khi `auth_kind='none'` |
+| `api_key_fingerprint` | TEXT | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; rỗng khi `auth_kind='none'` |
 | `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
@@ -69,6 +70,10 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 
 Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
+
+**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` + cả 3 cột key để **chuỗi rỗng**. Hai trigger `provider_auth_kind_ins/upd` giữ bất biến ở cả INSERT và UPDATE: `'none'` ⇒ 3 cột rỗng; `'bearer'` ⇒ `api_key_cipher` dạng `v1:` và `last4`/`fingerprint` khác rỗng — không tồn tại trạng thái nửa vời. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
+
+**Vì sao không dùng NULL / không rebuild bảng:** bỏ `NOT NULL` đòi rebuild bảng (cách "chuẩn" của SQLite), mà rebuild cần `PRAGMA foreign_keys=OFF` **ngoài** transaction — trong transaction pragma đó là no-op, `defer_foreign_keys` vẫn fail ở `COMMIT` vì `model_alias`/`usage_log` trỏ tới bảng bị `DROP`, và driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction (`-- no-transaction` chỉ Postgres tôn trọng). Đã đo trên SQLite 3.40: cả hai đường đều `FOREIGN KEY constraint failed`. `ALTER TABLE … ADD COLUMN` với DEFAULT hằng là thao tác O(1) metadata, hợp lệ trong transaction, không đụng FK/AUTOINCREMENT/index.
 
 ## 4. `model_alias`
 

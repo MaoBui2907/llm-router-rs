@@ -1,0 +1,198 @@
+# Provider presets — OpenRouter, DeepSeek, Command Code, Ollama
+
+Nguồn chuẩn cho preset provider ở T2 (`docs/tasks.md` §T2, AC T2.12–T2.16). Mọi con số dưới đây được
+kiểm bằng request thật ngày **02/12/2026**; phần giá là dữ liệu của nhà cung cấp, **không** phải hằng
+số của app.
+
+## 1. Preset là gì (và không là gì)
+
+Preset = **giá trị điền sẵn cho form tạo provider**, không phải provider ẩn:
+
+- Chỉ là dữ liệu UI (`base_url` mặc định, tên hiển thị, gợi ý model, header gợi ý).
+- **Không** tạo row nào cho tới khi admin bấm lưu; **không** có nhánh code nào rẽ theo tên preset
+  (`if preset == "ollama"` ở tầng proxy/routing là lỗi review).
+- Admin sửa được mọi trường sau khi chọn preset; tạo provider **không** có trong danh sách này vẫn
+  phải chạy (test bắt buộc — T2.12).
+- Preset **không chứa key** và không chứa giá hard-code (xem §5).
+
+Preset **không** quyết định provider có auth hay không — điều đó do `provider.auth_kind` quyết định
+(§4.1). Preset `ollama` điền sẵn `auth_kind='none'`; nếu admin đổi sang `bearer` và nhập key thì
+provider đó **có** auth như mọi provider khác — đúng ý người dùng, không phải lỗi.
+
+## 2. Bốn preset
+
+| preset | display_name | `base_url` | `auth_kind` mặc định | header phụ | model gợi ý (§3) | nguồn giá |
+|---|---|---|---|---|---|---|
+| `deepseek` *(mặc định)* | DeepSeek API | `https://api.deepseek.com/v1` | `bearer` | — | `deepseek-flash`, `deepseek-v4-pro` | docs DeepSeek (peak/off-peak) |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
+| `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
+| `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | — | admin tự nhập | tự host → giá 0 |
+
+Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); ba preset
+còn lại nằm trong cùng dropdown, không tự tạo gì. Base URL Command Code **phải** gồm `/provider/v1` —
+thiếu đoạn đó thì mọi request trả 404.
+
+### Bằng chứng (02/12/2026, không dùng key thật)
+
+| Kiểm | Kết quả | Nghĩa |
+|---|---|---|
+| `GET https://api.deepseek.com/v1/models` | `401 authentication_error` | Endpoint OpenAI-format tồn tại; cần `Bearer` |
+| `POST https://api.deepseek.com/v1/chat/completions` | `401` | Đúng method+path proxy sẽ gọi |
+| `GET https://openrouter.ai/api/v1/models` | `200`, 465 model | `/models` **công khai** → xem §4.3 |
+| `GET https://openrouter.ai/api/v1/chat/completions` | `401` | Chat cần `Bearer` |
+| `GET https://api.commandcode.ai/provider/v1/models` | `200`, 107 model | `/models` công khai; base_url **phải** gồm `/provider/v1` |
+| `POST https://api.commandcode.ai/provider/v1/chat/completions` | `401` | Chat cần `Bearer` (Provider plan) |
+| `GET https://ollama.com/v1/models` | `200` | Ollama Cloud (có key) dùng `https://ollama.com/v1` |
+
+## 3. Model gợi ý
+
+Preset điền sẵn danh sách **tên model** cho ô "upstream model" khi tạo alias; admin luôn nhập được tên
+khác (gợi ý, không phải giới hạn).
+
+| preset | gợi ý | nguồn |
+|---|---|---|
+| `deepseek` | `deepseek-flash`, `deepseek-v4-pro` | trang pricing DeepSeek: chỉ 2 tên này là hiện hành (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp` là tên cũ đã retired) |
+| `openrouter` | không gợi ý | 465 model, đổi liên tục; admin dán ID từ `GET /models` hoặc trang OpenRouter |
+| `commandcode` | **lọc theo `supported_endpoints`** | 95/107 model có `/chat/completions`; 12 model `claude-*` chỉ có `/messages` → **phải loại** (router không làm format translation Anthropic — ngoài phạm vi MVP) |
+| `ollama` | không gợi ý | model do `ollama pull` trên máy local quyết định |
+
+Quy tắc lọc (preset `commandcode`): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
+`"/chat/completions"`. Upstream **không** trả field này (OpenRouter, DeepSeek) ⇒ giữ tất cả, không lọc mò
+theo tên.
+
+Bằng chứng (02/12/2026, `GET .../provider/v1/models`): 107 model, 95 có `/chat/completions`; 12 model
+chỉ có `/messages` là `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-fable-5-2`,
+`claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`,
+`claude-opus-4-7`, `claude-haiku-5-5`, `claude-haiku-4-5-20251001`.
+
+## 4. `base_url`, auth và `test connectivity`
+
+### 4.1 Auth do dữ liệu quyết định: `auth_kind`
+
+`provider.auth_kind` là discriminator tường minh (`'bearer'` | `'none'`), thêm ở
+`migrations/0002_provider_auth_kind.sql` bằng `ALTER TABLE … ADD COLUMN` (O(1), không rebuild bảng, chạy
+được trong transaction của sqlx). Hai trigger `provider_auth_kind_ins/upd` giữ bất biến: `'none'` ⇒ cả 3
+cột key **rỗng**; `'bearer'` ⇒ `api_key_cipher` dạng `v1:` và `last4`/`fingerprint` khác rỗng.
+
+| `auth_kind` | 3 cột key | Gửi `Authorization` |
+|---|---|---|
+| `'bearer'` | cipher `v1:…`, last4/fingerprint khác rỗng | `Bearer <key đã giải mã>` |
+| `'none'` | cả 3 cột **chuỗi rỗng** | **không** |
+
+**Vì sao không dùng NULL:** bỏ `NOT NULL` đòi rebuild bảng, mà rebuild cần `PRAGMA foreign_keys=OFF`
+**ngoài** transaction — trong transaction pragma đó là no-op, `defer_foreign_keys` vẫn fail ở `COMMIT` vì
+`model_alias`/`usage_log` trỏ tới bảng bị `DROP`, và driver SQLite của sqlx **luôn** bọc mỗi migration
+trong transaction (`-- no-transaction` chỉ Postgres tôn trọng). Đã đo trên SQLite 3.40: cả hai đường đều
+`FOREIGN KEY constraint failed`. `auth_kind` chạy được trong transaction, không đụng FK/index, và
+forward-compatible nếu sau này có kiểu auth khác (`oauth`, `aws_sigv4`).
+
+**Header tĩnh không được phép override auth.** `extra_headers_json` phải **từ chối** tên header
+`authorization` (và các header do router sở hữu/hop-by-hop: `host`, `content-length`, `content-type`,
+`connection`, `keep-alive`, `transfer-encoding`, `te`, `upgrade`, `cookie`, `set-cookie`,
+`accept-encoding`). Nếu không, một provider `auth_kind='none'` vẫn auth được bằng
+`{"Authorization": "Bearer …"}` — phá đúng bất biến "không auth ⇒ không gửi auth" mà cả spec dựa vào.
+`FORBIDDEN_HEADERS` trong `src/admin/providers.rs` là nguồn chuẩn; test phải khẳng định
+`parse_extra_headers("Authorization: Bearer x")` là lỗi.
+
+### 4.2 `http` cho Ollama local
+
+Luật "https bắt buộc trừ `ROUTER_ALLOW_INSECURE_UPSTREAM=1`" khiến Ollama chỉ chạy được khi hạ chuẩn
+https cho **toàn bộ** provider — đúng thứ ta muốn tránh. Chốt: cho phép `http` khi host là **địa chỉ
+literal** nội bộ hoặc **đúng hai tên quy ước** dưới đây; **không** resolve DNS khi validate (nên không
+mở đường DNS-rebinding); mọi host công khai vẫn bắt buộc `https`.
+
+Hai loại tên được xử lý **khác nhau**, có chủ đích:
+
+- **`*.localhost` được phép** (cả `localhost` và mọi tên dưới nó). RFC 6761 §6.3 quy định `.localhost`
+  là special-use: resolver tuân chuẩn **luôn** trả loopback cho mọi tên trong zone này, và zone này
+  không thể delegate từ DNS công khai. Nên `api.localhost` an toàn như `localhost`.
+- **`host.docker.internal` chỉ đúng tên đó**, không suffix: `host.docker.internal.evil.test` bị từ chối
+  (có assert trong test). Đây là tên do Docker đặt, không có cơ chế bảo vệ nào tương tự RFC 6761.
+
+Rủi ro còn lại, ghi rõ: nếu resolver của máy chạy router **không** tuân RFC 6761 và trả một IP thật cho
+`*.localhost`, thì một provider `auth_kind='bearer'` trỏ `http://x.localhost/...` sẽ gửi upstream key
+qua kết nối không mã hoá. Xác suất thấp (cần resolver hỏng **và** kẻ tấn công kiểm soát tên trong
+`.localhost`), nhưng đây là lý do không mở rộng allowlist theo kiểu suffix cho các tên khác.
+
+| `base_url` | Kết quả |
+|---|---|
+| `https://api.deepseek.com/v1` | OK |
+| `http://localhost:11434/v1` | OK (tên quy ước) |
+| `http://host.docker.internal:11434/v1` | OK (tên quy ước — xem §4.3) |
+| `http://127.0.0.1:11434/v1`, `http://[::1]:11434/v1` | OK (loopback literal) |
+| `http://10.0.0.5:8000/v1`, `http://192.168.1.9:8000/v1`, `http://172.16.4.2:8000/v1` | OK (IP private literal) |
+| `http://api.example.com/v1` | **400**, message nêu đúng tên `ROUTER_ALLOW_INSECURE_UPSTREAM` |
+| như trên khi `ROUTER_ALLOW_INSECURE_UPSTREAM=1` | OK |
+| `http://10.0.0.5.example.com/v1` | **400** (tên DNS, không resolve) |
+| `http://host.docker.internal.evil.test/v1` | **400** (chỉ đúng tên `host.docker.internal`) |
+| `http://api.localhost/v1` | OK (RFC 6761: `.localhost` là special-use, luôn loopback) |
+| `ftp://…`, URL có query/fragment | 400 |
+| URL có `/` cuối | OK, tự chuẩn hoá bỏ `/` cuối |
+
+Bảng trên có **11 dòng có assert** (mỗi dòng 1 test); dòng "OK khi bật cờ" dùng lại URL `400` của dòng
+trên nên không tính thêm.
+
+### 4.3 Docker: Ollama ở host
+
+Ollama chạy trên máy host, router chạy trong container → `localhost` trong container **không** phải máy
+host. Dùng `base_url=http://host.docker.internal:11434/v1` **và** thêm vào service trong
+`docker-compose.yml`:
+
+```yaml
+extra_hosts:
+  - "host.docker.internal:host-gateway"   # Linux; Docker Desktop đã có sẵn
+```
+
+Hướng dẫn này nằm trong **README** (§"Ollama trên máy host"), không chỉ ở đây — người deploy đọc README
+trước.
+
+### 4.4 `test connectivity` — `/models` công khai không chứng minh key
+
+OpenRouter và Command Code trả `/models` **200 khi không có key** (§2). Nếu test chỉ gọi `/models` **kèm**
+key rồi báo `ok`, kết quả không phân biệt được hai khả năng: (a) `/models` công khai, (b) key đúng. Tiêu
+chí quan sát được:
+
+- Provider `auth_kind='none'` → gọi `GET {base_url}/models` **không** auth. `200` ⇒ `ok` (không cảnh
+  báo). `401/403` ⇒ `unauthorized`. Lỗi mạng/timeout ⇒ `unreachable`.
+- Provider `auth_kind='bearer'` → **hai** request: (i) `GET /models` **không** auth, (ii) `GET /models`
+  **kèm** `Authorization: Bearer`.
+  - (i) `401` + (ii) `200` ⇒ `ok` — key đúng **và** endpoint thật sự cần auth.
+  - (i) `200` + (ii) `200` ⇒ `ok` **kèm cảnh báo** `public_models`: *"provider trả /models công khai —
+    không phân biệt được key đúng/sai; key chỉ được xác nhận khi gọi chat"*.
+  - (ii) `401/403` ⇒ `unauthorized` (kết luận chắc chắn, không cần warning).
+  - (ii) lỗi mạng ⇒ `unreachable`.
+
+**Không** gọi `POST /chat/completions` khi test (tốn tiền, không idempotent, có thể tạo output thật). Hai
+request `GET /models` là rẻ và idempotent. Response test **không** chứa key.
+
+## 5. Giá: nhập tay, không hard-code
+
+`model_alias` là nơi khai giá và giá được **snapshot** vào `usage_log` (`docs/schema.md` §4, §7.1). Preset
+chỉ gợi ý **model**, không điền giá — giá đổi liên tục, điền sẵn giá cũ là chặn quota sai (đúng hơn:
+*không* chặn). Ngoại lệ duy nhất: `ollama` tự host → giá `0`.
+
+| Nguồn | Cách lấy | Quy đổi sang `price_*_micro_per_mtok` |
+|---|---|---|
+| DeepSeek | `https://api-docs.deepseek.com/quick_start/pricing` | `USD / 1M token × 1_000_000` |
+| OpenRouter | `GET /api/v1/models` → `pricing.prompt` / `.completion` / `.input_cache_read` (**USD/token**) | `usd_per_token × 1e12` |
+| Command Code | trang pricing / Studio (API rate, no markup) | `USD / 1M token × 1_000_000` |
+| Ollama (local) | — | `0` (vẫn đo token theo `usage` upstream trả) |
+
+Ví dụ đã kiểm: `z-ai/glm-5.4` có `pricing.prompt = "0.0000014"` ⇒ `0.0000014 × 1e12 = 1_400_000`
+micro-USD/1M token = **$1.40/1M**.
+
+**Giới hạn đã biết (ghi rõ, không giấu):** DeepSeek công bố giá **peak/off-peak** (off-peak = nửa peak;
+peak là 01:00–04:00 và 06:00–10:00 UTC, T2–T6 trừ ngày lễ TQ). `model_alias` chỉ có một bộ giá ⇒ nhập giá
+**peak** (cao hơn) để không bao giờ chặn thiếu ngân sách, chấp nhận báo cost cao hơn thực tế vào giờ
+off-peak. Không thêm bảng giá theo giờ trong MVP.
+
+## 6. Ánh xạ sang AC
+
+- **T2.12** — preset chỉ là giá trị điền sẵn: 4 preset điền `base_url` + `auth_kind` + model gợi ý
+  (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.
+- **T2.13** — bảng validate `base_url` §4.2 (11 dòng assert, gồm `400`, cờ env, `*.localhost` theo RFC 6761, `host.docker.internal` đúng tên).
+- **T2.14** — `test connectivity` theo ma trận §4.4 (phân biệt `ok` thật vs `/models` công khai).
+- **T2.15** — lọc model gợi ý theo `supported_endpoints` cho preset `commandcode` (§3).
+- **T2.16** — `extra_headers_json` từ chối `Authorization` + 11 header reserved (§4.1); test
+  `parse_extra_headers("Authorization: Bearer x")` là lỗi, và provider `auth_kind='none'` không thể auth
+  qua header tĩnh.

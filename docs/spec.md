@@ -72,6 +72,8 @@ migrations/0001_init.sql
 
 **Không** expose admin API JSON riêng ở MVP (form + htmx là đủ, ít bề mặt tấn công hơn).
 
+**Provider**: admin tự tạo trên UI; **không** hard-code provider nào ngoài seed DeepSeek mặc định. 4 preset (OpenRouter, DeepSeek, Command Code, Ollama) chỉ là giá trị điền sẵn — `base_url`, `auth_kind`, header gợi ý, model gợi ý, luật `http` cho Ollama: **`docs/providers.md`**. Provider không cần upstream key (Ollama/LM Studio/vLLM local) dùng `auth_kind='none'`, 3 cột key rỗng; xem quyết định 20–21 ở §9.
+
 ## 4. Luồng request
 
 ### 4.1 Non-stream
@@ -79,7 +81,7 @@ migrations/0001_init.sql
 1. `Authorization` → parse `sk-lr-<key_id>_<secret>` → tra `client_key` theo `key_id` (index unique) → xác thực argon2 (hoặc cache hit, §6.2) → kiểm tra `revoked_at`, `expires_at`, `rpm_limit`.
 2. Quota guard: tính `period_start` theo `quota_period` (day/month, UTC) → `INSERT … ON CONFLICT DO NOTHING` cửa sổ → đọc `used_micro_usd`; nếu `used >= limit` → **429** `quota_exceeded` (không gọi upstream). Nếu `used >= warn_ratio` → header cảnh báo + banner trên dashboard.
 3. Parse body **chỉ để lấy field `model`** (routing) bằng `serde_json::Value` trên bản copy; body gửi upstream là **đúng byte nhận được** (`Bytes`, không serialize lại). `model` không map alias → **404** `model_not_found`.
-4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length`), thêm `Authorization: Bearer <upstream key đã giải mã>`.
+4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length`), thêm header tĩnh từ `provider.extra_headers_json` (đã chặn `Authorization` + 11 header reserved — `docs/providers.md` §4.1). Auth theo `provider.auth_kind`: `'bearer'` → `Authorization: Bearer <key đã giải mã>`; `'none'` (Ollama/LM Studio/vLLM local) → **không** gửi header `Authorization` nào.
 5. Response: forward status + header (trừ hop-by-hop) + body nguyên văn.
 6. Sau khi nhận đủ body: trích `usage` → tính cost → ghi `usage_log` (bất đồng bộ, §7.3) → cộng `used_micro_usd` nguyên tử.
 7. Trả header: `x-request-id`, các header rate-limit (§8.3).
@@ -219,6 +221,10 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 15 | License | **MIT** | Đơn giản, tương thích; không copy code AGPL/GPL |
 | 16 | Migration | `sqlx::migrate!` nhúng, chạy lúc boot, forward-only | Image tự nâng schema khi deploy |
 | 17 | Test upstream | `wiremock` (in-process) + fixture OpenAI/DeepSeek | Test contract không cần key thật, chạy được CI |
+| 18 | Preset provider | 4 preset chỉ điền sẵn form; **không** tạo row, **không** rẽ nhánh theo tên preset ở proxy/domain; giá luôn nhập tay | Muốn thêm provider phải sửa code → sai yêu cầu; preset mà rẽ nhánh code thì thành hard-code |
+| 19 | `base_url` http | Cho `http` khi host là **literal** loopback/IP private/CGNAT/link-local/ULA, hoặc `localhost`/`*.localhost` (RFC 6761 special-use, luôn loopback), hoặc **đúng** tên `host.docker.internal` (không suffix); không resolve DNS khi validate | Ollama local chạy được mà không hạ chuẩn https cho toàn hệ thống; tên DNS công khai sẽ mở đường DNS-rebinding |
+| 20 | Không auth upstream | Discriminator tường minh `provider.auth_kind` (`'bearer'`\|`'none'`) + 3 cột key rỗng khi `'none'` + 2 trigger giữ bất biến; `ALTER TABLE ADD COLUMN`, **không** rebuild bảng | Rebuild bảng cần tắt FK ngoài transaction, mà sqlx SQLite luôn bọc migration trong transaction ⇒ `FOREIGN KEY constraint failed`; `auth_kind` chạy được trong transaction và mở đường cho `oauth`/`aws_sigv4` sau này |
+| 21 | Header tĩnh vs auth | `extra_headers_json` **từ chối** `authorization` + 11 header reserved/hop-by-hop | Nếu không, provider `auth_kind='none'` vẫn auth được qua header tĩnh ⇒ phá bất biến "không auth ⇒ không gửi auth" |
 
 ## 10. Ngoài phạm vi nhưng đã thiết kế để mở
 

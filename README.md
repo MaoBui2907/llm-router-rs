@@ -11,6 +11,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 | Tài liệu | Nội dung |
 |---|---|
 | [`docs/spec.md`](docs/spec.md) | Kiến trúc module, tech stack, luồng request (stream/non-stream), quyết định bảo mật, quota & cost, Docker |
+| [`docs/providers.md`](docs/providers.md) | Preset 4 provider (OpenRouter/DeepSeek/Command Code/Ollama): `base_url`, `auth_kind`, header tĩnh, model gợi ý, luật `http` cho Ollama, cách nhập giá |
 | [`docs/schema.md`](docs/schema.md) | Kiểu/index/FK từng bảng, công thức cost, batching, retention |
 | [`migrations/0001_init.sql`](migrations/0001_init.sql) | DDL thực thi được cho 8 bảng + 1 view |
 | [`docs/api.md`](docs/api.md) | Endpoint proxy + admin, mã lỗi, header rate-limit/quota |
@@ -73,6 +74,27 @@ docker compose exec router sqlite3 /data/router.db "VACUUM INTO '/data/backup-$(
 ```
 
 `ROUTER_MASTER_KEY` **không** nằm trong `./data` — cất ở secret manager. Mất khoá = ciphertext upstream key không đọc lại được (phải nhập lại qua UI). Khôi phục: `docker compose down`, thay `./data/router.db` bằng bản backup, `docker compose up -d`.
+
+### Ollama trên máy host (hoặc LAN)
+
+Router chạy trong container, nên `localhost` **trong container** không phải máy host. Ollama ở host
+phải trỏ qua `host.docker.internal`:
+
+1. Thêm vào service `router` trong `docker-compose.yml` (Linux cần dòng này; Docker Desktop đã có sẵn):
+
+   ```yaml
+   extra_hosts:
+     - "host.docker.internal:host-gateway"
+   ```
+
+2. Tạo provider trên UI với `base_url = http://host.docker.internal:11434/v1`, `auth_kind = none`
+   (ô key để trống → provider không cần auth).
+3. `http` cho host này được phép **không** cần bật cờ, vì `host.docker.internal` nằm trong allowlist
+   của `base_url` — so khớp **đúng tên** đó, không suffix (`docs/providers.md` §4.2). Ollama trên máy khác trong LAN thì
+   dùng IP private literal, ví dụ `http://192.168.1.9:11434/v1`.
+
+Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
+`http://localhost:11434/v1` — sửa lại thành `host.docker.internal` khi chạy bằng Docker.
 
 ## License
 
