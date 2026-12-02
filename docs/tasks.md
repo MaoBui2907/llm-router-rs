@@ -121,7 +121,8 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 5. Cost: 3 case (non-stream, stream có usage, cached token) khớp công thức tính tay.
 6. Docker: `docker compose up` từ volume rỗng → healthy; `docker compose down && up` giữ nguyên dữ liệu.
 7. Không secret: grep repo + grep log container + `sqlite3 .dump | grep -i 'sk-'` không thấy plaintext key (client secret cũng không).
-8. Báo cáo có verdict cuối `PASS`/`FAIL`; FAIL phải nêu danh sách lỗi tái hiện được (lệnh + kỳ vọng vs thực tế).
+8. **Preset 4 provider** (`docs/providers.md`): tạo được provider từ cả 4 preset qua UI (DeepSeek mặc định / OpenRouter / Command Code / Ollama); provider Ollama lưu **không** key và `test connectivity` gọi `/models` không kèm `Authorization`; `http://localhost:11434/v1` tạo được còn `http://api.example.com/v1` bị `400`; tạo provider ngoài danh sách preset vẫn chạy. Dùng wiremock cho `base_url`, **không** gọi provider thật.
+9. Báo cáo có verdict cuối `PASS`/`FAIL`; FAIL phải nêu danh sách lỗi tái hiện được (lệnh + kỳ vọng vs thực tế).
 
 ## PR (CTO)
 
