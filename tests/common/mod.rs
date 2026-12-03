@@ -231,6 +231,27 @@ impl Browser {
         self.reply(response).await
     }
 
+    /// GET with a client key, for the authenticated proxy surface.
+    pub async fn get_with_bearer(&mut self, path: &str, bearer: &str) -> Reply {
+        let request = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {bearer}"));
+        let response = request.send().await.expect("GET completes");
+        self.reply(response).await
+    }
+
+    /// POST exact bytes with exact headers — the only way to prove the router
+    /// forwards the client body verbatim (T4 AC-1) instead of re-serialising it.
+    pub async fn post_raw(&mut self, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> Reply {
+        let mut request = self.http.post(format!("{}{path}", self.base)).body(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.expect("raw POST completes");
+        self.reply(response).await
+    }
+
     pub async fn post_form(&mut self, path: &str, fields: &[(&str, &str)]) -> Reply {
         let body = fields
             .iter()
@@ -589,6 +610,25 @@ impl Harness {
         .expect("quota_window query runs")
     }
 
+    /// Wait for the batched writer to commit, then read every `usage_log` row
+    /// (oldest first). T4 (`docs/spec.md §7.3`) writes asynchronously, so a test
+    /// that asserts on the table must flush first.
+    pub async fn usage_rows(&self) -> Vec<UsageSnapshot> {
+        self.state.flush_usage().await;
+        sqlx::query_as::<_, UsageSnapshot>(
+            "SELECT request_id, ts, client_key_id, key_label, model_alias_id, alias, \
+                    provider_id, provider_name, upstream_model, status_code, outcome, stream, \
+                    prompt_tokens, completion_tokens, cached_tokens, total_tokens, \
+                    price_in_snapshot, price_cached_in_snapshot, price_out_snapshot, \
+                    cost_micro_usd, latency_ms, ttft_ms, usage_source, error_code, \
+                    upstream_request_id \
+               FROM usage_log ORDER BY id",
+        )
+        .fetch_all(&self.state.pool)
+        .await
+        .expect("usage_log query runs")
+    }
+
     /// The `client_key` row as stored (never contains the plaintext secret).
     pub async fn key_row(&self, client_key_id: i64) -> ClientKeySnapshot {
         sqlx::query_as::<_, ClientKeySnapshot>(
@@ -614,6 +654,36 @@ pub struct WindowSnapshot {
     pub used_tokens: i64,
     pub used_requests: i64,
     pub warned_at: Option<i64>,
+}
+
+/// One `usage_log` row (`docs/schema.md §7`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct UsageSnapshot {
+    pub request_id: String,
+    pub ts: i64,
+    pub client_key_id: Option<i64>,
+    pub key_label: Option<String>,
+    pub model_alias_id: Option<i64>,
+    pub alias: Option<String>,
+    pub provider_id: Option<i64>,
+    pub provider_name: Option<String>,
+    pub upstream_model: Option<String>,
+    pub status_code: i64,
+    pub outcome: String,
+    pub stream: i64,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub cached_tokens: Option<i64>,
+    pub total_tokens: Option<i64>,
+    pub price_in_snapshot: Option<i64>,
+    pub price_cached_in_snapshot: Option<i64>,
+    pub price_out_snapshot: Option<i64>,
+    pub cost_micro_usd: i64,
+    pub latency_ms: i64,
+    pub ttft_ms: Option<i64>,
+    pub usage_source: String,
+    pub error_code: Option<String>,
+    pub upstream_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

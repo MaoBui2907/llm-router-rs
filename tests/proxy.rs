@@ -1,0 +1,931 @@
+//! T4 / HYP-308 — chat proxy non-stream, `/v1/models`, usage log
+//! (`docs/tasks.md §T4` AC-1…AC-7).
+//!
+//! Every test drives the real router over TCP against a `wiremock` upstream. The
+//! proxy claims it forwards the body verbatim and swaps only the credentials, so
+//! the assertions here compare **raw bytes** and the headers the mock actually
+//! received — never a re-serialised copy.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::*;
+use llm_router::clock::FixedClock;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+/// 2026-05-01T00:00:00Z — start of a month, so `day` and `month` share a start.
+const MAY_1: i64 = 1_777_593_600_000;
+
+const PRICE_IN: i64 = 200_000; // 0.2 USD / 1M uncached input tokens
+const PRICE_CACHED: i64 = 50_000; // 0.05 USD / 1M cached input tokens
+const PRICE_OUT: i64 = 800_000; // 0.8 USD / 1M completion tokens
+
+/// prompt=10, completion=10, no cache → 2 + 8 = 10 micro-USD.
+const COST_PER_REQUEST: i64 = 10;
+
+fn upstream_body(prompt: i64, completion: i64) -> String {
+    serde_json::json!({
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "pong" },
+            "finish_reason": "stop",
+        }],
+        "usage": {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+        },
+    })
+    .to_string()
+}
+
+/// A wiremock upstream answering every chat completion with `body`, and keeping
+/// the requests so the test can inspect what the router actually sent.
+async fn upstream(body: String) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn received(server: &MockServer) -> Vec<Request> {
+    server.received_requests().await.unwrap_or_default()
+}
+
+/// Seed a provider pointing at `server` plus one alias; returns `(provider_id, alias_id)`.
+async fn seed_route(
+    harness: &Harness,
+    browser: &mut Browser,
+    server: &MockServer,
+    alias: &str,
+) -> (i64, i64) {
+    let provider_id = harness
+        .create_provider(
+            browser,
+            "mock",
+            &format!("{}/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            browser,
+            alias,
+            provider_id,
+            "mock-model",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    let alias_id =
+        sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 ORDER BY id DESC LIMIT 1")
+            .bind(alias)
+            .fetch_one(&harness.state.pool)
+            .await
+            .expect("the alias row exists");
+    (provider_id, alias_id)
+}
+
+fn chat_body(alias: &str) -> String {
+    format!(r#"{{"model":"{alias}","messages":[{{"role":"user","content":"ping"}}]}}"#)
+}
+
+/// The body a well-behaved client sends, as **exact bytes**: unicode, an escaped
+/// sequence, a nested unknown field, an integer and a float. Any re-serialisation
+/// would change at least one of these (key order, `\u` escapes, float form), which
+/// is precisely what AC-1 forbids.
+const VERBATIM_BODY: &str = concat!(
+    r#"{"model":"ds-flash","#,
+    r#""temperature":0.70,"max_tokens":256,"stream":false,"#,
+    r#""messages":[{"role":"system","content":"Bạn là trợ lý tiếng Việt 🌏 — giữ nguyên \"trích dẫn\"\n"#,
+    r#"xuống dòng"},{"role":"user","content":"Xin chào 👋 emoji, dấu tiếng Việt: ặ ệ ỡ ự"}],"#,
+    r#""vendor_specific_flag":"keep-me","metadata":{"trace":"abc\\ndef\u00e9","n":12345678901234},"#,
+    r#""nested":{"list":[1,2.50,null,true,{"deep":"值"}]}}"#,
+);
+
+// ---------------------------------------------------------------------------
+// AC-1 — the upstream receives the client's bytes, unchanged
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_upstream_receives_the_client_body_byte_for_byte() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_raw(
+            "/v1/chat/completions",
+            VERBATIM_BODY.as_bytes().to_vec(),
+            &[
+                ("content-type", "application/json"),
+                ("authorization", &format!("Bearer {key}")),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 1, "exactly one upstream call");
+    let sent = requests[0].body.clone();
+    assert_eq!(
+        sent,
+        VERBATIM_BODY.as_bytes().to_vec(),
+        "AC-1: the upstream must receive the client's bytes unchanged, got:\n{}",
+        String::from_utf8_lossy(&sent)
+    );
+    // Spot-check the parts a re-serialiser would quietly normalise.
+    let text = String::from_utf8(sent).unwrap();
+    assert!(
+        text.contains(r#""temperature":0.70"#),
+        "float form preserved"
+    );
+    assert!(text.contains(r#"\"trích dẫn\""#), "escaped quote preserved");
+    assert!(text.contains(r"\u00e9"), "unicode escape preserved");
+    assert!(text.contains("Bạn là trợ lý"), "raw UTF-8 preserved");
+    assert!(
+        text.contains(r#""vendor_specific_flag":"keep-me""#),
+        "unknown field preserved"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC-2 — credential swap, `host` stripped, other headers forwarded
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_authorization_header_is_replaced_and_host_is_not_forwarded() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_raw(
+            "/v1/chat/completions",
+            chat_body("ds-flash").into_bytes(),
+            &[
+                ("content-type", "application/json"),
+                ("authorization", &format!("Bearer {key}")),
+                ("x-custom", "forward-me-please"),
+                ("user-agent", "curl/8.0.1"),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 1);
+    let headers = &requests[0].headers;
+
+    let authorization = headers
+        .get("authorization")
+        .expect("AC-2: the upstream call carries an Authorization header")
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        authorization,
+        format!("Bearer {UPSTREAM_KEY}"),
+        "AC-2: the client key is replaced by the decrypted upstream key"
+    );
+    assert!(
+        !authorization.contains(&key),
+        "the client's own key must never reach the upstream"
+    );
+
+    assert!(
+        headers.get("host").is_none() || headers.get("host").unwrap().to_str().unwrap().ends_with(&upstream_host(&server)),
+        "AC-2: `host` is rewritten by the HTTP client to the upstream, never the router's own value"
+    );
+    assert_eq!(
+        headers.get("x-custom").unwrap().to_str().unwrap(),
+        "forward-me-please",
+        "AC-2: a custom header is forwarded verbatim"
+    );
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/json"
+    );
+}
+
+fn upstream_host(server: &MockServer) -> String {
+    server.uri().trim_start_matches("http://").to_string()
+}
+
+// ---------------------------------------------------------------------------
+// AC-3 — status, body and headers are forwarded; router adds its own
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_upstream_status_body_and_headers_are_forwarded_verbatim() {
+    let server = MockServer::start().await;
+    let body = upstream_body(7, 11);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-upstream-trace", "trace-42")
+                .insert_header("openai-organization", "org-abc")
+                .insert_header("x-ratelimit-remaining-requests", "999")
+                .set_body_raw(body.clone(), "application/json"),
+        )
+        .mount(&server)
+        .await;
+
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, key_row_id) = harness
+        .create_key(
+            &mut harness.admin().await,
+            &KeyFields::default().quota(1_000_000).rpm(60),
+        )
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, body, "AC-3: the body is untouched");
+
+    assert_eq!(
+        reply.header("x-upstream-trace"),
+        Some("trace-42"),
+        "AC-3: an upstream header is forwarded"
+    );
+    assert_eq!(reply.header("openai-organization"), Some("org-abc"));
+
+    let request_id = reply
+        .header("x-request-id")
+        .expect("AC-3: every response carries x-request-id")
+        .to_string();
+    assert_eq!(request_id.len(), 36, "uuid v7: {request_id}");
+    assert_eq!(
+        request_id.as_bytes()[14],
+        b'7',
+        "the request id is a v7 UUID: {request_id}"
+    );
+
+    // The router owns the quota headers: the upstream's own `x-ratelimit-*` must
+    // not shadow the values reported for this key.
+    // ceil(7 × 200_000 / 1e6) = 2, ceil(11 × 800_000 / 1e6) = 9 → 11 micro-USD.
+    assert_eq!(
+        reply.header("x-quota-used-micro-usd"),
+        Some("11"),
+        "AC-3: the router reports the charge of this request"
+    );
+    assert_eq!(reply.header("x-quota-limit-micro-usd"), Some("1000000"));
+    // The upstream echoed `x-ratelimit-remaining-requests: 999`. That describes the
+    // *upstream's* budget, not this key's, so it is not forwarded: the header the
+    // client sees is the router's own for `rpm_limit=60`.
+    assert_eq!(
+        reply.header("x-ratelimit-limit-requests"),
+        Some("60"),
+        "AC-3: the router reports its own rate limit"
+    );
+    assert_ne!(
+        reply.header("x-ratelimit-remaining-requests"),
+        Some("999"),
+        "an upstream rate-limit echo must not shadow the router's own accounting"
+    );
+    assert_eq!(
+        harness
+            .window(key_row_id, "month")
+            .await
+            .unwrap()
+            .used_micro_usd,
+        11,
+        "the charge uses the upstream's real token counts"
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_error_status_and_body_are_forwarded_with_the_router_request_id() {
+    let server = MockServer::start().await;
+    let upstream_error = serde_json::json!({
+        "error": {
+            "message": "model overloaded",
+            "type": "server_error",
+            "code": "overloaded",
+        }
+    })
+    .to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("retry-after", "3")
+                .set_body_raw(upstream_error.clone(), "application/json"),
+        )
+        .mount(&server)
+        .await;
+
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(
+        reply.status, 503,
+        "docs/api.md §3: the upstream status is forwarded"
+    );
+    assert_eq!(reply.body, upstream_error, "the upstream body is forwarded");
+    assert_eq!(reply.header("retry-after"), Some("3"));
+    assert!(reply.header("x-request-id").is_some());
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status_code, 503);
+    assert_eq!(rows[0].outcome, "upstream_error");
+    assert_eq!(
+        rows[0].error_code.as_deref(),
+        Some("overloaded"),
+        "AC: the upstream's own error.code is recorded"
+    );
+    assert_eq!(rows[0].usage_source, "missing");
+    assert_eq!(rows[0].prompt_tokens, None);
+    assert_eq!(rows[0].cost_micro_usd, 0);
+}
+
+// ---------------------------------------------------------------------------
+// AC-4 — unknown alias: 404, upstream untouched, still logged
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_unknown_alias_answers_404_without_calling_the_upstream() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("nope-alias"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+    assert!(
+        reply.body.contains("model_not_found"),
+        "AC-4: got {}",
+        reply.body
+    );
+    assert_eq!(
+        received(&server).await.len(),
+        0,
+        "AC-4: the rejected request must never reach the upstream"
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1, "the rejection is logged");
+    assert_eq!(rows[0].status_code, 404);
+    assert_eq!(rows[0].outcome, "client_error");
+    assert_eq!(rows[0].error_code.as_deref(), Some("model_not_found"));
+    assert_eq!(rows[0].alias, None, "no alias was resolved");
+    assert_eq!(rows[0].usage_source, "missing");
+}
+
+#[tokio::test]
+async fn a_disabled_provider_answers_403_without_calling_the_upstream() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (provider_id, _) = seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let csrf = browser.csrf(&format!("/providers/{provider_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{provider_id}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "toggle: {}", reply.body);
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert!(reply.body.contains("provider_disabled"));
+    assert_eq!(
+        received(&server).await.len(),
+        0,
+        "a disabled provider is never called"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC-5 — one request produces one complete `usage_log` row
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn one_request_writes_one_complete_usage_row() {
+    let clock = Arc::new(FixedClock::new(MAY_1 + 3_600_000));
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start_fixed_clock(clock).await;
+    let mut browser = harness.admin().await;
+    let (provider_id, alias_id) = seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, key_row_id) = harness
+        .create_key(
+            &mut harness.admin().await,
+            &KeyFields::default().label("laptop"),
+        )
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let request_id = reply.header("x-request-id").unwrap().to_string();
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1, "AC-5: exactly one row per request");
+    let row = &rows[0];
+
+    assert_eq!(row.request_id, request_id, "AC-5: matches x-request-id");
+    assert_eq!(row.ts, MAY_1 + 3_600_000, "AC-5: request timestamp");
+    assert_eq!(row.client_key_id, Some(key_row_id), "AC-5: key attribution");
+    assert_eq!(row.key_label.as_deref(), Some("laptop"), "label snapshot");
+    assert_eq!(row.model_alias_id, Some(alias_id));
+    assert_eq!(row.alias.as_deref(), Some("ds-flash"));
+    assert_eq!(row.provider_id, Some(provider_id));
+    assert_eq!(row.provider_name.as_deref(), Some("mock"));
+    assert_eq!(
+        row.upstream_model.as_deref(),
+        Some("mock-model"),
+        "AC-5: the upstream model, not the alias"
+    );
+    assert_eq!(row.status_code, 200);
+    assert_eq!(row.outcome, "ok");
+    assert_eq!(row.stream, 0, "a non-stream request");
+    assert_eq!(row.prompt_tokens, Some(10));
+    assert_eq!(row.completion_tokens, Some(10));
+    assert_eq!(row.cached_tokens, Some(0));
+    assert_eq!(row.total_tokens, Some(20));
+    assert_eq!(row.price_in_snapshot, Some(PRICE_IN), "price snapshot");
+    assert_eq!(row.price_cached_in_snapshot, Some(PRICE_CACHED));
+    assert_eq!(row.price_out_snapshot, Some(PRICE_OUT));
+    assert_eq!(row.cost_micro_usd, COST_PER_REQUEST);
+    assert_eq!(row.usage_source, "upstream");
+    assert!(row.latency_ms >= 0, "latency is recorded");
+    assert_eq!(row.ttft_ms, None, "no ttft without a stream");
+    assert_eq!(row.error_code, None);
+
+    // AC-5: the quota window agrees with the logged cost.
+    let window = harness.window(key_row_id, "month").await.unwrap();
+    assert_eq!(window.used_micro_usd, row.cost_micro_usd);
+    assert_eq!(window.pending_micro_usd, 0);
+}
+
+#[tokio::test]
+async fn a_response_without_usage_is_logged_with_null_tokens_and_zero_cost() {
+    let server = upstream(
+        serde_json::json!({
+            "id": "chatcmpl-2",
+            "object": "chat.completion",
+            "choices": [{ "index": 0, "message": { "role": "assistant", "content": "pong" } }],
+        })
+        .to_string(),
+    )
+    .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200);
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].usage_source, "missing", "docs/schema.md §7.2");
+    assert_eq!(rows[0].prompt_tokens, None);
+    assert_eq!(rows[0].completion_tokens, None);
+    assert_eq!(rows[0].total_tokens, None);
+    assert_eq!(rows[0].cost_micro_usd, 0);
+    assert_eq!(rows[0].outcome, "ok", "the request itself succeeded");
+}
+
+#[tokio::test]
+async fn a_cached_token_count_is_recorded_and_priced_at_the_cached_rate() {
+    let server = upstream(
+        serde_json::json!({
+            "id": "chatcmpl-3",
+            "object": "chat.completion",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 10,
+                "total_tokens": 20,
+                "prompt_tokens_details": { "cached_tokens": 4 },
+            },
+        })
+        .to_string(),
+    )
+    .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200);
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows[0].cached_tokens, Some(4), "the cache field is kept");
+    // ceil(6 × 200_000/1e6)=2 (uncached) + ceil(4 × 50_000/1e6)=1 + ceil(10 × 800_000/1e6)=8.
+    assert_eq!(rows[0].cost_micro_usd, 11);
+}
+
+#[tokio::test]
+async fn a_price_edit_does_not_rewrite_the_cost_of_past_requests() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (_, alias_id) = seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200);
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows[0].cost_micro_usd, COST_PER_REQUEST);
+
+    // Double the price through the admin UI.
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let provider_id = rows[0].provider_id.unwrap().to_string();
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}"),
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id),
+                ("upstream_model", "mock-model"),
+                ("price_in", &(PRICE_IN * 2).to_string()),
+                ("price_cached_in", &(PRICE_CACHED * 2).to_string()),
+                ("price_out", &(PRICE_OUT * 2).to_string()),
+                ("context_window", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "alias update: {}", reply.body);
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(
+        rows[0].cost_micro_usd, COST_PER_REQUEST,
+        "docs/schema.md §7: the row keeps the prices it was charged"
+    );
+    assert_eq!(rows[0].price_in_snapshot, Some(PRICE_IN));
+}
+
+// ---------------------------------------------------------------------------
+// AC-6 — `/v1/models` lists exactly the live aliases
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn models_lists_only_enabled_aliases_on_live_providers() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "mock",
+            &format!("{}/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    for alias in ["ds-flash", "ds-pro"] {
+        let reply = harness
+            .create_alias(
+                &mut browser,
+                alias,
+                provider_id,
+                "mock-model",
+                PRICE_IN,
+                Some(PRICE_CACHED),
+                PRICE_OUT,
+            )
+            .await;
+        assert_eq!(reply.status, 302);
+    }
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).expect("JSON body");
+    assert_eq!(body["object"], "list");
+    let ids: Vec<String> = body["data"]
+        .as_array()
+        .expect("data is an array")
+        .iter()
+        .map(|model| model["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["ds-flash".to_string(), "ds-pro".to_string()],
+        "AC-6: only live aliases, sorted"
+    );
+    assert_eq!(body["data"][0]["object"], "model");
+    assert_eq!(
+        body["data"][0]["owned_by"], "mock",
+        "owned_by = provider.name"
+    );
+}
+
+#[tokio::test]
+async fn models_requires_a_client_key() {
+    let harness = Harness::start().await;
+    let reply = harness.client().get("/v1/models").await;
+    assert_eq!(reply.status, 401, "{}", reply.body);
+    assert!(reply.body.contains("unauthorized"));
+
+    let reply = harness
+        .client()
+        .get_with_bearer("/v1/models", "sk-lr-not_a_real_key")
+        .await;
+    assert_eq!(reply.status, 401);
+}
+
+#[tokio::test]
+async fn a_disabled_alias_or_provider_disappears_from_models() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "mock",
+            &format!("{}/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let alias_id = {
+        let reply = harness
+            .create_alias(
+                &mut browser,
+                "ds-flash",
+                provider_id,
+                "mock-model",
+                PRICE_IN,
+                None,
+                PRICE_OUT,
+            )
+            .await;
+        assert_eq!(reply.status, 302);
+        sqlx::query_scalar::<_, i64>("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap()
+    };
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // Aliases enabled → visible.
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+
+    // Disable the alias.
+    let csrf = browser.csrf("/models").await;
+    browser
+        .post_form(&format!("/models/{alias_id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        body["data"].as_array().unwrap().len(),
+        0,
+        "AC-6: a disabled alias is hidden"
+    );
+
+    // Re-enable it, then disable the provider.
+    let csrf = browser.csrf("/models").await;
+    browser
+        .post_form(&format!("/models/{alias_id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["data"].as_array().unwrap().len(), 1, "toggle back");
+
+    let csrf = browser.csrf(&format!("/providers/{provider_id}")).await;
+    browser
+        .post_form(
+            &format!("/providers/{provider_id}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(
+        body["data"].as_array().unwrap().len(),
+        0,
+        "AC-6: a disabled provider hides its aliases"
+    );
+}
+
+#[tokio::test]
+async fn an_archived_alias_disappears_from_models() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (_, alias_id) = seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let csrf = browser.csrf("/models").await;
+    let reply = browser
+        .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302, "archive: {}", reply.body);
+
+    let reply = harness.client().get_with_bearer("/v1/models", &key).await;
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["data"].as_array().unwrap().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// AC-7 — the prompt never reaches the logs
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_log_and_the_database_never_contain_the_prompt_text() {
+    const MARKER: &str = "HYP-308-PROMPT-MARKER-c4f1e8";
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let body = serde_json::json!({
+        "model": "ds-flash",
+        "messages": [{ "role": "user", "content": MARKER }],
+    })
+    .to_string();
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &body, Some(&key))
+        .await;
+    assert_eq!(reply.status, 200);
+    assert!(!reply.body.contains(MARKER), "the upstream echo is not it");
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1, "the request was logged");
+    // Every text column of the row, concatenated: the marker must appear nowhere.
+    let dump = format!("{rows:?}");
+    assert!(
+        !dump.contains(MARKER),
+        "AC-7: no prompt text in usage_log: {dump}"
+    );
+
+    let all_rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key_label, COALESCE(alias,'') FROM usage_log")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+    assert!(all_rows
+        .iter()
+        .all(|(label, alias)| !label.contains(MARKER) && !alias.contains(MARKER)));
+}
+
+// ---------------------------------------------------------------------------
+// batching — the queue coalesces into one transaction and the flush is exact
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn many_requests_are_all_logged_and_the_quota_matches_the_sum() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, key_row_id) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    for index in 0..8 {
+        let reply = harness
+            .client()
+            .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+            .await;
+        assert_eq!(reply.status, 200, "request {index}: {}", reply.body);
+    }
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 8, "every request is logged exactly once");
+    assert!(
+        rows.iter()
+            .all(|row| row.cost_micro_usd == COST_PER_REQUEST),
+        "each row carries its own cost"
+    );
+
+    let unique: std::collections::HashSet<&str> =
+        rows.iter().map(|row| row.request_id.as_str()).collect();
+    assert_eq!(unique.len(), 8, "request ids are unique");
+
+    let window = harness.window(key_row_id, "month").await.unwrap();
+    assert_eq!(window.used_micro_usd, 8 * COST_PER_REQUEST);
+    assert_eq!(window.used_requests, 8);
+}
+
+#[tokio::test]
+async fn an_unreachable_upstream_is_logged_as_an_upstream_error() {
+    // A provider on a port nothing can be listening on (1): connect is refused
+    // deterministically, unlike a released ephemeral port that the runtime may
+    // hand to another test's mock server in between.
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(&mut browser, "dead", "http://127.0.0.1:1/v1", UPSTREAM_KEY)
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "mock-model",
+            PRICE_IN,
+            None,
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 302);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 502, "{}", reply.body);
+    assert!(
+        reply.body.contains("upstream_unavailable"),
+        "{}",
+        reply.body
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, "upstream_error");
+    assert_eq!(rows[0].status_code, 502);
+    assert_eq!(rows[0].usage_source, "missing");
+    assert_eq!(rows[0].cost_micro_usd, 0);
+    assert_eq!(
+        rows[0].alias.as_deref(),
+        Some("ds-flash"),
+        "routing is known"
+    );
+}

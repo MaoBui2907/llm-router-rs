@@ -44,6 +44,9 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     /// One-time plaintext of a freshly created/rotated client key.
     pub key_reveals: Arc<crate::admin::keys::RevealStore>,
+    /// The batched `usage_log` writer (`docs/spec.md §7.3`). Cloning the handle
+    /// shares one queue; the writer task owns the single connection it commits on.
+    pub usage_writer: crate::proxy::usage::Writer,
     /// Boot instant, unix milliseconds — used by `/readyz` detail and logs.
     pub started_at_ms: i64,
 }
@@ -89,6 +92,10 @@ impl AppState {
             .build()
             .map_err(|e| anyhow::anyhow!("cannot build the upstream HTTP client: {e}"))?;
 
+        // Started after migrations so the first batch cannot race the schema, and
+        // before the listener so no request can arrive without a sink.
+        let usage_writer = crate::proxy::usage::Writer::spawn(pool.clone(), config.usage_flush);
+
         Ok(Self {
             pool,
             master_key: Arc::new(config.master_key.clone()),
@@ -98,6 +105,7 @@ impl AppState {
             clock,
             rate_limiter: Arc::new(RateLimiter::default()),
             key_reveals: Arc::new(crate::admin::keys::RevealStore::default()),
+            usage_writer,
             config: Arc::new(config),
         })
     }
@@ -110,6 +118,14 @@ impl AppState {
     /// "Now" in unix milliseconds from the injected clock.
     pub fn now(&self) -> i64 {
         self.clock.now_ms()
+    }
+
+    /// Wait for every queued `usage_log` row to be committed.
+    ///
+    /// Called by the SIGTERM drain and by tests that assert on the table right
+    /// after a response.
+    pub async fn flush_usage(&self) {
+        self.usage_writer.flush().await;
     }
 
     /// Database probe (`/readyz`).
@@ -133,8 +149,8 @@ pub fn now_ms() -> i64 {
 
 /// The application router: operational endpoints plus the admin dashboard.
 ///
-/// T2 mounts `admin::router()`, T3 mounts the gated `proxy::routes()`. Both share
-/// the same [`AppState`].
+/// T2 mounts `admin::router()`, T3 mounts the gated `proxy::routes()` (T4 adds
+/// `/v1/models` to it). All share the same [`AppState`].
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))

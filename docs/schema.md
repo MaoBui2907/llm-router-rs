@@ -214,6 +214,8 @@ COMMIT;
 - `pending_micro_usd` giảm bằng đúng `est_cost` đã giữ lúc admission; dùng `MAX(..., 0)` để không âm khi ước lượng lệch.
 - Nếu crash giữa chừng: `pending` chỉ phình ra, **không** chặn oan quá 1 chu kỳ; job khởi động reconcile `pending = Σ est của request còn sống` (đơn giản: reset `pending = 0` khi boot vì request cũ đã chết).
 
+> **Triển khai thực tế (T4, HYP-308) — cần CTO xác nhận.** Batch của `proxy::usage::Writer` chỉ chứa `INSERT INTO usage_log`; `UPDATE quota_window` chạy **đồng bộ** trong `quota::settle` ngay sau khi upstream trả lời, trước khi ghi response. Lý do: response mang `x-quota-used-micro-usd` / `x-quota-warning` và phải phản ánh chi phí của *chính* request này, còn guard 429 của request kế tiếp đọc `used_micro_usd` — hoãn sang batch 250 ms sẽ khiến header báo số cũ và mở cửa sổ vượt hạn mức. Lặp lại `UPDATE` trong batch sẽ tính tiền hai lần. Phần được batch hoá là phần thực sự tăng theo tải: `usage_log` (4 index, 1 hàng/request); `quota_window` chỉ là 1 hàng nhỏ/key/kỳ. Nếu CTO muốn giữ đúng nguyên văn §7.3 thì phải đổi contract header `x-quota-*` sang "số liệu của request trước" và nới AC-7 của T3 (HYP-307).
+
 ## 8. `setting`
 
 Khoá–giá trị đơn giản, sửa từ UI (`/settings`).
