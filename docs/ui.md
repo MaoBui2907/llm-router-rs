@@ -396,7 +396,7 @@ Nhịp dọc giữa các khối trang: `--sp-8` (32px). Trong khối: `--sp-4`. 
 | Topbar | `.topbar`, `.nav-group`, `.topbar-meta` | thường / link `aria-current="page"` / focus / hẹp (2 dòng, nav cuộn ngang) | — |
 | Tiêu đề trang | `.page-head`, `.eyebrow`, `h1`, `.lede` | thường / có mô tả / có nút hành động bên phải | — |
 | Dải số liệu | `.stat-strip`, `.stat`, `.stat-value`, `.stat-label`, `.stat-sub` | 1 số chính (40px) / 3 số phụ / có phụ đề xu hướng / rỗng (`—`) | — |
-| Bảng | `.table-wrap` > `.table-scroll` > `table.table-dense` | thường / dense (14px→13px hàng) / head sticky / hàng lỗi `.row-error` / ô chính `.cell-primary` + `.cell-sub` / cuộn ngang có `role="region"` + `tabindex="0"` + `aria-label` | focus hàng (nếu có link) |
+| Bảng | `.table-wrap` > `.table-scroll` > `table.table-dense` | thường / dense (**hàng 30px**, chữ vẫn `--fs-14`) / head sticky / hàng lỗi `.row-error` / ô chính `.cell-primary` + `.cell-sub` / cuộn ngang có `role="region"` + `tabindex="0"` + `aria-label` | focus hàng (nếu có link) |
 | Badge trạng thái | `.badge` + `.ok`/`.warn`/`.danger`/`.accent`/`.neutral` | 5 nghĩa, mỗi cái có **chữ** + `.badge-dot` (trang trí, `aria-hidden`) | — |
 | Nhãn mô tả | `.tag` | thường | **Không dùng `.badge` cho nhãn mô tả** (vd `SSE`) — đây là chỗ hiện tại trộn lẫn |
 | Ô hành động | `.cell-actions` | 1 nút / 2–3 nút / hẹp (wrap xuống dòng) | `display:flex; justify-content:flex-end; flex-wrap:wrap; gap:--sp-2` — **không** dùng `.actions` trong `<td>` (`.actions` dùng cho header trang) |
@@ -404,15 +404,14 @@ Nhịp dọc giữa các khối trang: `--sp-8` (32px). Trong khối: `--sp-4`. 
 | Kết quả probe | `.probe-result` + `.is-ok`/`.is-warn`/`.is-error` | 4 kết quả (Ok / Unauthorized / Unreachable / Timeout) / rỗng | khối dưới hàng provider, id `probe-{id}`, `role="status"`, là `hx-target`. Giữ `data-result="…"` trên phần tử gốc **nhưng đừng vì thế mà tưởng có test bắt nó**: không test nào assert `data-result` (đã grep — CTO MAJOR-4). Giữ để không mất dữ liệu debug; thứ **có** test là `data-model-count=` (`presets.rs:557`) và chuỗi `không lấy được danh sách model` (`presets.rs:597`) |
 | Banner | `.banner` + `.ok`/`.info`/`.warn`/`.error` + `role="status"`/`role="alert"` | 4 mức; luôn có icon chữ `!`/`i`/`✓` **và** tiêu đề ngắn | không tự ẩn |
 | Field | `.field`, `.field.invalid`, `.error-text`, `.hint`, `.input-suffix` (+`.is-warn`) | thường / focus / invalid (`aria-invalid="true"` + `aria-describedby`) / disabled / readonly | viền invalid = `--danger` + chữ lỗi, không chỉ đổi màu viền. `.input-suffix` là dòng echo **chỉ đọc** dưới input số: `<span>≈</span><output>5.000000 USD</output><span>· 1 USD = 1.000.000 micro-USD</span>` — server render, không JS |
-| Nút | `.button` + `.secondary`/`.danger`/`.danger-solid`/`.tiny`/`.link`/`.is-loading` | thường / hover / active / focus / disabled / loading (chữ "Đang lưu…" + `aria-busy`) | min-height 34px, padding ngang 14px |
+| Nút | `.button` + `.secondary`/`.danger`/`.danger-solid`/`.tiny`/`.link`/`.is-loading` | thường / hover / active / focus / disabled / loading (chữ "Đang lưu…" + `aria-busy`) | **min-height 32px, padding ngang `--sp-3` (12px)** — đúng `prototype.css:1171-1172`, không phải 34/14 |
 | Bộ lọc | `.filters`, `.filter-grid`, `.filter-actions` | thường / đang lọc (đếm `n bộ lọc`) / nút Xoá bộ lọc | khối `--paper-2` + viền trên/dưới, tách hẳn khỏi bảng. Tên class là `.filter-actions` (số ít) — prototype cũ ghi `.filters-actions`, đã sửa; CSS giữ alias để không vỡ nếu ai đó đã gõ |
 | Tóm tắt kết quả | `.summary` | có/không | "412 request · tổng $0,4129" trên đầu bảng |
-| Quota | `.quota`, `progress.quota-bar`, `.quota-meta` | <70% (mực) / 70–89% (warn) / ≥90% (danger) / không giới hạn (không render bar, hiện `—`) | `<progress value max>` + `aria-label`; số % luôn kèm chữ |
+| Quota | `.quota`, `progress.quota-bar`, `.quota-meta` | `< ngưỡng cảnh báo` (mực) / `từ ngưỡng cảnh báo đến < 100` (`.warn`) / `used_percent() >= 100` (`.danger`) / không giới hạn (không render bar, hiện `—`) | `<progress value max>` + `aria-label`; số % luôn kèm chữ. **Ngưỡng cảnh báo là số cấu hình được**, không phải mốc cố định: `src/settings.rs:22` `DEFAULT_WARN_RATIO_PCT = 80`, mỗi key có `warn_ratio_pct` riêng (`src/admin/keys.rs:228`), ép `1..=100`. Đừng hard-code 70/90 — bậc `>= 100` là `danger` theo **CTO-Q5** (§12.1.1) |
 | Empty | `.empty` (+ `.empty-steps`) | 2 loại: **chưa có dữ liệu** (kèm 3 bước gợi ý) / **lọc không khớp** (kèm nút Xoá bộ lọc) | — |
 | Phân trang | `.pager` | có trang tiếp / hết / không có gì | "Trang n" + "Trang tiếp" + "Về đầu" (giữ cursor) |
-| Secret một lần | `.secret-once`, `.code-block` | hiện / (không có trạng thái ẩn — bản ghi không lưu plaintext) | chỉ đọc, chọn được, có nút Copy (xem CTO-Q2) |
+| Secret một lần | `.secret-once`, `.code-block` | hiện / (không có trạng thái ẩn — bản ghi không lưu plaintext) | chỉ đọc; `user-select:all` để Ctrl/Cmd+A chọn trọn. **KHÔNG nút Copy** — CTO-Q2 = B, không thêm JS (§12.1) |
 | Danh sách định nghĩa | `.dl` | 1 cột (mặc định) / 2 cột khi container rộng | `dt` nhãn trên, `dd` giá trị dưới — **không dùng cột cứng** |
-| Dialog xác nhận | `dialog.confirm` | đóng / mở / focus trap | CTO-Q2 |
 | Khối code | `.code-block` | thường | `pre` + `overflow-x: auto` |
 | Form hẹp | `.container.form-screen` | — | `max-width: var(--container-form)` = 760px; áp cho 4 màn form (provider, model, key, settings) |
 
