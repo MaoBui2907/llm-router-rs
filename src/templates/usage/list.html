@@ -3,10 +3,11 @@
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">Nhật ký request</span>
     <h1>Usage</h1>
     <p class="lede">Mỗi dòng là một request đã settle: token do upstream báo về, giá chốt tại thời điểm gọi, độ trễ và TTFT.</p>
   </div>
-  <div class="actions">
+  <div class="toolbar">
     {% if base_query.is_empty() %}
       <a class="button secondary" href="/usage/export.csv">Export CSV</a>
     {% else %}
@@ -16,49 +17,56 @@
 </div>
 
 <form class="filters" method="get" action="/usage">
-  <label>Từ ngày
-    <input type="date" name="from" value="{{ from }}">
-  </label>
-  <label>Đến ngày
-    <input type="date" name="to" value="{{ to }}">
-  </label>
-  <label>Key
-    <select name="key">
-      <option value="">Tất cả</option>
-      {% for k in keys %}
-        <option value="{{ k.value }}"{% if k.selected %} selected{% endif %}>{{ k.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Alias
-    <input type="text" name="alias" value="{{ alias }}" placeholder="vd. deepseek-flash" size="16">
-  </label>
-  <label>Outcome
-    <select name="outcome">
-      <option value="">Tất cả</option>
-      {% for o in outcomes %}
-        <option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Stream
-    <select name="stream">
-      {% for s in streams %}
-        <option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label class="check">Thiếu usage
-    <input type="checkbox" name="missing" value="1"{% if only_missing %} checked{% endif %}>
-  </label>
-  <label>Số dòng
-    <select name="limit">
-      {% for l in limits %}
-        <option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <div class="actions">
+  <div class="filters-head">
+    <span class="filters-title">Bộ lọc</span>
+    <span class="hint">GET form — chạy được khi không có JS</span>
+  </div>
+  <div class="filter-grid">
+    <label>Từ ngày
+      <input type="date" name="from" value="{{ from }}">
+    </label>
+    <label>Đến ngày
+      <input type="date" name="to" value="{{ to }}">
+    </label>
+    <label>Key
+      <select name="key">
+        <option value="">Tất cả</option>
+        {% for k in keys %}
+          <option value="{{ k.value }}"{% if k.selected %} selected{% endif %}>{{ k.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Alias
+      <input type="text" name="alias" value="{{ alias }}" placeholder="vd. ds-flash">
+    </label>
+    <label>Outcome
+      <select name="outcome">
+        <option value="">Tất cả</option>
+        {% for o in outcomes %}
+          <option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Stream
+      <select name="stream">
+        {% for s in streams %}
+          <option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Số dòng
+      <select name="limit">
+        {% for l in limits %}
+          <option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="check">Thiếu usage
+      <input type="checkbox" name="missing" value="1"{% if only_missing %} checked{% endif %}>
+    </label>
+  </div>
+  <div class="filter-actions">
+    <span class="applied">{{ page_label }}</span>
     <button type="submit">Lọc</button>
     {% if has_filters %}<a class="button secondary" href="/usage">Xoá lọc</a>{% endif %}
   </div>
@@ -66,52 +74,63 @@
 
 <div class="summary">
   <span><strong>{{ page_requests }}</strong> dòng</span>
-  <span>Tổng chi phí trang này: <strong class="mono">{{ page_cost }}</strong> USD</span>
+  <span class="sep">·</span>
+  <span>Tổng chi phí trang này <strong class="mono">{{ page_cost }}</strong> USD</span>
   {% if !first_ts.is_empty() %}
-    <span>Mới nhất {{ first_ts }}</span>
-    <span>Cũ nhất {{ last_ts }}</span>
+    <span class="sep">·</span>
+    <span>Mới nhất <span class="mono">{{ first_ts }}</span></span>
+    <span class="sep">·</span>
+    <span>Cũ nhất <span class="mono">{{ last_ts }}</span></span>
   {% endif %}
-  <span class="hint">{{ page_label }}</span>
 </div>
 
 {% if rows.is_empty() %}
   <div class="empty">
-    Không có request nào khớp bộ lọc.
-    {% if has_filters %}<a href="/usage">Xoá bộ lọc</a> để xem toàn bộ.{% else %}Usage sẽ xuất hiện sau request đầu tiên.{% endif %}
+    <p class="empty-title">Không có request nào khớp bộ lọc</p>
+    <p class="empty-text">
+      {% if has_filters %}
+        Bộ lọc hiện tại không khớp dòng nào — nới khoảng ngày hoặc bỏ một điều kiện.
+      {% else %}
+        Usage sẽ xuất hiện sau request đầu tiên gọi <code>/v1/chat/completions</code>.
+      {% endif %}
+    </p>
+    {% if has_filters %}
+      <p class="empty-action"><a class="button secondary" href="/usage">Xoá bộ lọc</a></p>
+    {% endif %}
   </div>
 {% else %}
-<div class="table-wrap">
-<table>
+<div class="table-wrap table-scroll">
+<table class="table-dense table-sticky-first">
+  <caption>{{ page_requests }} request mới nhất khớp bộ lọc · thời điểm theo UTC</caption>
   <thead>
     <tr>
-      <th>Thời điểm</th>
-      <th>Key</th>
-      <th>Alias</th>
-      <th>Model upstream</th>
-      <th class="num">Prompt</th>
-      <th class="num">Completion</th>
-      <th class="num">Cached</th>
-      <th class="num">Chi phí</th>
-      <th class="num">Status</th>
-      <th>Outcome</th>
-      <th class="num">Latency</th>
-      <th class="num">TTFT</th>
+      <th scope="col">Thời điểm</th>
+      <th scope="col">Key</th>
+      <th scope="col">Alias</th>
+      <th scope="col">Model upstream</th>
+      <th scope="col" class="num">Prompt<span class="th-unit">token</span></th>
+      <th scope="col" class="num">Completion<span class="th-unit">token</span></th>
+      <th scope="col" class="num">Cached<span class="th-unit">token</span></th>
+      <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+      <th scope="col">Kết quả</th>
+      <th scope="col" class="num">Latency</th>
+      <th scope="col" class="num">TTFT</th>
     </tr>
   </thead>
   <tbody>
     {% for r in rows %}
-    <tr data-request-id="{{ r.request_id }}">
+    <tr data-request-id="{{ r.request_id }}"{% if r.outcome_class == "danger" %} class="row-error"{% endif %}>
       <td class="mono">{{ r.ts }}</td>
       <td>{{ r.key }}</td>
       <td class="mono">{{ r.alias }}</td>
-      <td class="mono">{{ r.upstream_model }}{% if r.stream %} <span class="badge">SSE</span>{% endif %}</td>
+      <td class="mono">{{ r.upstream_model }}{% if r.stream %} <span class="tag">SSE</span>{% endif %}</td>
       <td class="num mono">{{ r.prompt }}</td>
       <td class="num mono">{{ r.completion }}</td>
       <td class="num mono">{{ r.cached }}</td>
       <td class="num mono">{{ r.cost }}</td>
-      <td class="num mono">{{ r.status }}</td>
       <td>
-        <span class="badge {{ r.outcome_class }}">{{ r.outcome }}</span>
+        <span class="mono">{{ r.status }}</span>
+        <span class="badge {{ r.outcome_class }}"><span class="badge-dot" aria-hidden="true"></span>{{ r.outcome }}</span>
         {% if r.missing_usage %}<span class="badge warn">thiếu usage</span>{% endif %}
       </td>
       <td class="num mono">{{ r.latency }}</td>
@@ -123,6 +142,7 @@
 </div>
 
 <div class="pager">
+  <span class="pager-status">Đang hiện {{ page_requests }} dòng · trang tiếp dùng cursor</span>
   {% if !next_cursor.is_empty() %}
     {% if base_query.is_empty() %}
       <a class="button secondary" href="/usage?cursor={{ next_cursor }}&amp;limit={{ base_limit }}">Trang tiếp</a>
@@ -130,7 +150,7 @@
       <a class="button secondary" href="/usage?{{ base_query }}&amp;cursor={{ next_cursor }}">Trang tiếp</a>
     {% endif %}
   {% else %}
-    <span class="hint">Đã hết dòng khớp bộ lọc.</span>
+    <span class="button secondary" aria-disabled="true">Trang tiếp</span>
   {% endif %}
 </div>
 <p class="footnote">

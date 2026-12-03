@@ -3,71 +3,82 @@
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">Định tuyến model</span>
     <h1>Model alias</h1>
     <p class="lede">Tên client gửi trong <code>model</code> → provider + model upstream + ba mức giá (micro-USD / 1M token).</p>
   </div>
-  <div class="actions">
+  <div class="toolbar">
     <a class="button" href="/models/new">Thêm alias</a>
   </div>
 </div>
 
 {% if aliases.is_empty() %}
   <div class="empty">
-    Chưa có alias nào. <a href="/models/new">Thêm alias đầu tiên</a>.
+    <p class="empty-title">Chưa có model alias nào</p>
+    <p class="empty-text">Alias là tên client gửi đi. Không có alias thì <code>/v1/chat/completions</code> trả <code>404 model_not_found</code>.</p>
+    <ol class="empty-steps">
+      <li><span>Thêm provider và key upstream.</span></li>
+      <li><span>Tạo alias, trỏ tới model upstream thật, nhập giá input/cached/output.</span></li>
+      <li><span>Gọi thử bằng <code>curl</code> với <code>model</code> là alias vừa tạo.</span></li>
+    </ol>
+    <p class="empty-action"><a class="button" href="/models/new">Thêm alias đầu tiên</a></p>
   </div>
 {% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Alias</th>
-      <th>Provider</th>
-      <th>Model upstream</th>
-      <th class="num">Input / 1M</th>
-      <th class="num">Cached / 1M</th>
-      <th class="num">Output / 1M</th>
-      <th class="num">Context</th>
-      <th>Trạng thái</th>
-      <th></th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for a in aliases %}
-    <tr>
-      <td><a href="/models/{{ a.id }}"><strong>{{ a.alias }}</strong></a></td>
-      <td><span class="mono">{{ a.provider_name }}</span></td>
-      <td class="mono">{{ a.upstream_model }}</td>
-      <td class="num">{{ a.price_in_display() }}</td>
-      <td class="num">{{ a.cached_price_display() }}</td>
-      <td class="num">{{ a.price_out_display() }}</td>
-      <td class="num">{{ a.context_display() }}</td>
-      <td>
-        {% if a.enabled() %}
-          {% if a.routable() %}
-            <span class="badge ok">phục vụ</span>
+<div class="table-wrap">
+  <table class="table-sticky-first">
+    <caption>Alias đang phục vụ · Context để trống khi upstream không khai báo</caption>
+    <thead>
+      <tr>
+        <th scope="col">Alias</th>
+        <th scope="col">Provider</th>
+        <th scope="col">Model upstream</th>
+        <th scope="col" class="num">Input<span class="th-unit">/1M</span></th>
+        <th scope="col" class="num">Cached<span class="th-unit">/1M</span></th>
+        <th scope="col" class="num">Output<span class="th-unit">/1M</span></th>
+        <th scope="col" class="num">Context<span class="th-unit">token</span></th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"><span class="sr-only">Hành động</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in aliases %}
+      <tr>
+        <td><a class="cell-primary" href="/models/{{ a.id }}">{{ a.alias }}</a></td>
+        <td class="mono">{{ a.provider_name }}</td>
+        <td class="mono">{{ a.upstream_model }}</td>
+        <td class="num mono">{{ a.price_in_display() }}</td>
+        <td class="num mono">{{ a.cached_price_display() }}</td>
+        <td class="num mono">{{ a.price_out_display() }}</td>
+        <td class="num mono">{{ a.context_display() }}</td>
+        <td>
+          {% if a.enabled() %}
+            {% if a.routable() %}
+              <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>phục vụ</span>
+            {% else %}
+              <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>provider đang tắt</span>
+            {% endif %}
           {% else %}
-            <span class="badge warn">provider đang tắt</span>
+            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
           {% endif %}
-        {% else %}
-          <span class="badge">tắt</span>
-        {% endif %}
-      </td>
-      <td>
-        <div class="actions">
-          <form class="inline-form" method="post" action="/models/{{ a.id }}/toggle">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny secondary" type="submit">{% if a.enabled() %}Tắt{% else %}Bật{% endif %}</button>
-          </form>
-          <form class="inline-form" method="post" action="/models/{{ a.id }}/archive"
-                onsubmit="return confirm('Archive alias {{ a.alias }}?');">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny danger" type="submit">Archive</button>
-          </form>
-        </div>
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
+        </td>
+        <td>
+          <div class="cell-actions">
+            <form class="inline-form" method="post" action="/models/{{ a.id }}/toggle">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny secondary" type="submit">{% if a.enabled() %}Tắt{% else %}Bật{% endif %}</button>
+            </form>
+            <form class="inline-form" method="post" action="/models/{{ a.id }}/archive"
+                  onsubmit="return confirm('Archive alias {{ a.alias }}?');">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny danger" type="submit">Archive</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
 <p class="footnote">Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên sửa giá không làm sai lịch sử.</p>
 {% endif %}
 {% endblock %}

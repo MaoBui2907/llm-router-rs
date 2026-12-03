@@ -1,284 +1,1007 @@
-/* llm-router admin — hand-written, no build step (`docs/spec.md §2`).
-   Design tokens first, components second. Deliberately small: tables, forms,
-   banners, badges. No utility framework, no CDN. */
+/* ==========================================================================
+   llm-router admin v2 — "SỔ CÁI" (ledger / control board)
+   Ported from design/prototype/prototype.css (HYP-348) — one hand-written file,
+   no build step, no @import, no network reference of any kind.
+
+   The prototype chrome (.proto-*, .swatch*) is deliberately absent: it only ever
+   existed to render design/prototype/index.html (docs/ui.md §10).
+
+   Design rules this file enforces
+   ------------------------------------------------------------------------
+   1. Chrome is monochrome. Colour is reserved for STATE (ok / warn / danger)
+      and for LINKS + FOCUS. Nothing decorative is allowed to be coloured.
+   2. Structure is carried by hairlines, not by cards and shadows.
+   3. Numbers are monospace with tabular figures; prose is never monospace.
+   4. Every interactive element has a visible focus ring on every surface.
+   5. No colour-only meaning: every state also carries a word.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- tokens */
 
 :root {
-  --ink: #16181d;
-  --ink-soft: #565c68;
-  --ink-faint: #8a919e;
-  --line: #dfe3ea;
-  --line-soft: #eef1f5;
+  color-scheme: light;
+
+  /* Ink (light) */
+  --ink: #14161a;           /* 15.99:1 on canvas · 18.11:1 on paper */
+  --ink-2: #3a3f47;         /*  9.35:1 on canvas · 10.60:1 on paper */
+  --ink-3: #575d66;         /*  5.86:1 on canvas ·  6.64:1 on paper */
+  --ink-invert: #ffffff;
+
+  /* Surfaces */
+  --canvas: #f1f1ec;
   --paper: #ffffff;
-  --canvas: #f6f7f9;
-  --accent: #2d4b8e;
-  --accent-ink: #ffffff;
-  --accent-soft: #eaeffa;
-  --ok: #1f7a4d;
-  --ok-soft: #e6f4ec;
-  --warn: #8a5a00;
-  --warn-soft: #fdf3df;
-  --danger: #a32323;
-  --danger-soft: #fbeaea;
-  --radius: 6px;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --paper-2: #f7f7f3;       /* inset / table head / hovered panel */
+  --hover: #ecece5;         /* row + control hover */
+
+  /* Rules */
+  --rule: #d7d7cd;          /* decorative separator only, never a state cue */
+  --rule-strong: #8a8c83;   /* 3.41:1 on paper — UI boundaries (inputs, 1px) */
+
+  /* Action */
+  --accent: #14161a;        /* token name kept: tests/admin_auth.rs asserts it */
+  --accent-ink: #ffffff;    /* 18.11:1 */
+  --accent-hover: #2c3138;
+  --link: #43309e;          /*  9.74:1 on paper · 8.60:1 on canvas */
+  --link-hover: #3f2a93;    /* 10.69:1 on paper (measured) */
+  --focus: #5b3eb8;         /*  7.43:1 on paper · 6.56:1 on canvas */
+
+  /* State */
+  --ok: #1c6b45;            /*  5.53:1 on --ok-tint */
+  --ok-tint: #e4f0e7;
+  --warn: #7a4e00;          /*  6.10:1 on --warn-tint */
+  --warn-tint: #f7ebd5;
+  --danger: #9e2020;        /*  6.55:1 on --danger-tint */
+  --danger-tint: #f8e7e7;
+
+  /* Type */
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
-    Arial, sans-serif;
+    Arial, "Noto Sans", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo,
+    Consolas, "Liberation Mono", monospace;
+
+  /* Eight steps, each one used. Anything not on this list is a bug. */
+  --fs-11: 11px;   /* eyebrow, th-unit, badge */
+  --fs-12: 12px;   /* caption, footnote, meta, hint */
+  --fs-13: 13px;   /* label, button, dense cell, mono in tables */
+  --fs-14: 14px;   /* body default, table cell, lede */
+  --fs-15: 15px;   /* prose block (empty state, banner body) */
+  --fs-17: 17px;   /* h2 / card title */
+  --fs-24: 24px;   /* h1 — page title on every screen */
+  --fs-40: 40px;   /* primary metric readout — dashboard only */
+
+  /* Space (4px base) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-14: 56px;
+
+  /* Shape */
+  --radius: 2px;      /* surfaces: near-square, hairline aesthetic */
+  --radius-pill: 999px;
+  --hair: 1px;
+
+  /* Motion */
+  --dur-1: 90ms;
+  --dur-2: 160ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+  /* Measure */
+  --container: 1400px;
+  --container-form: 760px;  /* one-column forms: no reason to stretch to 1400px */
+  --gutter: var(--sp-6);
 }
 
-* {
+/* Dark mode: the same ledger, inverted. Chrome stays monochrome. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --ink: #e8e8e2;         /* 14.45:1 on canvas · 13.28:1 on paper */
+    --ink-2: #c3c6cb;       /*  9.54:1 on paper */
+    --ink-3: #a3a8af;       /*  6.83:1 on paper */
+    --ink-invert: #16181c;
+
+    --canvas: #16181c;
+    --paper: #1d2025;
+    --paper-2: #22262b;
+    --hover: #24272c;
+
+    --rule: #33373e;
+    --rule-strong: #666d77; /* 3.13:1 on paper */
+
+    --accent: #e8e8e2;
+    --accent-ink: #16181c;  /* 14.45:1 */
+    --accent-hover: #ffffff;
+    --link: #b2a4ff;        /*  7.50:1 on paper */
+    --link-hover: #c4b8ff;  /*  9.06:1 on paper */
+    --focus: #b2a4ff;       /*  7.50:1 on paper */
+
+    --ok: #6fd3a0;          /*  7.78:1 on --ok-tint */
+    --ok-tint: #17301f;
+    --warn: #e8b44a;        /*  7.69:1 on --warn-tint */
+    --warn-tint: #33270e;
+    --danger: #f08a8a;      /*  6.44:1 on --danger-tint */
+    --danger-tint: #3a1b1b;
+  }
+}
+
+/* ---------------------------------------------------------------- reset */
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 html {
   -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
 }
 
 body {
   margin: 0;
   background: var(--canvas);
   color: var(--ink);
-  font: 15px/1.5 var(--sans);
+  font-family: var(--sans);
+  font-size: var(--fs-14);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+
+h1 {
+  font-size: var(--fs-24);
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+h2 {
+  font-size: var(--fs-17);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+}
+
+h3 {
+  font-size: var(--fs-14);
+  font-weight: 650;
+  line-height: 1.35;
 }
 
 a {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  transition: color var(--dur-1) var(--ease);
 }
 
 a:hover {
-  text-decoration: underline;
+  color: var(--link-hover);
+  text-decoration-thickness: 2px;
 }
 
-code {
+code,
+kbd,
+samp {
   font-family: var(--mono);
-  font-size: 0.9em;
+  font-size: inherit;
+  font-feature-settings: "tnum" 1;
 }
 
-/* ---------------------------------------------------------------- top bar */
+strong,
+b {
+  font-weight: 650;
+}
+
+/* Numbers and machine strings only. */
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  font-size: inherit;
+  letter-spacing: -0.01em;
+}
+
+/* Right-aligned numeric column. */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ---------------------------------------------------------------- a11y */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Keyboard escape hatch: first tab stop on every page. Invisible until focused. */
+.skip-link {
+  position: absolute;
+  left: var(--sp-4);
+  top: -100px;
+  z-index: 100;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--paper);
+  color: var(--ink);
+  border: var(--hair) solid var(--ink);
+  border-radius: var(--radius);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus-visible {
+  top: var(--sp-2);
+}
+
+/* One focus ring for everything, everywhere. Violet on chrome, 2px, offset so
+   it never sits inside a dark fill and always lands on the page surface. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+/* Inputs get the ring flush to the control edge instead of floating. */
+:where(input, select, textarea):focus-visible {
+  outline-offset: 1px;
+}
+
+/* Never remove focus for non-visible cases either: browsers that do not support
+   :focus-visible keep the default ring, which we do not override. */
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+
+  .is-loading::before {
+    animation: none !important;
+    border-top-color: var(--paper);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --rule: var(--rule-strong);
+    --ink-3: var(--ink-2);
+  }
+}
+
+/* ---------------------------------------------------------------- shell */
+
+.container {
+  width: 100%;
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: var(--sp-8) var(--gutter) var(--sp-14);
+}
+
+/* Form screens: the reading column, not the table column. */
+.container.form-screen {
+  max-width: var(--container-form);
+}
 
 .topbar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-5);
+  min-height: 56px;
+  padding: 0 var(--gutter);
+  background: var(--paper);
+  border-bottom: var(--hair) solid var(--rule);
+}
+
+.brand {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding: 0 20px;
-  height: 52px;
-  background: var(--ink);
-  color: #fff;
-}
-
-.topbar .brand {
-  font-weight: 600;
+  gap: var(--sp-2);
+  padding-right: var(--sp-4);
+  font-size: var(--fs-14);
+  font-weight: 650;
   letter-spacing: 0.01em;
-  color: #fff;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-.topbar .brand span {
-  color: #9aa3b2;
+.brand:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+/* The mark is pure CSS: an ink square with a paper notch. No image file, so no
+   addition to the /static whitelist and no favicon request. */
+.brand-mark {
+  width: 14px;
+  height: 14px;
+  background: var(--ink);
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 3px var(--paper);
+}
+
+.brand-sub {
+  color: var(--ink-3);
   font-weight: 400;
 }
 
 .topbar nav {
   display: flex;
-  gap: 4px;
-  flex: 1;
+  align-items: stretch;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Nav groups: separated by a hairline, secondary group demoted to --ink-3. */
+.nav-group {
+  display: flex;
+  align-items: stretch;
+}
+
+.nav-group + .nav-group {
+  margin-left: var(--sp-3);
+  padding-left: var(--sp-3);
+  border-left: var(--hair) solid var(--rule);
+}
+
+.nav-group.secondary a {
+  color: var(--ink-3);
 }
 
 .topbar nav a {
-  color: #c7cedb;
-  padding: 6px 10px;
-  border-radius: var(--radius);
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-3);
+  color: var(--ink-2);
+  font-size: var(--fs-14);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+  border-top: 3px solid transparent;
+  transition: color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
 .topbar nav a:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  color: var(--ink);
+  background: var(--hover);
   text-decoration: none;
 }
 
+/* aria-current is the state hook — style only, markup keeps the attribute. */
 .topbar nav a[aria-current="page"] {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
+  color: var(--ink);
+  font-weight: 650;
+  border-top-color: var(--ink);
+  background: transparent;
+}
+
+.topbar-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding-left: var(--sp-4);
+  border-left: var(--hair) solid var(--rule);
+}
+
+.who {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+}
+
+.who strong {
+  color: var(--ink-2);
+  font-weight: 600;
 }
 
 .topbar form {
   margin: 0;
 }
 
-.topbar .who {
-  color: #9aa3b2;
-  font-size: 13px;
-}
-
-/* ---------------------------------------------------------------- layout */
-
 main {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 28px 20px 64px;
+  display: block;
 }
+
+/* ---------------------------------------------------------------- page head */
 
 .page-head {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  gap: var(--sp-5);
+  flex-wrap: wrap;
+  padding-bottom: var(--sp-4);
+  margin-bottom: var(--sp-5);
+  border-bottom: var(--hair) solid var(--rule);
 }
 
-h1 {
-  font-size: 22px;
-  font-weight: 600;
-  margin: 0 0 4px;
+.page-head > div:first-child {
+  min-width: 0;
 }
 
-h2 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 28px 0 10px;
+.eyebrow {
+  display: block;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-11);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 .lede {
-  color: var(--ink-soft);
-  font-size: 14px;
-  margin: 0;
-  max-width: 62ch;
+  max-width: 78ch;
+  margin-top: var(--sp-2);
+  color: var(--ink-2);
+  font-size: var(--fs-14);
 }
+
+.toolbar,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* ---------------------------------------------------------------- section */
+
+.section {
+  margin-top: var(--sp-8);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-3);
+}
+
+.section-note {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+/* ---------------------------------------------------------------- surfaces */
 
 .card {
   background: var(--paper);
-  border: 1px solid var(--line);
+  border: var(--hair) solid var(--rule);
   border-radius: var(--radius);
-  padding: 20px 22px;
+  padding: var(--sp-5);
 }
 
 .card + .card {
-  margin-top: 16px;
+  margin-top: var(--sp-4);
+}
+
+.card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-3);
+}
+
+.card-flush {
+  padding: 0;
+  overflow: hidden;
 }
 
 .narrow {
-  max-width: 460px;
-  margin: 8vh auto 0;
+  max-width: 380px;
+  margin: 12vh auto 0;
+  padding: 0 var(--sp-4) var(--sp-10);
+}
+
+/* ---------------------------------------------------------------- stat strip */
+/* The one place where a number is allowed to be 40px: the metric the operator
+   opens the dashboard for. Everything else is deliberately smaller. */
+
+.stat-strip {
+  display: grid;
+  grid-template-columns: 1.6fr repeat(3, 1fr);
+  background: var(--paper);
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.stat {
+  padding: var(--sp-4) var(--sp-5);
+  min-width: 0;
+}
+
+.stat + .stat {
+  border-left: var(--hair) solid var(--rule);
+}
+
+.stat-label {
+  display: block;
+  font-size: var(--fs-11);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.stat-value {
+  display: block;
+  margin-top: var(--sp-2);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-24);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.stat-value.primary {
+  font-size: var(--fs-40);
+}
+
+.stat-unit {
+  margin-left: var(--sp-1);
+  font-family: var(--sans);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+
+.stat-sub {
+  display: block;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
 }
 
 /* ---------------------------------------------------------------- tables */
 
+.table-wrap {
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* A bounded scroll area is what makes a sticky head actually stick. */
+.table-scroll {
+  max-height: calc(100vh - 340px);
+}
+
 table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  overflow: hidden;
-  font-size: 14px;
+  font-size: var(--fs-14);
 }
 
-th,
-td {
+caption {
+  caption-side: top;
+  padding: var(--sp-3) var(--sp-4);
   text-align: left;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line-soft);
-  vertical-align: top;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+  border-bottom: var(--hair) solid var(--rule);
+  background: var(--paper-2);
 }
 
-th {
-  background: var(--canvas);
+/* Header row is LIGHTER than the data, on purpose (docs/ui.md §4.3): 12px,
+   weight 600, --ink-2, no uppercase, no letter-spacing. The old UI made `th`
+   11px/700/uppercase/--ink-3 and then the rows shouted; here the numbers are
+   the loudest thing on the screen and the labels step back without vanishing.
+   Contrast: --ink-2 on --paper-2 = 9.87:1, so "lighter" never means "faint". */
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper-2);
+  text-align: left;
+  font-size: var(--fs-12);
   font-weight: 600;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--ink-soft);
-  border-bottom: 1px solid var(--line);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: var(--hair) solid var(--rule-strong);
+  white-space: nowrap;
+}
+
+/* Unit sub-line inside a numeric header: "Prompt" + "token". Keeps 8 numeric
+   columns readable without repeating the unit in every cell. */
+thead th .th-unit {
+  display: block;
+  margin-top: 1px;
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink-3);
+}
+
+td {
+  padding: var(--sp-3);
+  border-bottom: var(--hair) solid var(--rule);
+  vertical-align: top;
+  color: var(--ink);
 }
 
 tbody tr:last-child td {
   border-bottom: 0;
 }
 
+tbody tr {
+  transition: background var(--dur-1) var(--ease);
+}
+
 tbody tr:hover {
-  background: #fafbfd;
+  background: var(--paper-2);
+}
+
+/* Dense variant: 30px rows for the 50-row usage log. */
+.table-dense td {
+  padding: var(--sp-1) var(--sp-3);
+  height: 30px;
+  vertical-align: middle;
+}
+
+.table-dense thead th {
+  padding: var(--sp-1) var(--sp-3);
+}
+
+/* A row whose request failed: the whole row gets a left danger rule, and the
+   outcome badge still carries the word — never colour alone. */
+tbody tr.row-error td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.cell-primary {
+  display: block;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cell-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+/* Long machine strings (base_url, user agent) must wrap, never push the layout. */
+td.wrap-any {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Action cell: the buttons of a row sit together on the right, and wrap down
+   instead of widening the table. */
+.cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+
+.cell-actions form {
+  display: inline-flex;
+  margin: 0;
+}
+
+/* Totals row of a small summary table (dashboard top-5 keys). */
+.table-total td {
+  background: var(--paper-2);
+  font-weight: 600;
+  border-top: var(--hair) solid var(--rule-strong);
 }
 
 td.num,
 th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 td.mono,
-.mono {
+th.mono {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
-.empty {
-  padding: 32px;
-  text-align: center;
-  color: var(--ink-faint);
-  background: var(--paper);
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
+.tfoot,
+tfoot td {
+  background: var(--paper-2);
+  font-weight: 600;
+  border-top: var(--hair) solid var(--rule-strong);
 }
 
 /* ---------------------------------------------------------------- badges */
 
 .badge {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-  background: var(--line-soft);
-  color: var(--ink-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: var(--hair) solid var(--rule);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: var(--fs-11);
+  font-weight: 650;
+  line-height: 16px;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
 .badge.ok {
-  background: var(--ok-soft);
+  background: var(--ok-tint);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
   color: var(--ok);
 }
 
 .badge.warn {
-  background: var(--warn-soft);
+  background: var(--warn-tint);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
   color: var(--warn);
 }
 
 .badge.danger {
-  background: var(--danger-soft);
+  background: var(--danger-tint);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
   color: var(--danger);
 }
 
 .badge.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--paper-2);
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+/* A neutral badge for a plain machine tag (SSE, provider slug). */
+.badge.neutral {
+  background: transparent;
+  border-color: var(--rule-strong);
+  color: var(--ink-3);
+}
+
+/* Dot is decorative: the word beside it carries the meaning. */
+.badge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 4px;
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+/* ---------------------------------------------------------------- banners */
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: var(--hair) solid var(--rule);
+  border-left: 3px solid var(--ink-3);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-14);
+}
+
+.banner + .banner {
+  margin-top: var(--sp-2);
+}
+
+.banner strong {
+  font-weight: 650;
+}
+
+.banner.ok {
+  border-left-color: var(--ok);
+  background: var(--ok-tint);
+  color: var(--ink);
+}
+
+.banner.error {
+  border-left-color: var(--danger);
+  background: var(--danger-tint);
+  color: var(--ink);
+}
+
+.banner.warn {
+  border-left-color: var(--warn);
+  background: var(--warn-tint);
+  color: var(--ink);
+}
+
+.banner.info {
+  border-left-color: var(--ink-3);
+  background: var(--paper-2);
+  color: var(--ink);
+}
+
+.banner-icon {
+  flex: 0 0 auto;
+  font-weight: 700;
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.banner.ok .banner-icon {
+  color: var(--ok);
+}
+
+.banner.warn .banner-icon {
+  color: var(--warn);
+}
+
+.banner.error .banner-icon {
+  color: var(--danger);
+}
+
+.banner-body {
+  min-width: 0;
+}
+
+.banner-body p + p {
+  margin-top: var(--sp-1);
+}
+
+.banner a {
+  color: var(--link);
 }
 
 /* ---------------------------------------------------------------- forms */
 
 form.stack {
   display: grid;
-  gap: 16px;
+  gap: var(--sp-5);
   margin: 0;
+}
+
+fieldset {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* A fieldset that is a real visual group: hairline above + legend label. */
+.fieldset {
+  padding-top: var(--sp-4);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.fieldset:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.fieldset > legend {
+  display: block;
+  padding: 0;
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-11);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 .field {
   display: grid;
-  gap: 5px;
+  gap: var(--sp-1);
+  min-width: 0;
 }
 
-.field > label {
-  font-weight: 500;
-  font-size: 13.5px;
+.field > label,
+.field-label {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .field .hint {
-  color: var(--ink-faint);
-  font-size: 12.5px;
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+  line-height: 1.45;
 }
 
 .field .hint code {
-  font-size: 12px;
+  font-size: inherit;
+  color: var(--ink-2);
+}
+
+/* Read-only echo of a converted value (micro-USD → USD). Sits right under the
+   input it explains, so the operator never has to do the 1000× in their head. */
+.input-suffix {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.input-suffix output,
+.input-suffix strong {
+  font-family: var(--mono);
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.input-suffix.is-warn output,
+.input-suffix.is-warn strong {
+  color: var(--warn);
+}
+
+.opt {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.req {
+  color: var(--danger);
+  font-weight: 700;
 }
 
 input[type="text"],
@@ -286,313 +1009,1024 @@ input[type="email"],
 input[type="password"],
 input[type="number"],
 input[type="url"],
+input[type="date"],
+input[type="search"],
 select,
 textarea {
-  font: inherit;
-  font-size: 14px;
+  font-family: inherit;
+  font-size: var(--fs-14);
   color: var(--ink);
   background: var(--paper);
-  border: 1px solid var(--line);
+  border: var(--hair) solid var(--rule-strong);
   border-radius: var(--radius);
-  padding: 8px 10px;
+  padding: 7px 9px;
   width: 100%;
   max-width: 520px;
+  min-width: 0;
+  transition: border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 
 input[type="number"] {
   max-width: 220px;
 }
 
-input:focus,
-select:focus,
-textarea:focus {
-  outline: 2px solid var(--accent-soft);
-  outline-offset: 1px;
-  border-color: var(--accent);
+input[type="date"] {
+  max-width: 180px;
+}
+
+textarea {
+  font-family: var(--mono);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--ink-3);
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  border-color: var(--ink);
+  background: var(--paper);
+}
+
+input[readonly] {
+  background: var(--paper-2);
+  color: var(--ink-2);
+  border-style: dashed;
 }
 
 input:disabled,
-input[readonly] {
-  background: var(--canvas);
-  color: var(--ink-soft);
+select:disabled,
+textarea:disabled {
+  background: var(--paper-2);
+  color: var(--ink-3);
+  border-color: var(--rule);
+  cursor: not-allowed;
+}
+
+/* Invalid field: border + label colour + message, never colour alone. */
+.field.invalid > label {
+  color: var(--danger);
+}
+
+.field.invalid input,
+.field.invalid select,
+.field.invalid textarea,
+input[aria-invalid="true"] {
+  border-color: var(--danger);
+  border-left-width: 3px;
+  background: var(--danger-tint);
+}
+
+.error-text {
+  display: flex;
+  gap: var(--sp-1);
+  align-items: flex-start;
+  color: var(--danger);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.error-text::before {
+  content: "!";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  border: var(--hair) solid var(--danger);
+  border-radius: 50%;
+  font-size: var(--fs-11);
+  font-weight: 700;
+  line-height: 1;
 }
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
 }
 
 .grid-3 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.grid-side {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--sp-5);
+  align-items: start;
 }
 
 .check {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  color: var(--ink-soft);
-  margin-top: 8px;
+  gap: var(--sp-2);
+  font-size: var(--fs-13);
+  color: var(--ink-2);
 }
 
 .check input {
-  width: auto;
+  width: 15px;
+  height: 15px;
   max-width: none;
+  margin: 0;
+  accent-color: var(--ink);
 }
 
-.opt {
-  color: var(--ink-faint);
-  font-weight: 400;
-}
-
+.form-actions,
 .actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2);
   flex-wrap: wrap;
-  margin-top: 4px;
 }
+
+.form-actions {
+  padding-top: var(--sp-4);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.actions-note {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+/* ---------------------------------------------------------------- buttons */
 
 button,
 .button {
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.2;
-  padding: 8px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  font-family: inherit;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
   border-radius: var(--radius);
-  border: 1px solid var(--accent);
+  border: var(--hair) solid var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
   cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 
 button:hover,
 .button:hover {
-  filter: brightness(1.08);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-ink);
   text-decoration: none;
+}
+
+button:active,
+.button:active {
+  transform: translateY(1px);
 }
 
 button.secondary,
 .button.secondary {
   background: var(--paper);
+  border-color: var(--rule-strong);
   color: var(--ink);
-  border-color: var(--line);
 }
 
-button.danger {
+button.secondary:hover,
+.button.secondary:hover {
+  background: var(--hover);
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+
+button.danger,
+.button.danger {
   background: var(--paper);
+  border-color: var(--rule-strong);
   color: var(--danger);
-  border-color: var(--line);
 }
 
-button.danger:hover {
+button.danger:hover,
+.button.danger:hover {
+  background: var(--danger-tint);
   border-color: var(--danger);
-  background: var(--danger-soft);
+  color: var(--danger);
 }
 
-button.link {
-  background: none;
-  border: 0;
-  padding: 0;
-  color: #c7cedb;
-  font-size: 13px;
+/* Destructive and irreversible: filled, so it never reads as "the safe one". */
+button.danger-solid,
+.button.danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
 }
 
-button.link:hover {
-  color: #fff;
-  text-decoration: underline;
-  filter: none;
+button.danger-solid:hover,
+.button.danger-solid:hover {
+  background: #7d1919;
+  border-color: #7d1919;
+  color: #ffffff;
 }
 
 button.tiny,
 .button.tiny {
-  padding: 4px 9px;
-  font-size: 12.5px;
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-12);
+}
+
+button.link,
+.button.link {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.link:hover,
+.button.link:hover {
+  background: none;
+  color: var(--ink);
+  text-decoration-thickness: 2px;
+}
+
+button:disabled,
+.button[aria-disabled="true"],
+button[disabled] {
+  background: var(--paper-2);
+  border-color: var(--rule);
+  color: var(--ink-3);
+  cursor: not-allowed;
+  transform: none;
+}
+
+button.secondary:disabled,
+button.danger:disabled {
+  background: var(--paper-2);
+  border-color: var(--rule);
+  color: var(--ink-3);
+}
+
+/* Loading: a CSS-only ring, and the label dims but stays readable. */
+button.is-loading,
+.button.is-loading {
+  position: relative;
+  padding-left: 30px;
+  cursor: progress;
+}
+
+button.is-loading::before,
+.button.is-loading::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin-top: -6px;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .inline-form {
-  display: inline;
+  display: inline-flex;
   margin: 0;
 }
 
-/* ---------------------------------------------------------------- banners */
+/* ---------------------------------------------------------------- filters */
 
-.banner {
-  border-radius: var(--radius);
-  padding: 11px 14px;
-  margin-bottom: 16px;
-  font-size: 14px;
-  border: 1px solid;
+.filters {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-4);
+  background: var(--paper-2);
+  border-top: var(--hair) solid var(--rule);
+  border-bottom: var(--hair) solid var(--rule);
 }
 
-.banner.ok {
-  background: var(--ok-soft);
-  border-color: #bfe0cc;
-  color: #145532;
+.filters-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
 }
 
-.banner.error {
-  background: var(--danger-soft);
-  border-color: #f0c9c9;
-  color: #7d1a1a;
+.filters-title {
+  font-size: var(--fs-11);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
-.banner.warn {
-  background: var(--warn-soft);
-  border-color: #f0dcb4;
-  color: #6b4600;
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--sp-3);
+  align-items: end;
 }
 
-.banner.info {
-  background: var(--accent-soft);
-  border-color: #ccd9f2;
-  color: #1f3a70;
-}
-
-.banner strong {
+.filters label {
+  display: grid;
+  gap: var(--sp-1);
+  font-size: var(--fs-12);
   font-weight: 600;
+  color: var(--ink-2);
+  min-width: 0;
 }
 
-.secret-once {
+.filters input,
+.filters select {
+  max-width: none;
+  font-size: var(--fs-13);
+  padding: 5px 7px;
+}
+
+.filters label.check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 500;
+  min-height: 32px;
+}
+
+.filters .filter-actions,
+.filters .filters-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.filters .filter-actions .applied,
+.filters .filters-actions .applied {
+  margin-right: auto;
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+/* ---------------------------------------------------------------- summary row */
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-4);
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.summary strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.summary .sep {
+  color: var(--rule-strong);
+}
+
+/* ---------------------------------------------------------------- quota cell */
+
+.quota {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 140px;
+}
+
+/* A native <progress>: the value comes from the DB, so the fill is rendered by
+   the browser and the prototype needs no inline style for it (docs/ui.md §9).
+   It also carries progressbar semantics for free. */
+progress.quota-bar {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--rule);
+  overflow: hidden;
+}
+
+progress.quota-bar::-webkit-progress-bar {
+  background: var(--rule);
+  border-radius: var(--radius-pill);
+}
+
+progress.quota-bar::-webkit-progress-value {
+  background: var(--ok);
+  border-radius: var(--radius-pill);
+}
+
+progress.quota-bar::-moz-progress-bar {
+  background: var(--ok);
+  border-radius: var(--radius-pill);
+}
+
+progress.quota-bar.warn::-webkit-progress-value {
+  background: var(--warn);
+}
+
+progress.quota-bar.warn::-moz-progress-bar {
+  background: var(--warn);
+}
+
+progress.quota-bar.danger::-webkit-progress-value {
+  background: var(--danger);
+}
+
+progress.quota-bar.danger::-moz-progress-bar {
+  background: var(--danger);
+}
+
+.quota-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.quota-meta .pct {
   font-family: var(--mono);
-  font-size: 13px;
-  background: #fff;
-  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- empty state */
+
+.empty {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: center;
+  padding: var(--sp-10) var(--sp-5);
+  text-align: center;
+  background: var(--paper);
+  border: var(--hair) solid var(--rule);
   border-radius: var(--radius);
-  padding: 12px;
+}
+
+.empty-title {
+  font-size: var(--fs-15);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.empty-text {
+  max-width: 52ch;
+  color: var(--ink-2);
+  font-size: var(--fs-13);
+}
+
+.empty-steps {
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--sp-1);
+  text-align: left;
+  color: var(--ink-2);
+  font-size: var(--fs-13);
+  counter-reset: step;
+}
+
+.empty-steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: var(--sp-2);
+}
+
+.empty-steps li::before {
+  content: counter(step);
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  font-weight: 700;
+  color: var(--ink-3);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+}
+
+.empty-action {
+  margin-top: var(--sp-3);
+}
+
+/* ---------------------------------------------------------------- pager */
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.pager-status {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- key reveal */
+
+/* The one-time secret. Wrapper shape is load-bearing: the real `<input>` has to
+   keep `id="plaintext-key"` followed immediately by `value="..."`, because
+   `tests/common/mod.rs::input_value_by_id` reads exactly that pair (55 call
+   sites via `create_key()`). So the box is the wrapper, the input inside it only
+   loses its own chrome — never its `id`/`value` attributes. */
+.secret-once {
+  display: block;
+  width: 100%;
+  padding: var(--sp-3);
+  font-family: var(--mono);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: var(--hair) solid var(--rule-strong);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  word-break: break-all;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+/* The input inside the box: same surface, full width, selectable in one go. */
+.secret-once input {
+  display: block;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
   word-break: break-all;
   user-select: all;
 }
 
-.footnote {
-  color: var(--ink-faint);
-  font-size: 12.5px;
-  margin: 10px 0 0;
+.secret-once input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
+
+.secret-once:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.code-block {
+  margin: 0;
+  padding: var(--sp-3);
+  background: var(--paper-2);
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-13);
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.code-block code {
+  font-size: inherit;
+}
+
+/* ---------------------------------------------------------------- dl / kv */
 
 .dl {
   display: grid;
-  grid-template-columns: 180px 1fr;
-  gap: 8px 16px;
-  font-size: 14px;
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr);
+  gap: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-13);
   margin: 0;
 }
 
 .dl dt {
-  color: var(--ink-soft);
+  color: var(--ink-3);
 }
 
 .dl dd {
-  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
-@media (max-width: 760px) {
+/* ---------------------------------------------------------------- misc */
+
+.footnote {
+  margin-top: var(--sp-2);
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+
+/* A block of buttons after a banner or after body prose needs the gap the
+   banner itself does not provide (error page, login page). */
+.banner + .actions,
+.lede + .actions {
+  margin-top: var(--sp-4);
+}
+
+/* htmx target of the provider Test button (`#probe-{id}`). It lives under the
+   row, full width, because the answer can be a long sentence ("không lấy được
+   danh sách model · …") that used to blow the action cell up to three lines. */
+.probe-result {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--paper-2);
+  border: var(--hair) solid var(--rule);
+  border-left: 3px solid var(--rule-strong);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.probe-result.is-ok {
+  border-left-color: var(--ok);
+  background: var(--ok-tint);
+  color: var(--ink);
+}
+
+.probe-result.is-warn {
+  border-left-color: var(--warn);
+  background: var(--warn-tint);
+  color: var(--ink);
+}
+
+.probe-result.is-error {
+  border-left-color: var(--danger);
+  background: var(--danger-tint);
+  color: var(--ink);
+}
+
+.hint {
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+.warn-note {
+  color: var(--warn);
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.model-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+  max-height: 132px;
+  overflow-y: auto;
+  padding: var(--sp-2);
+  background: var(--paper-2);
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.model-hints button {
+  min-height: 22px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  background: var(--paper);
+  border-color: var(--rule-strong);
+  color: var(--ink-2);
+}
+
+.model-hints button:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* <dialog> confirm — the proposed replacement for onsubmit="confirm()".
+   Styling only; docs/ui.md §9 asks CTO whether the 14 lines of JS are allowed. */
+dialog.confirm {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 18%);
+}
+
+dialog.confirm::backdrop {
+  background: rgb(20 22 26 / 45%);
+  backdrop-filter: blur(1px);
+}
+
+.dialog-body {
+  padding: var(--sp-5);
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.dialog-title {
+  font-size: var(--fs-17);
+  font-weight: 650;
+}
+
+.dialog-text {
+  color: var(--ink-2);
+  font-size: var(--fs-13);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--paper-2);
+  border-top: var(--hair) solid var(--rule);
+}
+
+/* ---------------------------------------------------------------- responsive */
+
+/* ≤ 1024px: the stat strip drops to two rows, side columns stack. */
+@media (max-width: 1024px) {
+  :root {
+    --gutter: var(--sp-4);
+  }
+
+  .stat-strip {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .stat:nth-child(3) {
+    border-left: 0;
+    border-top: var(--hair) solid var(--rule);
+  }
+
+  .stat:nth-child(4) {
+    border-top: var(--hair) solid var(--rule);
+  }
+
+  .grid-side {
+    grid-template-columns: 1fr;
+  }
+
+  .grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ≤ 768px (tablet, and a 200%-zoomed 1440 window): nav scrolls horizontally,
+   tables scroll inside their own box, forms go single column. */
+@media (max-width: 768px) {
+  .topbar {
+    flex-wrap: wrap;
+    padding: var(--sp-2) var(--sp-4);
+    gap: var(--sp-2);
+  }
+
+  .topbar nav {
+    order: 3;
+    flex-basis: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-top: var(--hair) solid var(--rule);
+    margin: 0 calc(-1 * var(--sp-4));
+    padding: 0 var(--sp-4);
+  }
+
+  .topbar nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .topbar nav a {
+    padding: var(--sp-2) var(--sp-2);
+    border-top: 0;
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+  }
+
+  .topbar nav a[aria-current="page"] {
+    border-top-color: transparent;
+    border-bottom-color: var(--ink);
+  }
+
+  .nav-group + .nav-group {
+    margin-left: var(--sp-2);
+    padding-left: var(--sp-2);
+  }
+
+  .topbar-meta {
+    margin-left: auto;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .container {
+    padding: var(--sp-5) var(--sp-4) var(--sp-10);
+  }
+
+  .page-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+
   .grid-2,
   .grid-3 {
     grid-template-columns: 1fr;
   }
 
-  .dl {
+  .stat-strip {
     grid-template-columns: 1fr;
   }
 
-  .topbar {
+  .stat {
+    padding: var(--sp-3) var(--sp-4);
+  }
+
+  .stat + .stat,
+  .stat:nth-child(3),
+  .stat:nth-child(4) {
+    border-left: 0;
+    border-top: var(--hair) solid var(--rule);
+  }
+
+  .stat-value.primary {
+    font-size: var(--fs-24);
+  }
+
+  .table-scroll {
+    max-height: none;
+  }
+
+  /* First column stays visible while the 8-column usage table scrolls. */
+  .table-sticky-first th:first-child,
+  .table-sticky-first td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--paper);
+  }
+
+  .table-sticky-first thead th:first-child {
+    background: var(--paper-2);
+    z-index: 3;
+  }
+
+  .filters .filter-actions,
+  .filters .filters-actions {
     flex-wrap: wrap;
-    height: auto;
-    padding: 10px 14px;
+  }
+
+  input,
+  select,
+  textarea {
+    max-width: none;
+  }
+
+  input[type="number"],
+  input[type="date"] {
+    max-width: none;
   }
 }
 
-.warn-note {
-  color: #8a5a00;
-  margin-top: 4px;
+/* ≤ 480px (phone): everything is one column, labels stack, actions full width. */
+@media (max-width: 768px) {
+  /* Floor width for the first column of a table whose first cell carries a
+     long `.cell-sub` second line. Opt-in via `.table-sub-wrap` (today: the
+     client-keys table only) because `table-layout: auto` squeezes that column
+     to 70px at 390px, wrapping the sub-line to 6-7 lines and growing the row
+     to 160px. 190px keeps it to 2 lines.
+     768px matches the `.table-sticky-first` block above: at 480-768 that table
+     already scrolls (frame 446/734 vs content 722/764), so the floor adds no
+     new scrolling there — it only turns 6 lines into 2. Past 768 the table
+     fits (866/866 at 900px) and a floor would create 18px of scrolling for
+     nothing, so the rule stops here. Tables without the class are untouched
+     (`docs/ui.md` §7.1). */
+  .table-sub-wrap td:first-child {
+    min-width: 190px;
+  }
 }
 
-/* ----------------------------------------------------- usage filters/page */
-/* A GET form: one row of labelled fields that wraps on narrow screens. The
-   filters are the page's only interaction, so they sit above the table and stay
-   plain HTML (no JS, works without htmx). */
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px 14px;
-  padding: 14px 16px;
-  margin: 0 0 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
+@media (max-width: 480px) {
+  :root {
+    --fs-24: 21px;
+    --fs-40: 30px;
+  }
 
-.filters label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--ink-soft);
-}
+  .who {
+    display: none;
+  }
 
-.filters label.check {
-  flex-direction: row;
-  align-items: center;
-  margin-top: 0;
-}
+  .topbar-meta {
+    margin-left: auto;
+  }
 
-.filters input,
-.filters select {
-  font-size: 14px;
-  padding: 6px 8px;
-  min-width: 0;
-}
+  .page-head {
+    margin-bottom: var(--sp-4);
+  }
 
-.filters .actions {
-  margin-top: 0;
-  margin-left: auto;
-}
+  .filter-grid {
+    grid-template-columns: 1fr;
+  }
 
-.summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  font-size: 13px;
-  color: var(--ink-soft);
-  margin: 0 0 10px;
-}
+  .filters .filter-actions button,
+  .filters .filter-actions .button,
+  .filters .filters-actions button,
+  .filters .filters-actions .button {
+    flex: 1 1 auto;
+  }
 
-.table-wrap {
-  overflow-x: auto;
-}
+  .filters .filter-actions .applied,
+.filters .filters-actions .applied {
+    flex-basis: 100%;
+    margin-right: 0;
+  }
 
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-}
+  .form-actions,
+  .actions {
+    width: 100%;
+  }
 
-.error-text {
-  color: var(--danger, #b42318);
-  font-size: 12.5px;
-  margin-top: 4px;
-}
+  .form-actions button,
+  .form-actions .button {
+    flex: 1 1 auto;
+  }
 
-/* Live model suggestions (`GET /providers/{id}/models`): a dense wrap of small
-   buttons so 100 Command Code models stay scannable instead of pushing the form
-   fields off screen. */
-.model-hints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-  max-height: 160px;
-  overflow-y: auto;
-}
+  .pager {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
 
-.model-hints button {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  .pager .button {
+    width: 100%;
+  }
+
+  .dl {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .dl dd {
+    margin-bottom: var(--sp-2);
+  }
+
+  .summary .sep {
+    display: none;
+  }
+
+  .badge {
+    white-space: normal;
+  }
 }

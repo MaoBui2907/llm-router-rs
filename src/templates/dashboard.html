@@ -3,180 +3,204 @@
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">14 ngày gần nhất · {{ period_label }}</span>
     <h1>Tổng quan</h1>
-    <p class="lede">Chi phí và token 14 ngày gần nhất ({{ period_label }}), tổng hợp từ <code>v_usage_daily</code>.</p>
+    <p class="lede">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
   </div>
-  <div class="actions">
-    <a class="button secondary" href="/usage">Xem usage chi tiết</a>
+  <div class="toolbar">
+    <a class="button secondary" href="/usage">Usage chi tiết</a>
     <a class="button secondary" href="/usage/export.csv">Export CSV</a>
   </div>
 </div>
 
 {% if keys_over_warn > 0 %}
   <div class="banner warn" role="alert" data-quota-banner data-quota-banner-count="{{ keys_over_warn }}">
-    <strong>{{ keys_over_warn }} client key</strong> đang dùng tới hoặc vượt ngưỡng cảnh báo hạn mức của kỳ hiện tại
-    (ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = {{ warn_ratio_pct }}%)).
-    Xem chi tiết ở <a href="/keys">Client key</a>.
+    <span class="banner-icon" aria-hidden="true">!</span>
+    <div class="banner-body">
+      <p><strong>{{ keys_over_warn }} client key</strong> đã chạm ngưỡng cảnh báo hạn mức của kỳ hiện tại.</p>
+      <p class="hint">Ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = {{ warn_ratio_pct }}%). Request vẫn được phục vụ; vượt 100% mới trả <code>429 quota_exceeded</code>.</p>
+      <p><a href="/keys">Xem key trong Client key</a></p>
+    </div>
   </div>
 {% endif %}
 
-<div class="grid-3">
-  <div class="card">
-    <div class="dl">
-      <dt>Chi phí 14 ngày</dt>
-      <dd><strong class="mono">{{ total_cost }}</strong> <span class="hint">USD</span></dd>
-      <dt>Request</dt>
-      <dd class="mono">{{ total_requests }}</dd>
-    </div>
+<div class="stat-strip">
+  <div class="stat">
+    <span class="stat-label">Chi phí 14 ngày</span>
+    <span class="stat-value primary">{{ total_cost }}<span class="stat-unit">USD</span></span>
+    <span class="stat-sub">{{ total_requests }} request · {{ total_failed }} lỗi</span>
   </div>
-  <div class="card">
-    <div class="dl">
-      <dt>Token (prompt + completion)</dt>
-      <dd class="mono">{{ total_tokens }}</dd>
-      <dt>Request lỗi</dt>
-      <dd class="mono">{{ total_failed }}</dd>
-    </div>
+  <div class="stat">
+    <span class="stat-label">Token</span>
+    <span class="stat-value">{{ total_tokens }}</span>
+    <span class="stat-sub">prompt + completion, token upstream báo về</span>
   </div>
-  <div class="card">
-    <div class="dl">
-      <dt>Request thiếu usage</dt>
-      <dd>
-        {% if total_missing > 0 %}
-          <span class="badge warn">{{ total_missing }} request upstream không trả usage</span>
-        {% else %}
-          <span class="badge ok">đủ usage</span>
-        {% endif %}
-      </dd>
-      <dt>Đang giữ chỗ (pending)</dt>
-      <dd class="mono">{{ pending }} USD</dd>
-    </div>
+  <div class="stat">
+    <span class="stat-label">Đang giữ chỗ</span>
+    <span class="stat-value">{{ pending }}<span class="stat-unit">USD</span></span>
+    <span class="stat-sub">pending, chưa settle</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Thiếu usage</span>
+    <span class="stat-value">{{ total_missing }}</span>
+    <span class="stat-sub">
+      {% if total_missing > 0 %}
+        <span class="badge warn">{{ total_missing }} request upstream không trả usage</span>
+      {% else %}
+        <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>đủ usage</span>
+      {% endif %}
+    </span>
   </div>
 </div>
 
-<h2>14 ngày gần nhất</h2>
-{% if !has_traffic %}
-  <div class="empty">
-    Chưa có request nào trong 14 ngày. Phát một client key ở <a href="/keys">Client key</a> rồi gọi
-    <code>POST /v1/chat/completions</code> — bảng này sẽ có số ngay sau khi request kết thúc.
+<section class="section">
+  <div class="section-head">
+    <h2>Theo ngày</h2>
+    <span class="section-note">Múi giờ UTC · 14 dòng</span>
   </div>
-{% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Ngày (UTC)</th>
-      <th class="num">Request</th>
-      <th class="num">Prompt token</th>
-      <th class="num">Completion token</th>
-      <th class="num">Chi phí (USD)</th>
-      <th class="num">Thiếu usage</th>
-      <th class="num">Lỗi</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for d in days %}
-    <tr>
-      <td class="mono">{{ d.day }}</td>
-      <td class="num mono">{{ d.requests }}</td>
-      <td class="num mono">{{ d.prompt_tokens }}</td>
-      <td class="num mono">{{ d.completion_tokens }}</td>
-      <td class="num mono">{{ d.cost }}</td>
-      <td class="num mono">{% if d.missing != "0" %}<span class="badge warn">{{ d.missing }}</span>{% else %}{{ d.missing }}{% endif %}</td>
-      <td class="num mono">{% if d.failed != "0" %}<span class="badge danger">{{ d.failed }}</span>{% else %}{{ d.failed }}{% endif %}</td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-<p class="footnote">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</p>
-{% endif %}
+  {% if !has_traffic %}
+    <div class="empty">
+      <p class="empty-title">Chưa có request nào trong 14 ngày</p>
+      <p class="empty-text">Phát một client key ở <a href="/keys">Client key</a> rồi gọi <code>POST /v1/chat/completions</code> — bảng này sẽ có số ngay sau khi request kết thúc.</p>
+      <p class="empty-action"><a class="button" href="/keys/new">Tạo client key</a></p>
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <caption>Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+        <thead>
+          <tr>
+            <th scope="col">Ngày</th>
+            <th scope="col" class="num">Request</th>
+            <th scope="col" class="num">Prompt<span class="th-unit">token</span></th>
+            <th scope="col" class="num">Completion<span class="th-unit">token</span></th>
+            <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+            <th scope="col" class="num">Thiếu usage</th>
+            <th scope="col" class="num">Lỗi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in days %}
+          <tr>
+            <td class="mono">{{ d.day }}</td>
+            <td class="num mono">{{ d.requests }}</td>
+            <td class="num mono">{{ d.prompt_tokens }}</td>
+            <td class="num mono">{{ d.completion_tokens }}</td>
+            <td class="num mono">{{ d.cost }}</td>
+            <td class="num mono">{% if d.missing != "0" %}<span class="badge warn">{{ d.missing }}</span>{% else %}{{ d.missing }}{% endif %}</td>
+            <td class="num mono">{% if d.failed != "0" %}<span class="badge danger">{{ d.failed }}</span>{% else %}{{ d.failed }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="footnote">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</p>
+  {% endif %}
+</section>
 
-<h2>Top 5 key theo chi phí</h2>
-{% if top_keys.is_empty() %}
-  <div class="empty">Chưa có key nào phát sinh chi phí trong 14 ngày.</div>
-{% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Key</th>
-      <th class="num">Request</th>
-      <th class="num">Chi phí (USD)</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for k in top_keys %}
-    <tr>
-      <td>
-        {% match k.key_id %}
-          {% when Some with (id) %}<a href="/keys/{{ id }}"><strong>{{ k.label }}</strong></a>
-          {% when None %}{{ k.label }}
-        {% endmatch %}
-      </td>
-      <td class="num mono">{{ k.requests }}</td>
-      <td class="num mono">{{ k.cost }}</td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% if top_keys_truncated %}<p class="footnote">Chỉ hiện 5 key chi phí cao nhất — xem đủ ở <a href="/usage">Usage</a>.</p>{% endif %}
-{% endif %}
+<section class="section">
+  <div class="section-head">
+    <h2>Top 5 key theo chi phí</h2>
+    <a href="/usage">Xem toàn bộ usage</a>
+  </div>
+  {% if top_keys.is_empty() %}
+    <div class="empty">
+      <p class="empty-title">Chưa có key nào phát sinh chi phí trong 14 ngày</p>
+      <p class="empty-text">Key chỉ xuất hiện ở đây sau request đầu tiên có token và cost.</p>
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <caption>5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+        <thead>
+          <tr>
+            <th scope="col">Key</th>
+            <th scope="col" class="num">Request</th>
+            <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for k in top_keys %}
+          <tr>
+            <td>
+              {% match k.key_id %}
+                {% when Some with (id) %}<a class="cell-primary" href="/keys/{{ id }}"><strong>{{ k.label }}</strong></a>
+                {% when None %}<span class="cell-primary"><strong>{{ k.label }}</strong></span>
+              {% endmatch %}
+            </td>
+            <td class="num mono">{{ k.requests }}</td>
+            <td class="num mono">{{ k.cost }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if top_keys_truncated %}<p class="footnote">Chỉ hiện 5 key chi phí cao nhất — xem đủ ở <a href="/usage">Usage</a>.</p>{% endif %}
+  {% endif %}
+</section>
 
-<h2>Cấu hình hiện tại</h2>
-<div class="grid-3">
+<section class="section">
+  <div class="section-head">
+    <h2>Cấu hình hiện tại</h2>
+    <span class="section-note">{{ providers_live }} provider · {{ aliases_live }} alias · {{ keys_live }} key</span>
+  </div>
   <div class="card">
-    <div class="dl">
+    <dl class="dl">
       <dt>Provider</dt>
-      <dd><strong>{{ providers_live }}</strong> (bật: {{ providers_enabled }})</dd>
-      <dt>Model alias đang bật</dt>
-      <dd><strong>{{ aliases_live }}</strong></dd>
-    </div>
-  </div>
-  <div class="card">
-    <div class="dl">
+      <dd><strong>{{ providers_live }}</strong> hoạt động, <strong>{{ providers_enabled }}</strong> đang bật</dd>
+      <dt>Model alias</dt>
+      <dd><strong>{{ aliases_live }}</strong> đang bật</dd>
       <dt>Client key còn hiệu lực</dt>
-      <dd><strong>{{ keys_live }}</strong></dd>
-      <dt>Key có hạn mức</dt>
-      <dd><strong>{{ keys_with_quota }}</strong></dd>
-    </div>
-  </div>
-  <div class="card">
-    <div class="dl">
+      <dd><strong>{{ keys_live }}</strong> còn hiệu lực, <strong>{{ keys_with_quota }}</strong> có hạn mức</dd>
       <dt>Proxy</dt>
-      <dd class="mono">/v1/chat/completions</dd>
-      <dt>Danh sách model</dt>
-      <dd class="mono">/v1/models</dd>
-    </div>
+      <dd class="mono">POST /v1/chat/completions · GET /v1/models</dd>
+    </dl>
   </div>
-</div>
+</section>
 
-{% if providers.is_empty() %}
-  <div class="empty">Chưa có provider nào. <a href="/providers/new">Thêm provider đầu tiên</a>.</div>
-{% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Provider</th>
-      <th>Base URL</th>
-      <th>Key upstream</th>
-      <th class="num">Alias đang bật</th>
-      <th>Trạng thái</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for p in providers %}
-    <tr>
-      <td><a href="/providers/{{ p.name }}"><strong>{{ p.display_name }}</strong></a> <span class="hint mono">{{ p.name }}</span></td>
-      <td class="mono">{{ p.base_url }}</td>
-      <td>{{ p.key_label }}</td>
-      <td class="num mono">{{ p.live_aliases }}</td>
-      <td>
-        {% if p.enabled %}
-          <span class="badge ok">bật</span>
-        {% else %}
-          <span class="badge">tắt</span>
-        {% endif %}
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% endif %}
+<section class="section">
+  <div class="section-head">
+    <h2>Provider</h2>
+    <a href="/providers">Quản lý provider</a>
+  </div>
+  {% if providers.is_empty() %}
+    <div class="empty">
+      <p class="empty-title">Chưa có provider nào</p>
+      <p class="empty-text">Provider là upstream OpenAI-compatible: base URL, key (mã hoá at-rest) và các alias trỏ tới nó.</p>
+      <p class="empty-action"><a class="button" href="/providers/new">Thêm provider đầu tiên</a></p>
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <caption>Provider đang hoạt động</caption>
+        <thead>
+          <tr>
+            <th scope="col">Provider</th>
+            <th scope="col">Base URL</th>
+            <th scope="col">Key upstream</th>
+            <th scope="col" class="num">Alias<span class="th-unit">đang bật</span></th>
+            <th scope="col">Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in providers %}
+          <tr>
+            <td><a class="cell-primary" href="/providers/{{ p.name }}">{{ p.display_name }}</a><span class="cell-sub mono">{{ p.name }}</span></td>
+            <td class="mono wrap-any">{{ p.base_url }}</td>
+            <td>{% if p.key_label == "không dùng key" %}<span class="badge neutral">không dùng key</span>{% else %}<span class="mono">{{ p.key_label }}</span>{% endif %}</td>
+            <td class="num mono">{{ p.live_aliases }}</td>
+            <td>
+              {% if p.enabled %}
+                <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
+              {% else %}
+                <span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
 {% endblock %}
