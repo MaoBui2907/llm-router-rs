@@ -104,12 +104,19 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let shutdown = shutdown_signal();
     let app = state::router(state.clone());
 
+    // One in-process sweep loop: expired admin sessions every 15 minutes, usage
+    // retention at most once per UTC day (`src/maintenance.rs`). It is a task,
+    // not a separate service, and it reads `usage_retention_days` per sweep so a
+    // `/settings` change applies without a restart.
+    let maintenance = llm_router::maintenance::spawn(state.clone());
+
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;
 
     // Drain the batched usage writer *before* the pool closes, so no committed
     // request loses its `usage_log` row on a normal SIGTERM (`docs/spec.md §7.3`).
+    maintenance.abort();
     tracing::info!("shutting down: flushing the usage writer");
     state.usage_writer.shutdown().await;
 
