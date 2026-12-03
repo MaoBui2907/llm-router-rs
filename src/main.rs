@@ -108,7 +108,11 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown)
         .await;
 
-    // Flush the (future) usage writer, then close the pool with a bounded wait.
+    // Drain the batched usage writer *before* the pool closes, so no committed
+    // request loses its `usage_log` row on a normal SIGTERM (`docs/spec.md §7.3`).
+    tracing::info!("shutting down: flushing the usage writer");
+    state.usage_writer.shutdown().await;
+
     tracing::info!("shutting down: closing database pool");
     db::close(state.pool.clone(), SHUTDOWN_GRACE).await;
 

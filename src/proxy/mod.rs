@@ -1,38 +1,43 @@
 //! The OpenAI-compatible data plane (`docs/api.md §1`).
 //!
-//! T3 delivers the **gate** every proxied request walks through, in this order
-//! (the order is the contract, `docs/spec.md §4.1`):
+//! Every proxied request walks the gate in this order — the order is the contract
+//! (`docs/spec.md §4.1`):
 //!
 //! ```text
 //! 401 client key  →  429 rate limit  →  413/400 body  →  404/403 routing
 //!                 →  429 quota admission (reserve est_cost)
 //!                 →  upstream  →  settle (charge cost, drop reservation)
+//!                 →  usage_log (batched, `usage/`)
 //! ```
 //!
 //! Everything that rejects a request answers before a single byte goes upstream,
-//! which is what the `wiremock` assertions in `tests/quota.rs` rely on.
+//! which is what the `wiremock` assertions in `tests/quota.rs` and
+//! `tests/proxy.rs` rely on.
 //!
-//! Scope note: T4 owns `usage_log` (the batched writer), `/v1/models` and the log
-//! fields; T5 owns true SSE pass-through. Here the upstream body is buffered — a
-//! `stream: true` request works end to end but arrives in one piece — because the
-//! quota settlement of this task needs the `usage` block, and T5 replaces this
-//! path with a byte-by-byte forward.
+//! Scope note: T4 owns `usage_log` (`usage/`, the batched writer), `/v1/models`
+//! and the log fields. T5 owns true SSE pass-through; here the upstream body is
+//! buffered — a `stream: true` request works end to end but arrives in one piece
+//! — because the quota settlement of this task needs the `usage` block, and T5
+//! replaces this path with a byte-by-byte forward.
+
+pub mod usage;
 
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::header::{ACCEPT_ENCODING, AUTHORIZATION, RETRY_AFTER};
+use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
+use serde::Serialize;
 use serde_json::json;
 use sqlx::FromRow;
 
 use crate::client_key::{self, AuthError};
 use crate::cost::{self, Prices};
-use crate::quota::settle::Usage;
+use crate::proxy::usage::{Outcome, UsageRecord};
 use crate::quota::{self, Denied};
 use crate::ratelimit::Decision;
 use crate::state::AppState;
@@ -55,14 +60,15 @@ const HOP_BY_HOP: [&str; 9] = [
 ];
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/v1/chat/completions", post(chat_completions))
+    Router::new()
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/models", get(models))
 }
 
 /// The alias + provider a request resolved to.
 #[derive(Debug, Clone, FromRow)]
 struct Route {
-    /// Kept for the T4 `usage_log` writer, which snapshots the alias id.
-    #[allow(dead_code)]
+    /// Snapshotted into `usage_log.model_alias_id`.
     alias_id: i64,
     alias: String,
     upstream_model: String,
@@ -71,6 +77,7 @@ struct Route {
     price_out: i64,
     alias_enabled: bool,
     alias_archived: bool,
+    provider_id: i64,
     provider_uid: String,
     provider_name: String,
     base_url: String,
@@ -94,7 +101,8 @@ async fn resolve_route(state: &AppState, alias: &str) -> Result<Option<Route>, s
                 a.price_cached_in_micro_per_mtok AS price_cached_in,
                 a.price_out_micro_per_mtok AS price_out,
                 a.enabled AS alias_enabled, (a.archived_at IS NOT NULL) AS alias_archived,
-                p.uid AS provider_uid, p.name AS provider_name, p.base_url, p.auth_kind,
+                p.id AS provider_id, p.uid AS provider_uid, p.name AS provider_name,
+                p.base_url, p.auth_kind,
                 p.api_key_cipher, p.extra_headers_json,
                 p.enabled AS provider_enabled, (p.archived_at IS NOT NULL) AS provider_archived
            FROM model_alias a
@@ -109,14 +117,15 @@ async fn resolve_route(state: &AppState, alias: &str) -> Result<Option<Route>, s
 /// `POST /v1/chat/completions` — gated pass-through (`docs/api.md §1`).
 async fn chat_completions(State(state): State<AppState>, request: Request) -> Response {
     let request_id = uuid::Uuid::now_v7();
-    let now_ms = state.now();
+    let started = Instant::now();
+    let ts = state.now();
 
     // --- 1. client key -----------------------------------------------------
     let header = request
         .headers()
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    let key = match client_key::authenticate(&state, header, now_ms).await {
+    let key = match client_key::authenticate(&state, header, ts).await {
         Ok(key) => key,
         Err(error) => return auth_error_rejection(request_id, error),
     };
@@ -202,33 +211,71 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     let route = match resolve_route(&state, model).await {
         Ok(Some(route)) => route,
         Ok(None) => {
-            return error_response(
+            let response = error_response(
                 StatusCode::NOT_FOUND,
                 "model_not_found",
                 "invalid_request_error",
                 &format!("model \"{model}\" is not configured on this router"),
                 request_id,
             );
+            log_rejection(
+                &state,
+                &key,
+                &request_id,
+                ts,
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                stream,
+                started,
+            )
+            .await;
+            return response;
         }
-        Err(error) => return internal_error(request_id, &error.to_string()),
+        Err(error) => {
+            let response = internal_error(request_id, &error.to_string());
+            log_rejection(
+                &state,
+                &key,
+                &request_id,
+                ts,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                stream,
+                started,
+            )
+            .await;
+            return response;
+        }
     };
     if !route.alias_enabled
         || route.alias_archived
         || !route.provider_enabled
         || route.provider_archived
     {
-        return error_response(
+        let response = error_response(
             StatusCode::FORBIDDEN,
             "provider_disabled",
             "permission_error",
             &format!("model \"{model}\" is currently disabled"),
             request_id,
         );
+        log_rejection(
+            &state,
+            &key,
+            &request_id,
+            ts,
+            StatusCode::FORBIDDEN,
+            "provider_disabled",
+            stream,
+            started,
+        )
+        .await;
+        return response;
     }
 
     // --- 5. quota admission (synchronous, before the upstream call) --------
     let reservation =
-        match quota::reserve(&state.pool, &key, max_tokens, Some(route.price_out), now_ms).await {
+        match quota::reserve(&state.pool, &key, max_tokens, Some(route.price_out), ts).await {
             Ok(reservation) => reservation,
             Err(Denied::QuotaExceeded { limit, used }) => {
                 tracing::warn!(
@@ -262,10 +309,39 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
         };
 
     // --- 6. upstream -------------------------------------------------------
-    let upstream = match forward(&state, &route, &parts.headers, body, request_id, stream).await {
+    let upstream = match forward(&state, &route, &parts.headers, &body, request_id).await {
         Ok(response) => response,
         Err(message) => {
             quota::release(&state.pool, &reservation, state.now()).await;
+            // An admitted request that never reached an upstream response is still
+            // a request the operator wants to see (`docs/schema.md §7.2`: token
+            // NULL, cost 0, `usage_source='missing'`).
+            record(
+                &state,
+                UsageRecord {
+                    request_id: request_id.to_string(),
+                    ts,
+                    client_key_id: Some(key.id),
+                    key_label: Some(key.label.clone()),
+                    model_alias_id: Some(route.alias_id),
+                    alias: Some(route.alias.clone()),
+                    provider_id: Some(route.provider_id),
+                    provider_name: Some(route.provider_name.clone()),
+                    upstream_model: Some(route.upstream_model.clone()),
+                    status_code: i64::from(StatusCode::BAD_GATEWAY.as_u16()),
+                    outcome: Outcome::UpstreamError,
+                    stream,
+                    tokens: None,
+                    prices: Some(route.prices()),
+                    cost_micro_usd: 0,
+                    latency_ms: elapsed_ms(started),
+                    ttft_ms: None,
+                    error_code: Some("upstream_unavailable".to_string()),
+                    upstream_request_id: None,
+                    created_at: state.now(),
+                },
+            )
+            .await;
             return attach(
                 error_response(
                     StatusCode::BAD_GATEWAY,
@@ -294,7 +370,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
             "upstream reported cached_tokens > prompt_tokens — clamped"
         );
     }
-    let usage = Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
+    let usage = quota::settle::Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
     let window = match quota::settle(
         &state.pool,
         &reservation,
@@ -310,6 +386,39 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
             reservation.before
         }
     };
+
+    // --- 8. usage log (batched; never blocks the response) -----------------
+    let outcome = outcome_for(upstream.status);
+    record(
+        &state,
+        UsageRecord {
+            request_id: request_id.to_string(),
+            ts,
+            client_key_id: Some(key.id),
+            key_label: Some(key.label.clone()),
+            model_alias_id: Some(route.alias_id),
+            alias: Some(route.alias.clone()),
+            provider_id: Some(route.provider_id),
+            provider_name: Some(route.provider_name.clone()),
+            upstream_model: Some(route.upstream_model.clone()),
+            status_code: i64::from(upstream.status.as_u16()),
+            outcome,
+            stream,
+            tokens,
+            prices: Some(price),
+            cost_micro_usd: charge.micro_usd,
+            latency_ms: elapsed_ms(started),
+            ttft_ms: None,
+            error_code: upstream.error_code(),
+            upstream_request_id: upstream
+                .headers
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string),
+            created_at: state.now(),
+        },
+    )
+    .await;
 
     let warning = window.is_warning(key.quota_limit(), key.warn_ratio_pct);
     tracing::info!(
@@ -338,6 +447,156 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     response
 }
 
+fn elapsed_ms(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+fn outcome_for(status: StatusCode) -> Outcome {
+    if status.is_server_error() {
+        Outcome::UpstreamError
+    } else if status.is_client_error() {
+        Outcome::ClientError
+    } else {
+        Outcome::Ok
+    }
+}
+
+/// Hand one record to the batched writer (`docs/spec.md §7.3`).
+async fn record(state: &AppState, record: UsageRecord) {
+    state.usage_writer.record(record).await;
+}
+
+/// Log a request the router answered before the upstream call, but only for
+/// routing rejections (`404 model_not_found`, `403 provider_disabled`).
+///
+/// Authentication, rate-limit, body and quota rejections are deliberately **not**
+/// logged: they carry no cost, the 401 path has no key to attribute them to, and
+/// an unauthenticated caller could otherwise make the router write rows.
+#[allow(clippy::too_many_arguments)]
+async fn log_rejection(
+    state: &AppState,
+    key: &crate::client_key::KeyRow,
+    request_id: &uuid::Uuid,
+    ts: i64,
+    status: StatusCode,
+    error_code: &str,
+    stream: bool,
+    started: Instant,
+) {
+    record(
+        state,
+        UsageRecord {
+            request_id: request_id.to_string(),
+            ts,
+            client_key_id: Some(key.id),
+            key_label: Some(key.label.clone()),
+            // `docs/schema.md §7`: `alias`/`model_alias_id` stay NULL when the
+            // requested model was not resolved.
+            model_alias_id: None,
+            alias: None,
+            provider_id: None,
+            provider_name: None,
+            upstream_model: None,
+            status_code: i64::from(status.as_u16()),
+            outcome: Outcome::ClientError,
+            stream,
+            tokens: None,
+            prices: None,
+            cost_micro_usd: 0,
+            latency_ms: elapsed_ms(started),
+            ttft_ms: None,
+            error_code: Some(error_code.to_string()),
+            upstream_request_id: None,
+            created_at: state.now(),
+        },
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// GET /v1/models
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct ModelObject {
+    id: String,
+    object: &'static str,
+    owned_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ModelList {
+    object: &'static str,
+    data: Vec<ModelObject>,
+}
+
+#[derive(FromRow)]
+struct ModelRow {
+    alias: String,
+    provider_name: String,
+    context_window: Option<i64>,
+}
+
+/// `GET /v1/models` — the aliases a client may ask for (`docs/api.md §1`).
+///
+/// Only live rows on live providers appear: archiving or disabling either side
+/// removes the alias, which is what makes `/v1/models` a truthful catalogue
+/// instead of a dump of the configuration tables.
+async fn models(State(state): State<AppState>, request: Request) -> Response {
+    let request_id = uuid::Uuid::now_v7();
+    let header = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if let Err(error) = client_key::authenticate(&state, header, state.now()).await {
+        return auth_error_rejection(request_id, error);
+    }
+
+    let rows: Vec<ModelRow> = match sqlx::query_as(
+        "SELECT a.alias AS alias,
+                p.name AS provider_name,
+                a.context_window AS context_window
+           FROM model_alias a
+           JOIN provider p ON p.id = a.provider_id
+          WHERE a.enabled = 1 AND a.archived_at IS NULL
+            AND p.enabled = 1 AND p.archived_at IS NULL
+          ORDER BY a.alias",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => return internal_error(request_id, &error.to_string()),
+    };
+
+    let list = ModelList {
+        object: "list",
+        data: rows
+            .into_iter()
+            .map(|row| ModelObject {
+                id: row.alias,
+                object: "model",
+                owned_by: row.provider_name,
+                context_window: row.context_window,
+            })
+            .collect(),
+    };
+
+    let mut response = axum::Json(list).into_response();
+    if let Ok(value) = HeaderValue::from_str(&request_id.to_string()) {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), value);
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Upstream forwarding
+// ---------------------------------------------------------------------------
+
 /// A forwarded upstream response, buffered.
 struct UpstreamResponse {
     status: StatusCode,
@@ -365,6 +624,17 @@ impl UpstreamResponse {
             )
         })
     }
+
+    /// The upstream's own error code, when it answered with an OpenAI-shaped
+    /// error body (`docs/api.md §3`).
+    fn error_code(&self) -> Option<String> {
+        let value: serde_json::Value = serde_json::from_slice(&self.body).ok()?;
+        value
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(|code| code.as_str())
+            .map(str::to_string)
+    }
 }
 
 fn copy_upstream_headers(target: &mut HeaderMap, source: &HeaderMap) {
@@ -385,81 +655,52 @@ fn copy_upstream_headers(target: &mut HeaderMap, source: &HeaderMap) {
 }
 
 /// Send the client's body verbatim to the alias' provider (`docs/api.md §1`).
+///
+/// The body is buffered before it is sent, so "nothing has reached the client
+/// yet" is structurally true for the whole function — the condition under which
+/// a single retry is safe. The retry is limited to `is_connect()`: a refused or
+/// unreachable connect provably never reached the upstream application, so it
+/// cannot have been billed. A **timeout** is *not* retried even though it also
+/// precedes the first client byte: `docs/spec.md §9` decision 14 rejects retries
+/// because a POST `/v1/chat/completions` is not idempotent and a timeout does not
+/// prove the upstream skipped the work — retrying one would double-charge.
 async fn forward(
     state: &AppState,
     route: &Route,
     client_headers: &HeaderMap,
-    body: Bytes,
+    body: &Bytes,
     request_id: uuid::Uuid,
-    stream: bool,
 ) -> Result<UpstreamResponse, String> {
-    let url = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
-
-    let mut request = state.http.post(&url).body(body);
-    for (name, value) in client_headers {
-        let lower = name.as_str();
-        if HOP_BY_HOP.contains(&lower)
-            || lower == "authorization"
-            || lower == "content-length"
-            || lower == "host"
-            || lower == "accept-encoding"
-        {
-            continue;
+    let mut attempt = 0u8;
+    let response = loop {
+        attempt += 1;
+        match send_once(state, route, client_headers, body, request_id).await {
+            Ok(response) => break response,
+            Err(UpstreamFault::Config(message)) => return Err(message),
+            Err(UpstreamFault::Transport(error)) => {
+                // Connect failures are the only retryable class: the TCP/TLS
+                // handshake never completed, so no request was delivered.
+                if attempt == 1 && error.is_connect() {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        provider = %route.provider_name,
+                        error = %error,
+                        "upstream connect failed — retrying once"
+                    );
+                    continue;
+                }
+                // Never log the body or the headers, only the transport failure.
+                tracing::warn!(request_id = %request_id, error = %error, "upstream request failed");
+                return Err(if error.is_timeout() {
+                    "upstream timed out".to_string()
+                } else if error.is_connect() {
+                    "cannot connect to the upstream provider".to_string()
+                } else {
+                    "upstream request failed".to_string()
+                });
+            }
         }
-        request = request.header(name, value);
-    }
-
-    // Router-owned headers.
-    request = request.header("x-request-id", request_id.to_string());
-    if stream {
-        // `docs/api.md §1`: identity encoding while streaming, so no chunk is
-        // buffered by a decompressor.
-        request = request.header(ACCEPT_ENCODING, "identity");
-    }
-
-    // Provider credentials.
-    if route.auth_kind == "bearer" {
-        let secret = crate::admin::providers::open_upstream_key(
-            state,
-            &route.provider_uid,
-            &route.api_key_cipher,
-        )
-        .inspect_err(|_| {
-            tracing::error!(provider = %route.provider_name, "cannot decrypt the upstream key");
-        })?;
-        request = request.header(AUTHORIZATION, format!("Bearer {secret}"));
-    }
-    let extra = crate::admin::providers::open_static_headers(
-        state,
-        &route.provider_uid,
-        &route.extra_headers_json,
-    )
-    .inspect_err(|_| {
-        tracing::error!(
-            provider = %route.provider_name,
-            "cannot decrypt a static upstream header"
-        );
-    })?;
-    for (name, value) in extra {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(&value),
-        ) {
-            request = request.header(name, value);
-        }
-    }
-
-    let response = request.send().await.map_err(|error| {
-        // Never log the body or the headers, only the transport failure.
-        tracing::warn!(request_id = %request_id, error = %error, "upstream request failed");
-        if error.is_timeout() {
-            "upstream timed out".to_string()
-        } else if error.is_connect() {
-            "cannot connect to the upstream provider".to_string()
-        } else {
-            "upstream request failed".to_string()
-        }
-    })?;
+    };
 
     let status =
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -488,6 +729,80 @@ async fn forward(
         headers,
         body: bytes,
     })
+}
+
+/// Why an upstream attempt failed.
+enum UpstreamFault {
+    /// The request never came back: connect/TLS/read failure.
+    Transport(reqwest::Error),
+    /// The provider row could not be used (key or static header undecryptable).
+    Config(String),
+}
+
+/// One upstream round trip, with every header decision in one place.
+async fn send_once(
+    state: &AppState,
+    route: &Route,
+    client_headers: &HeaderMap,
+    body: &Bytes,
+    request_id: uuid::Uuid,
+) -> Result<reqwest::Response, UpstreamFault> {
+    let url = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
+
+    // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
+    let mut request = state.http.post(&url).body(body.clone());
+    for (name, value) in client_headers {
+        let lower = name.as_str();
+        if HOP_BY_HOP.contains(&lower)
+            || lower == "authorization"
+            || lower == "content-length"
+            || lower == "host"
+            || lower == "accept-encoding"
+        {
+            continue;
+        }
+        request = request.header(name, value);
+    }
+
+    // Router-owned headers.
+    request = request.header("x-request-id", request_id.to_string());
+
+    // Provider credentials (`docs/providers.md` §4.1): only a `bearer` provider
+    // carries an `Authorization` header; a static header can never stand in for it.
+    if route.auth_kind == "bearer" {
+        let secret = crate::admin::providers::open_upstream_key(
+            state,
+            &route.provider_uid,
+            &route.api_key_cipher,
+        )
+        .inspect_err(|_| {
+            tracing::error!(provider = %route.provider_name, "cannot decrypt the upstream key");
+        })
+        .map_err(UpstreamFault::Config)?;
+        request = request.header(AUTHORIZATION, format!("Bearer {secret}"));
+    }
+    let extra = crate::admin::providers::open_static_headers(
+        state,
+        &route.provider_uid,
+        &route.extra_headers_json,
+    )
+    .inspect_err(|_| {
+        tracing::error!(
+            provider = %route.provider_name,
+            "cannot decrypt a static upstream header"
+        );
+    })
+    .map_err(UpstreamFault::Config)?;
+    for (name, value) in extra {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            request = request.header(name, value);
+        }
+    }
+
+    request.send().await.map_err(UpstreamFault::Transport)
 }
 
 fn is_json_error_body(body: &[u8]) -> bool {

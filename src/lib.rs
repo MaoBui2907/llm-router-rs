@@ -12,7 +12,8 @@
 //! client_key.rs key format, parsing and per-request authentication
 //! quota/       cost formula, period windows, synchronous admission, settle
 //! ratelimit.rs in-memory token buckets per client key
-//! proxy/       the gated /v1/chat/completions pass-through
+//! proxy/       the gated /v1/chat/completions pass-through, /v1/models,
+//! proxy/usage/ the batched usage_log writer
 //! admin/       login/session/CSRF + provider/alias/key CRUD (askama templates)
 //! templates/   askama sources compiled into the binary
 //! static/      htmx (vendored) + app.css, embedded with include_str!
@@ -27,6 +28,12 @@
 //! `quota` (period windows, synchronous admission, settle), `cost` (the single
 //! implementation of `docs/schema.md §7.1`), `ratelimit` (token buckets) and
 //! `proxy` (the gated `/v1/chat/completions` path).
+//!
+//! T4 (HYP-308) completes the data plane: `GET /v1/models`, the request `model`
+//! field used only for routing (the body is forwarded verbatim) and
+//! `proxy::usage` — the batched `usage_log` writer that records one row per
+//! request with price snapshots, latency and the token counts the upstream
+//! actually reported.
 
 pub mod admin;
 pub mod client_key;
