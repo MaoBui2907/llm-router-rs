@@ -9,10 +9,11 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 ### `POST /v1/chat/completions`
 
 - Body: **pass-through nguyên văn** tới upstream `POST {provider.base_url}/chat/completions`. Router chỉ đọc `model` (và `stream`) để routing/log; không serialize lại body, không sửa `messages`, không chèn field.
-- Header forward: mọi header của client **trừ** `host`, `authorization`, `content-length`, `connection`, `keep-alive`, `transfer-encoding`, `te`, `upgrade`, `proxy-*`. Header mới: `Authorization: Bearer <upstream key>`, `x-request-id` (uuid v7), `accept-encoding: identity` khi stream.
-- Response: status + header (trừ hop-by-hop và `content-length` khi stream) + body upstream, không biến đổi.
+- Header forward: mọi header của client **trừ** `host`, `authorization`, `content-length`, `connection`, `keep-alive`, `transfer-encoding`, `te`, `upgrade`, `trailer`, `proxy-authenticate`, `proxy-authorization` (và **mọi** header tiền tố `proxy-`), cộng **mọi tên header được liệt kê trong giá trị `Connection`** của client (parse danh sách phân tách bằng dấu phẩy, so khớp không phân biệt hoa thường — RFC 7230 §6.1). Header mới: `Authorization: Bearer <upstream key>`, `x-request-id` (uuid v7), `accept-encoding: identity` khi stream.
+- Response: status + header + body upstream, không biến đổi. Header bị bỏ: hop-by-hop, `content-length`, `server`, `proxy-*`, và mọi tên nằm trong `Connection` của upstream; router giữ `x-request-id`/`x-ratelimit-*`/`x-quota-*` của chính nó.
 - Stream (SSE — triển khai ở T5, HYP-309): khi body có `"stream": true` **và** upstream trả `content-type: text/event-stream` (status 2xx), router forward **từng `Bytes` frame nguyên văn** qua `Body::from_stream`; **không** đệm, **không** thêm/sửa/xoá event, **không** đổi thứ tự. Response của router mang `content-type` của upstream, thêm `cache-control: no-cache` và `x-accel-buffering: no`, và **không** có `content-length`. Request tới upstream mang `accept-encoding: identity` (stream nén sẽ phá vỡ byte-identical và tee-parser).
   - `stream: true` mà upstream trả JSON (kể cả body lỗi) → router đi đường buffered như request thường; status + body upstream vẫn forward nguyên văn.
+  - Upstream trả 4xx/5xx cho một request `stream: true` (JSON, không phải SSE): status + body forward nguyên văn, `usage_log.outcome='upstream_error'`, `stream=1`.
   - Lỗi transport **giữa** stream → router cắt kết nối (không kết thúc body sạch, để client SSE biết câu trả lời chưa xong), ghi `outcome='upstream_error'`, **không** retry.
   - Client đóng giữa stream → ghi `usage_log` `outcome='client_closed'`; `usage` đã parse được trước khi đóng vẫn được tính tiền, chưa từng có `usage` thì `usage_source='missing'` (`docs/spec.md §7.3`).
   - `ttft_ms` = lúc frame đầu tiên được đưa cho client; `latency_ms` = tổng tới khi stream kết thúc.
@@ -87,8 +88,8 @@ Admin panel **không** có endpoint JSON công khai; htmx dùng lại chính cá
 
 Chi tiết hành vi của các trang vận hành:
 
-- `/` (dashboard): bảng 14 ngày gần nhất đọc `v_usage_daily`, **luôn đủ 14 dòng** (ngày không có request hiển thị 0), cộng badge `requests_missing_usage` / `requests_failed`, top 5 key theo cost trong cửa sổ đó, và trạng thái provider.
-- `/usage`: lọc theo `from`/`to` (ngày UTC `YYYY-MM-DD`), `key` (id), `alias`, `outcome` (`ok|upstream_error|client_error|missing_usage`), `stream` (`0|1`), `missing` (`1`); sai định dạng → **400**, không im lặng trả bảng rỗng. Phân trang **cursor** `(ts, id)` giảm dần chứ không `OFFSET`, nên request mới chen vào giữa lúc đang xem không làm lặp hay mất dòng; `limit` mặc định 50, tối đa 200.
+- `/` (dashboard): bảng 14 ngày gần nhất đọc `v_usage_daily`, **luôn đủ 14 dòng** (ngày không có request hiển thị 0), cộng badge `requests_missing_usage` / `requests_failed`, top 5 key theo cost trong cửa sổ đó, và trạng thái provider. Có **banner cảnh báo hạn mức** khi ≥ 1 key đang hoạt động có `used/limit >= warn_ratio` hiệu lực (`docs/spec.md §4.1` bước 2); số key này lấy từ chính câu truy vấn đếm sẵn có nên không tăng số statement của trang.
+- `/usage`: lọc theo `from`/`to` (ngày UTC `YYYY-MM-DD`), `key` (id), `alias`, `outcome` (`ok|upstream_error|client_error|client_closed|internal_error` — đúng bộ giá trị DDL; `usage_source='missing'` là filter riêng `missing=1`, **không** phải một `outcome`), `stream` (`0|1`), `missing` (`1`); sai định dạng → **400**, không im lặng trả bảng rỗng. Phân trang **cursor** `(ts, id)` giảm dần chứ không `OFFSET`, nên request mới chen vào giữa lúc đang xem không làm lặp hay mất dòng; `limit` mặc định 50, tối đa 200.
 - `/usage/export.csv`: cùng bộ lọc, stream qua kênh có backpressure theo lô 1000 dòng → bộ nhớ không tăng theo số dòng; header cột trùng tên cột `usage_log` (`request_id`, `ts`, `key_label`, `alias`, `provider_name`, `upstream_model`, `outcome`, `stream`, `status_code`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cost_micro_usd`, `latency_ms`, `ttft_ms`, `usage_source`), giá trị chứa `,`/`"`/xuống dòng được quote theo RFC 4180.
 - `/settings`: ba giá trị trên; validate **toàn bộ** trước khi ghi (sai → 400 + form giữ giá trị vừa nhập, không ghi gì). `warn_ratio_default` là ngưỡng cảnh báo mặc định toàn cục; ngưỡng hiệu lực của một request là **min(global, `client_key.warn_ratio_pct`)** để cảnh báo không bao giờ trễ hơn giá trị chặt hơn.
 - `/sessions`: `token_hash` chỉ hiện rút gọn để làm khoá form revoke; thu hồi phiên đang dùng → xoá cookie và về `/login`.
@@ -111,6 +112,7 @@ Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):
 | 401 | `key_expired` | `authentication_error` | `expires_at` < now |
 | 403 | `provider_disabled` | `permission_error` | provider/alias bị tắt |
 | 404 | `model_not_found` | `invalid_request_error` | alias không tồn tại/archived |
+| 404 | `endpoint_not_supported` | `invalid_request_error` | gọi một endpoint chưa triển khai (`/v1/embeddings`, `/v1/responses`, `/v1/completions`, `/v2/chat/completions`); **không** ghi `usage_log` vì request chưa được admit |
 | 413 | `payload_too_large` | `invalid_request_error` | body > 10 MB |
 | 429 | `quota_exceeded` | `insufficient_quota` | `used_micro_usd >= quota_limit_micro_usd`; thêm `x-quota-*` |
 | 429 | `rate_limited` | `rate_limit_error` | vượt `rpm_limit`; có `retry-after` |
@@ -119,7 +121,7 @@ Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):
 | 502 | `upstream_unavailable` | `upstream_error` | connect/TLS/timeout tới upstream, upstream trả 5xx không phải JSON lỗi |
 | 502 | `upstream_error` | `upstream_error` | upstream trả JSON lỗi (status giữ nguyên nếu 4xx) |
 
-Khi upstream trả lỗi: **status và body upstream được forward nguyên văn** (client cần thấy lý do thật); router chỉ thêm `x-request-id` và ghi `usage_log` (`outcome='upstream_error'`, `error_code` = `error.code` nếu parse được). Chỉ khi router không lấy được response upstream hợp lệ mới tự sinh lỗi `upstream_*`.
+Khi upstream trả lỗi: **status và body upstream được forward nguyên văn** (client cần thấy lý do thật); router chỉ thêm `x-request-id` và ghi `usage_log` (`outcome='upstream_error'`, `error_code` = `error.code` nếu parse được). Điều này áp dụng cho **mọi** status upstream `>= 400`, **kể cả 4xx**: 4xx mà upstream trả về là `upstream_error`, không phải `client_error` — `client_error` chỉ dành cho 4xx do chính router sinh ra (`404 model_not_found`, `403 provider_disabled`). Chỉ khi router không lấy được response upstream hợp lệ mới tự sinh lỗi `upstream_*`.
 
 ## 4. Rate limit & quota header
 
@@ -135,5 +137,5 @@ Khi upstream trả lỗi: **status và body upstream được forward nguyên v�
 ## 5. Ghi chú tương thích
 
 - Chỉ hỗ trợ upstream **OpenAI-compatible**. Không translate Anthropic/Gemini native (ngoài phạm vi).
-- Không hỗ trợ `/v1/embeddings`, `/v1/responses`, tools streaming đặc thù — trả `404` rõ ràng thay vì proxy nửa vời.
+- Không hỗ trợ `/v1/embeddings`, `/v1/responses`, `/v1/completions`, `/v2/chat/completions`, tools streaming đặc thù — trả `404` với body lỗi JSON đúng format §3 (`code='endpoint_not_supported'`, `type='invalid_request_error'`, có `request_id` khớp header `x-request-id`) thay vì proxy nửa vời. Request này **không** đi qua gate và **không** ghi `usage_log`.
 - `GET /v1/models` không cần quyền đặc biệt, cùng auth với chat.

@@ -31,7 +31,7 @@ use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::Router;
 use serde::Serialize;
 use serde_json::json;
@@ -49,7 +49,9 @@ use crate::state::AppState;
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 /// Hop-by-hop headers plus the ones the router owns; never forwarded either way
-/// (`docs/api.md §1`).
+/// (`docs/api.md §1`, RFC 7230 §6.1). Every `proxy-*` header is hop-by-hop too and
+/// is matched by prefix in [`is_hop_by_hop`], plus whatever name the peer listed
+/// in its `Connection` value.
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
     "keep-alive",
@@ -66,6 +68,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/models", get(models))
+        // Deliberately unimplemented upstream shapes: a documented JSON 404 with
+        // no `usage_log` row, because the request is never admitted
+        // (`docs/api.md §3`, §5).
+        .route("/v1/embeddings", any(unsupported_endpoint))
+        .route("/v1/responses", any(unsupported_endpoint))
+        .route("/v1/completions", any(unsupported_endpoint))
+        .route("/v2/chat/completions", any(unsupported_endpoint))
 }
 
 /// The alias + provider a request resolved to.
@@ -579,14 +588,39 @@ fn stream_response(
     })
 }
 
+/// The outcome of an **upstream** response (`docs/api.md §3`).
+///
+/// Every `>= 400` the upstream produced is `upstream_error`, 4xx included: the
+/// client's request reached the upstream and the upstream rejected it, so this is
+/// not a router-side rejection (`log_rejection` is the only `client_error`
+/// writer). Only 2xx/3xx count as `ok`.
 fn outcome_for(status: StatusCode) -> Outcome {
-    if status.is_server_error() {
+    if status.is_client_error() || status.is_server_error() {
         Outcome::UpstreamError
-    } else if status.is_client_error() {
-        Outcome::ClientError
     } else {
         Outcome::Ok
     }
+}
+
+/// `GET/POST /v1/embeddings`, `/v1/responses`, `/v1/completions`,
+/// `/v2/chat/completions` — not proxied (`docs/api.md §5`).
+///
+/// Answers the documented OpenAI-shaped error body instead of an empty 404, and
+/// writes nothing: the request was never admitted, so there is no key spend, no
+/// alias and no cost to log.
+async fn unsupported_endpoint(request: Request) -> Response {
+    let request_id = uuid::Uuid::now_v7();
+    let path = request.uri().path().to_string();
+    error_response(
+        StatusCode::NOT_FOUND,
+        "endpoint_not_supported",
+        "invalid_request_error",
+        &format!(
+            "{path} is not implemented by this router; only /v1/chat/completions \
+             and /v1/models are proxied"
+        ),
+        request_id,
+    )
 }
 
 /// Hand one record to the batched writer (`docs/spec.md §7.3`).
@@ -774,9 +808,16 @@ impl UpstreamResponse {
 }
 
 fn copy_upstream_headers(target: &mut HeaderMap, source: &HeaderMap) {
+    // The `Connection` value has to be read **before** the header itself is
+    // skipped, otherwise the names it lists would be forwarded (RFC 7230 §6.1).
+    let listed = connection_listed(source);
     for (name, value) in source {
+        // `HeaderName` is already lowercase, and so are the listed tokens.
         let lower = name.as_str();
-        if HOP_BY_HOP.contains(&lower) || lower == "content-length" || lower == "server" {
+        if is_hop_by_hop(lower) || listed.iter().any(|token| token == lower) {
+            continue;
+        }
+        if lower == "content-length" || lower == "server" {
             continue;
         }
         if lower.starts_with("x-ratelimit-")
@@ -788,6 +829,32 @@ fn copy_upstream_headers(target: &mut HeaderMap, source: &HeaderMap) {
         }
         target.append(name.clone(), value.clone());
     }
+}
+
+/// A header one hop must consume instead of forwarding: the fixed hop-by-hop set
+/// (`docs/api.md §1`) plus **every** `proxy-*` header (RFC 7230 §6.1 — a proxy
+/// credential or connection directive is addressed to the proxy, not to the peer
+/// behind it).
+fn is_hop_by_hop(lower: &str) -> bool {
+    HOP_BY_HOP.contains(&lower) || lower.starts_with("proxy-")
+}
+
+/// Lowercased header names listed in `Connection` (comma-separated, matched
+/// case-insensitively), the hop-by-hop set a peer declares for itself.
+fn connection_listed(headers: &HeaderMap) -> Vec<String> {
+    let mut listed = Vec::new();
+    for value in headers.get_all(axum::http::header::CONNECTION) {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        listed.extend(
+            value
+                .split(',')
+                .map(|token| token.trim().to_ascii_lowercase())
+                .filter(|token| !token.is_empty()),
+        );
+    }
+    listed
 }
 
 /// Send the client's body verbatim to the alias' provider (`docs/api.md §1`).
@@ -904,9 +971,13 @@ async fn send_once(
 
     // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
     let mut request = state.http.post(&url).body(body.clone());
+    // Read the client's `Connection` once, before any header is skipped.
+    let listed = connection_listed(client_headers);
     for (name, value) in client_headers {
+        // `HeaderName` is already lowercase, and so are the listed tokens.
         let lower = name.as_str();
-        if HOP_BY_HOP.contains(&lower)
+        if is_hop_by_hop(lower)
+            || listed.iter().any(|token| token == lower)
             || lower == "authorization"
             || lower == "content-length"
             || lower == "host"
