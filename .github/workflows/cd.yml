@@ -9,8 +9,8 @@ name: CD
 # are excluded by the conditions on the `publish` job below, not by convention.
 # It also means this file only takes effect once it is on the default branch.
 #
-# No `workflow_dispatch` on purpose: rolling back pins an existing `sha-*` tag,
-# it does not re-publish anything.
+# No manual re-run trigger on purpose: rolling back pins an existing `sha-*`
+# tag, it does not re-publish anything.
 on:
   workflow_run:
     workflows: ["CI"]
@@ -285,14 +285,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # A user-owned package is listed under `/user` for its owner and under
-          # `/users/<owner>` for everyone else; GITHUB_TOKEN is the owner's here.
-          login="$(gh api /user --jq .login)"
-          if [ "$login" = "$OWNER" ]; then
-            base="/user/packages/container/${PACKAGE}/versions"
-          else
-            base="/users/${OWNER}/packages/container/${PACKAGE}/versions"
-          fi
+          # The package is owned by the repository owner: `GITHUB_TOKEN` can only
+          # see packages linked to this repository, which is what
+          # `build-push-action` creates here.
+          base="/users/${OWNER}/packages/container/${PACKAGE}/versions"
 
           # `--paginate` emits one JSON array per page; `jq -s` folds them into one.
           gh api --paginate "${base}?per_page=100" | jq -s '[.[][]]' > versions.json
@@ -303,6 +299,14 @@ jobs:
           # Newest first, by the version's own update time.
           while IFS=$'\t' read -r id tags; do
             [ -n "$id" ] || continue
+            # Only a version whose entire tag set is sha-* is a prune candidate.
+            # Anything else — main, latest, X.Y.Z, X.Y, and also an *untagged*
+            # version, which may still be what a digest-pinned deploy (or the
+            # run summary of an older CD run) points at — is left alone.
+            if [ -z "$tags" ]; then
+              echo "keep   $id [untagged] — not a sha-* candidate"
+              continue
+            fi
             protected=false
             # Word splitting is the point here: the tags come back space-joined.
             # shellcheck disable=SC2086
