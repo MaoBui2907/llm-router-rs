@@ -2,9 +2,10 @@
 //!
 //! `AppState` is cloned into every request: the fields are all `Arc`-backed or
 //! cheap handles, and it owns the pieces the later tasks plug into — the pool,
-//! the decrypted-at-use master key, the argon2 verification cache and one
+//! the decrypted-at-use master key, the argon2 verification cache, one
 //! `reqwest::Client` (a per-request client would leak connections and defeat the
-//! 10 s connect timeout contract).
+//! 10 s connect timeout contract), the injectable clock and the in-memory rate
+//! limiter.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,9 +18,11 @@ use axum::{Json, Router};
 use serde::Serialize;
 use sqlx::SqlitePool;
 
+use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::crypto::KeyVerifyCache;
 use crate::db;
+use crate::ratelimit::RateLimiter;
 
 /// Upstream connect timeout (`docs/api.md §1`): 10 s, independent of the total
 /// request timeout from `ROUTER_UPSTREAM_TIMEOUT_SECS`.
@@ -33,6 +36,14 @@ pub struct AppState {
     pub master_key: Arc<crate::config::MasterKey>,
     pub key_cache: Arc<KeyVerifyCache>,
     pub http: reqwest::Client,
+    /// Time source for every timestamp the router writes (`docs/schema.md §1`).
+    /// A trait object because the quota tests must travel to "tomorrow" without
+    /// sleeping.
+    pub clock: Arc<dyn Clock>,
+    /// In-memory per-key token buckets (`docs/spec.md §7.3`).
+    pub rate_limiter: Arc<RateLimiter>,
+    /// One-time plaintext of a freshly created/rotated client key.
+    pub key_reveals: Arc<crate::admin::keys::RevealStore>,
     /// Boot instant, unix milliseconds — used by `/readyz` detail and logs.
     pub started_at_ms: i64,
 }
@@ -44,6 +55,12 @@ impl AppState {
     /// Returns `Err` on any failure so `main` can exit non-zero — a router that
     /// cannot reach its database must not start listening.
     pub async fn bootstrap(config: Config) -> anyhow::Result<Self> {
+        Self::bootstrap_with(config, Arc::new(SystemClock)).await
+    }
+
+    /// [`AppState::bootstrap`] with an injected clock — the seam the tests use to
+    /// move a key's quota period forward without waiting a month.
+    pub async fn bootstrap_with(config: Config, clock: Arc<dyn Clock>) -> anyhow::Result<Self> {
         if let Some(dir) = config.db_dir() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
@@ -56,6 +73,16 @@ impl AppState {
         tracing::info!(path = %config.db_path.display(), "running migrations");
         db::migrate(&pool).await?;
 
+        // `docs/schema.md §7.3`: reservations belong to requests that die with the
+        // process, so any `pending_micro_usd` still on disk is stale by definition.
+        match crate::quota::reset_pending(&pool).await {
+            Ok(0) => {}
+            Ok(rows) => {
+                tracing::warn!(rows, "cleared stale quota reservations from a previous run")
+            }
+            Err(error) => tracing::error!(error = %error, "cannot clear stale quota reservations"),
+        }
+
         let http = reqwest::Client::builder()
             .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
             .timeout(config.upstream_timeout)
@@ -67,7 +94,10 @@ impl AppState {
             master_key: Arc::new(config.master_key.clone()),
             key_cache: Arc::new(KeyVerifyCache::spec_default()),
             http,
-            started_at_ms: now_ms(),
+            started_at_ms: clock.now_ms(),
+            clock,
+            rate_limiter: Arc::new(RateLimiter::default()),
+            key_reveals: Arc::new(crate::admin::keys::RevealStore::default()),
             config: Arc::new(config),
         })
     }
@@ -75,6 +105,11 @@ impl AppState {
     /// Whether the master key holds usable material (`/readyz` crypto probe).
     pub fn master_key_loaded(&self) -> bool {
         self.master_key.is_usable()
+    }
+
+    /// "Now" in unix milliseconds from the injected clock.
+    pub fn now(&self) -> i64 {
+        self.clock.now_ms()
     }
 
     /// Database probe (`/readyz`).
@@ -98,13 +133,14 @@ pub fn now_ms() -> i64 {
 
 /// The application router: operational endpoints plus the admin dashboard.
 ///
-/// T2 mounts `admin::router()`; T4/T5 add `proxy::router()` alongside, sharing the
-/// same [`AppState`].
+/// T2 mounts `admin::router()`, T3 mounts the gated `proxy::routes()`. Both share
+/// the same [`AppState`].
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(crate::admin::router(state.clone()))
+        .merge(crate::proxy::routes())
         .with_state(state)
 }
 

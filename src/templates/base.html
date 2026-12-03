@@ -15,6 +15,7 @@
       <a href="/" {% if base.nav == "dashboard" %}aria-current="page"{% endif %}>Tổng quan</a>
       <a href="/providers" {% if base.nav == "providers" %}aria-current="page"{% endif %}>Provider</a>
       <a href="/models" {% if base.nav == "models" %}aria-current="page"{% endif %}>Model alias</a>
+      <a href="/keys" {% if base.nav == "keys" %}aria-current="page"{% endif %}>Client key</a>
     </nav>
     <span class="who">{{ base.admin_email }} · {{ base.admin_role }}</span>
     <form method="post" action="/logout">

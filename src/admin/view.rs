@@ -87,6 +87,8 @@ pub fn flash_from(query: &HashMap<String, String>) -> &'static str {
             "alias_updated" => "Đã lưu model alias.",
             "alias_toggled" => "Đã đổi trạng thái bật/tắt alias.",
             "alias_archived" => "Đã archive alias.",
+            "key_updated" => "Đã lưu client key.",
+            "key_revoked" => "Đã thu hồi client key — request tiếp theo sẽ 401.",
             _ => "",
         },
         (None, Some(code)) => match code {
@@ -96,6 +98,7 @@ pub fn flash_from(query: &HashMap<String, String>) -> &'static str {
             "provider_not_found" => "Không tìm thấy provider.",
             "alias_not_found" => "Không tìm thấy alias.",
             "alias_in_use" => "Alias đã tồn tại ở một hàng đang hoạt động.",
+            "key_not_found" => "Không tìm thấy client key, hoặc key đã bị thu hồi trước đó.",
             "invalid" => "Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.",
             _ => "",
         },

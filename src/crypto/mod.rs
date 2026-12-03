@@ -188,6 +188,9 @@ pub fn key_fingerprint(full_key: &str) -> [u8; 32] {
 #[derive(Debug, Clone, Copy)]
 struct CacheEntry {
     verified: bool,
+    /// `client_key.auth_version` at the moment the verdict was cached.
+    /// `None` for callers that do not scope by a row (unit tests, tooling).
+    auth_version: Option<i64>,
     inserted_at: Instant,
 }
 
@@ -197,7 +200,9 @@ struct CacheEntry {
 /// would cost an argon2 run and become a CPU-exhaustion vector. Instant revoke
 /// does **not** rely on this cache — the callers re-read `client_key` and compare
 /// `auth_version` on every request, so a warm cache cannot keep a revoked key
-/// alive.
+/// alive. [`KeyVerifyCache::verify_cached_for_version`] enforces that rule even
+/// if a caller forgets the comparison: a verdict cached under `auth_version` 3
+/// is a miss for the same key after a rotate bumped it to 4.
 #[derive(Debug)]
 pub struct KeyVerifyCache {
     inner: Mutex<LruCache<[u8; 32], CacheEntry>>,
@@ -238,6 +243,11 @@ impl KeyVerifyCache {
 
     /// Record a verdict for `full_key`.
     pub fn put(&self, full_key: &str, verified: bool) {
+        self.put_for_version(full_key, verified, None);
+    }
+
+    /// Record a verdict scoped to a `client_key.auth_version`.
+    pub fn put_for_version(&self, full_key: &str, verified: bool, auth_version: Option<i64>) {
         if self.ttl.is_zero() {
             return;
         }
@@ -246,6 +256,7 @@ impl KeyVerifyCache {
             key,
             CacheEntry {
                 verified,
+                auth_version,
                 inserted_at: Instant::now(),
             },
         );
@@ -258,6 +269,52 @@ impl KeyVerifyCache {
         }
         let verified = verify_secret(phc, full_key);
         self.put(full_key, verified);
+        verified
+    }
+
+    /// Verify `secret` against `phc`, reusing a cached verdict **only** while the
+    /// row still carries the same `auth_version`.
+    ///
+    /// `cache_handle` is `blake3(full_key)`-equivalent text — callers pass the
+    /// full `sk-lr-…` key so the cache can never be keyed by something weaker
+    /// than what the client presented.
+    ///
+    /// This is the hot path of client-key authentication (`docs/spec.md §6.2`):
+    /// rotate/revoke/edit bumps `auth_version` in the same transaction that
+    /// changes the secret, so the next request misses the cache and pays one
+    /// argon2 verification — which then fails — instead of trusting a stale
+    /// "verified" verdict for up to the 60 s TTL.
+    pub fn verify_cached_for_version(
+        &self,
+        cache_handle: &str,
+        phc: &str,
+        auth_version: i64,
+        secret: &str,
+    ) -> bool {
+        let cached = if self.ttl.is_zero() {
+            None
+        } else {
+            let key = key_fingerprint(cache_handle);
+            let mut cache = self.lock();
+            match cache.get(&key) {
+                Some(entry)
+                    if entry.inserted_at.elapsed() < self.ttl
+                        && entry.auth_version == Some(auth_version) =>
+                {
+                    Some(entry.verified)
+                }
+                Some(_) => {
+                    cache.pop(&key);
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(verified) = cached {
+            return verified;
+        }
+        let verified = verify_secret(phc, secret);
+        self.put_for_version(cache_handle, verified, Some(auth_version));
         verified
     }
 
@@ -281,6 +338,11 @@ impl KeyVerifyCache {
         // optimisation, so recover the inner map and carry on.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// `n` cryptographically secure random bytes (`OsRng`).
+pub fn random_bytes(buf: &mut [u8]) {
+    fill_random(buf)
 }
 
 fn fill_random(buf: &mut [u8]) {
@@ -466,6 +528,25 @@ mod tests {
         cache.invalidate(bad);
         assert_eq!(cache.get(bad), None);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn verify_cache_verdict_is_scoped_to_auth_version() {
+        let cache = KeyVerifyCache::new(16, Duration::from_secs(60));
+        let full = "sk-lr-ABCDEFGHIJKL_secret";
+        let phc = hash_secret(full).unwrap();
+
+        // Warm the cache under auth_version 1: no argon2 run on the next call.
+        assert!(cache.verify_cached_for_version(full, &phc, 1, full));
+        assert!(cache.verify_cached_for_version(full, &phc, 1, full));
+
+        // auth_version 2 (rotate/revoke) must not reuse the verdict: the same
+        // key is still valid for phc, so the fresh verification also passes —
+        // but a *rotated* secret would not.
+        let rotated = hash_secret("sk-lr-ABCDEFGHIJKL_rotated");
+        assert!(!cache.verify_cached_for_version(full, &rotated.unwrap(), 2, full));
+        // …and the negative verdict for version 2 does not poison version 1.
+        assert!(cache.verify_cached_for_version(full, &phc, 1, full));
     }
 
     #[test]

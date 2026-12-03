@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}{% if is_new %}Tạo client key{% else %}Sửa client key{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{% if is_new %}Tạo client key{% else %}Sửa client key{% endif %}</h1>
+    <p class="lede">
+      {% if is_new %}
+        Secret được sinh 32 byte ngẫu nhiên và chỉ hiện <strong>một lần</strong> sau khi lưu.
+      {% else %}
+        Key <span class="mono">{{ public_id }}</span> — secret không xem lại được, chỉ có thể rotate.
+      {% endif %}
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/keys">Quay lại danh sách</a>
+  </div>
+</div>
+
+{% if !error.is_empty() %}
+  <div class="banner error" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if revoked %}
+  <div class="banner warn">Key này đã bị thu hồi — vẫn sửa được hạn mức, nhưng mọi request sẽ trả <code>401 key_revoked</code>.</div>
+{% endif %}
+
+<form class="stack card" method="post"
+      action="{% if is_new %}/keys{% else %}/keys/{{ key_row_id }}{% endif %}">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+  <div class="field">
+    <label for="label">Nhãn</label>
+    <input id="label" name="label" type="text" value="{{ label }}" required maxlength="80"
+           placeholder="laptop" autocomplete="off">
+    <span class="hint">Tên nội bộ để nhận diện key trên dashboard.</span>
+  </div>
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="quota_period">Kỳ hạn mức</label>
+      <select id="quota_period" name="quota_period">
+        <option value="day" {% if quota_period == "day" %}selected{% endif %}>Ngày (reset 00:00 UTC)</option>
+        <option value="month" {% if quota_period == "month" %}selected{% endif %}>Tháng (reset ngày 1, 00:00 UTC)</option>
+      </select>
+      <span class="hint">Đổi kỳ tạo một cửa sổ mới; cửa sổ cũ vẫn còn trong lịch sử.</span>
+    </div>
+    <div class="field">
+      <label for="quota_limit">Hạn mức (micro-USD, để trống = không giới hạn)</label>
+      <input id="quota_limit" name="quota_limit" type="number" min="0" max="{{ max_quota }}"
+             value="{{ quota_limit }}" placeholder="5000000">
+      <span class="hint">1 USD = 1.000.000 micro-USD. Ví dụ <code>5000000</code> = 5 USD / kỳ. Vượt hạn mức → <code>429 quota_exceeded</code>.</span>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="warn_ratio_pct">Ngưỡng cảnh báo (%)</label>
+      <input id="warn_ratio_pct" name="warn_ratio_pct" type="number" min="1" max="100"
+             value="{{ warn_ratio_pct }}">
+      <span class="hint">Khi đã dùng ≥ ngưỡng này, response có <code>x-quota-warning: 1</code> (không chặn).</span>
+    </div>
+    <div class="field">
+      <label for="rpm_limit">Giới hạn request / phút (để trống = không giới hạn)</label>
+      <input id="rpm_limit" name="rpm_limit" type="number" min="1" value="{{ rpm_limit }}" placeholder="60">
+      <span class="hint">Token bucket trong bộ nhớ; vượt → <code>429 rate_limited</code> + <code>retry-after</code>.</span>
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="expires_at">Hạn dùng (tuỳ chọn, UTC)</label>
+    <input id="expires_at" name="expires_at" type="text" value="{{ expires_at }}"
+           placeholder="2026-06-30 hoặc 2026-06-30T18:00" autocomplete="off">
+    <span class="hint">Để trống = không hết hạn. Sau thời điểm này mọi request trả <code>401 key_expired</code>.</span>
+  </div>
+
+  <div class="actions">
+    <button class="button" type="submit">{% if is_new %}Tạo key{% else %}Lưu thay đổi{% endif %}</button>
+  </div>
+</form>
+{% endblock %}
