@@ -71,7 +71,7 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 7. Bảng test cost (≥8 case: cached 0/khác 0, cached>prompt clamp, 0 token, làm tròn ceil) khớp `docs/schema.md §7.1`; `used_micro_usd` sau N request = Σ cost (±0).
 8. `quota_period` đổi `day`→`month` khi đã có cửa sổ: ngày 1 đầu tháng tạo **2 hàng khác nhau** (`period_kind='day'` và `'month'`, cùng `period_start`) — chứng minh không dùng nhầm cửa sổ, `period_end` mỗi hàng đúng loại kỳ.
 9. Admission đồng bộ: 2 request đồng thời khi còn 1 slot → đúng 1 nhận, 1 `429`; `pending_micro_usd > 0` trong lúc bay, về `0` sau khi xong; wiremock thấy đúng 1 request upstream.
-10. Tràn số: alias có `price_out = 1e9` + `completion_tokens = 1e8` → `cost_micro_usd` clamp `i64::MAX`, **không** panic, có log `error`; tạo alias giá `> 1e9` bị từ chối bởi CHECK.
+10. Tràn số: alias ở **giá lớn nhất schema cho phép** (`price_out = 1e9` micro-USD/1M token) + `completion_tokens = 1e8` (trần DDL) → `cost_micro_usd = 1e11` chính xác (tính bằng i128 trung gian), **không** panic; nhánh clamp `i64::MAX` được cover bằng unit test với input vượt DDL (`cost::case_10`, có log `error`) vì input hợp lệ không thể chạm ngưỡng đó; tạo alias giá `> 1e9` bị từ chối bởi CHECK.
 
 ## T4 — Proxy non-stream + `/v1/models` + usage log
 
