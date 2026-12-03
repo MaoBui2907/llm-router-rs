@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use llm_router::clock::FixedClock;
 use llm_router::config::Config;
 use llm_router::state::{self, AppState};
 
@@ -50,7 +51,21 @@ impl Harness {
         Self::start_config(true, false).await
     }
 
+    /// Boot with a frozen, movable clock so a test can travel to "tomorrow" or
+    /// "next month" without waiting (quota periods, `expires_at`).
+    pub async fn start_fixed_clock(clock: Arc<FixedClock>) -> Self {
+        Self::start_full(true, true, Some(clock)).await
+    }
+
     async fn start_config(seed_owner: bool, allow_insecure_upstream: bool) -> Self {
+        Self::start_full(seed_owner, allow_insecure_upstream, None).await
+    }
+
+    async fn start_full(
+        seed_owner: bool,
+        allow_insecure_upstream: bool,
+        clock: Option<Arc<FixedClock>>,
+    ) -> Self {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let mut env = HashMap::new();
         env.insert("ROUTER_MASTER_KEY".to_string(), MASTER_KEY.to_string());
@@ -78,7 +93,12 @@ impl Harness {
         }
 
         let config = Config::load(&env).expect("valid test config");
-        let state = AppState::bootstrap(config).await.expect("boots");
+        let state = match clock {
+            Some(clock) => AppState::bootstrap_with(config, clock)
+                .await
+                .expect("boots"),
+            None => AppState::bootstrap(config).await.expect("boots"),
+        };
         if seed_owner {
             llm_router::admin::bootstrap_owner(&state)
                 .await
@@ -190,6 +210,24 @@ impl Browser {
             request = request.header(reqwest::header::COOKIE, cookies);
         }
         let response = request.send().await.expect("GET completes");
+        self.reply(response).await
+    }
+
+    /// POST a JSON body to the OpenAI-compatible surface, optionally with a
+    /// bearer credential.
+    pub async fn post_json(&mut self, path: &str, body: &str, bearer: Option<&str>) -> Reply {
+        let mut request = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string());
+        if let Some(token) = bearer {
+            request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(cookies) = self.cookie_header() {
+            request = request.header(reqwest::header::COOKIE, cookies);
+        }
+        let response = request.send().await.expect("JSON POST completes");
         self.reply(response).await
     }
 
@@ -347,4 +385,261 @@ pub async fn admin_row(state: &AppState) -> (i64, Option<i64>) {
 /// Arc helper kept so future tests can share one state.
 pub fn shared(state: &AppState) -> Arc<AppState> {
     Arc::new(state.clone())
+}
+
+// ---------------------------------------------------------------------------
+// T3 helpers: client keys, providers/aliases pointing at a wiremock upstream
+// ---------------------------------------------------------------------------
+
+/// Everything the key form needs, with the schema defaults filled in.
+pub struct KeyFields {
+    pub label: String,
+    pub period: String,
+    pub quota_limit: String,
+    pub warn_ratio_pct: String,
+    pub rpm_limit: String,
+    pub expires_at: String,
+}
+
+impl Default for KeyFields {
+    fn default() -> Self {
+        Self {
+            label: "laptop".to_string(),
+            period: "month".to_string(),
+            quota_limit: String::new(),
+            warn_ratio_pct: "80".to_string(),
+            rpm_limit: String::new(),
+            expires_at: String::new(),
+        }
+    }
+}
+
+impl KeyFields {
+    pub fn label(mut self, label: &str) -> Self {
+        self.label = label.to_string();
+        self
+    }
+    pub fn period(mut self, period: &str) -> Self {
+        self.period = period.to_string();
+        self
+    }
+    pub fn quota(mut self, micro_usd: i64) -> Self {
+        self.quota_limit = micro_usd.to_string();
+        self
+    }
+    pub fn rpm(mut self, rpm: i64) -> Self {
+        self.rpm_limit = rpm.to_string();
+        self
+    }
+    pub fn expires(mut self, value: &str) -> Self {
+        self.expires_at = value.to_string();
+        self
+    }
+    fn fields(&self) -> Vec<(&str, &str)> {
+        vec![
+            ("label", self.label.as_str()),
+            ("quota_period", self.period.as_str()),
+            ("quota_limit", self.quota_limit.as_str()),
+            ("warn_ratio_pct", self.warn_ratio_pct.as_str()),
+            ("rpm_limit", self.rpm_limit.as_str()),
+            ("expires_at", self.expires_at.as_str()),
+        ]
+    }
+}
+
+impl Harness {
+    /// Create a client key through the real form and read its one-time plaintext.
+    ///
+    /// Returns `(plaintext, key_row_id)`.
+    pub async fn create_key(&self, browser: &mut Browser, fields: &KeyFields) -> (String, i64) {
+        let csrf = browser.csrf("/keys/new").await;
+        let mut form = fields.fields();
+        form.push(("_csrf", csrf.as_str()));
+        let reply = browser.post_form("/keys", &form).await;
+        assert_eq!(
+            reply.status, 302,
+            "key create must redirect: {}",
+            reply.body
+        );
+        let location = reply.location.clone().expect("redirect location");
+        assert!(
+            location.starts_with("/keys/reveal/"),
+            "the plaintext is handed out through a one-time reveal page, got {location}"
+        );
+
+        let page = browser.get(&location).await;
+        assert_eq!(page.status, 200, "reveal page: {}", page.body);
+        let plaintext = input_value_by_id(&page.body, "plaintext-key")
+            .expect("the reveal page carries the plaintext exactly once");
+
+        let key_row_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM client_key WHERE label = ?1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&fields.label)
+        .fetch_one(&self.state.pool)
+        .await
+        .expect("the key row exists");
+        (plaintext, key_row_id)
+    }
+
+    /// Update an existing key through the form (period, limits, expiry…).
+    pub async fn update_key(
+        &self,
+        browser: &mut Browser,
+        key_row_id: i64,
+        fields: &KeyFields,
+    ) -> Reply {
+        let csrf = browser.csrf(&format!("/keys/{key_row_id}")).await;
+        let mut form = fields.fields();
+        form.push(("_csrf", csrf.as_str()));
+        browser
+            .post_form(&format!("/keys/{key_row_id}"), &form)
+            .await
+    }
+
+    /// Create a provider whose `base_url` is the wiremock server's `/v1`.
+    pub async fn create_provider(
+        &self,
+        browser: &mut Browser,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+    ) -> i64 {
+        let csrf = browser.csrf("/providers/new").await;
+        let reply = browser
+            .post_form(
+                "/providers",
+                &[
+                    ("name", name),
+                    ("display_name", name),
+                    ("base_url", base_url),
+                    ("api_key", api_key),
+                    ("extra_headers", ""),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 302, "provider create: {}", reply.body);
+        sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1 ORDER BY id DESC LIMIT 1")
+            .bind(name)
+            .fetch_one(&self.state.pool)
+            .await
+            .expect("the provider row exists")
+    }
+
+    /// Create a model alias pointing at `provider_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_alias(
+        &self,
+        browser: &mut Browser,
+        alias: &str,
+        provider_id: i64,
+        upstream_model: &str,
+        price_in: i64,
+        price_cached_in: Option<i64>,
+        price_out: i64,
+    ) -> Reply {
+        let csrf = browser.csrf("/models/new").await;
+        let provider_id = provider_id.to_string();
+        let price_in = price_in.to_string();
+        let price_cached_in = price_cached_in.map(|v| v.to_string()).unwrap_or_default();
+        let price_out = price_out.to_string();
+        browser
+            .post_form(
+                "/models",
+                &[
+                    ("alias", alias),
+                    ("provider_id", &provider_id),
+                    ("upstream_model", upstream_model),
+                    ("price_in", &price_in),
+                    ("price_cached_in", &price_cached_in),
+                    ("price_out", &price_out),
+                    ("context_window", ""),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await
+    }
+
+    /// Current `quota_window` row of a key for the period kind that covers `now`.
+    pub async fn window(&self, client_key_id: i64, period_kind: &str) -> Option<WindowSnapshot> {
+        sqlx::query_as::<_, WindowSnapshot>(
+            "SELECT period_kind, period_start, period_end, used_micro_usd, pending_micro_usd, \
+                    used_tokens, used_requests, warned_at \
+               FROM quota_window WHERE client_key_id = ?1 AND period_kind = ?2 \
+              ORDER BY period_start DESC LIMIT 1",
+        )
+        .bind(client_key_id)
+        .bind(period_kind)
+        .fetch_optional(&self.state.pool)
+        .await
+        .expect("quota_window query runs")
+    }
+
+    /// Every `quota_window` row of a key, oldest first.
+    pub async fn windows(&self, client_key_id: i64) -> Vec<WindowSnapshot> {
+        sqlx::query_as::<_, WindowSnapshot>(
+            "SELECT period_kind, period_start, period_end, used_micro_usd, pending_micro_usd, \
+                    used_tokens, used_requests, warned_at \
+               FROM quota_window WHERE client_key_id = ?1 ORDER BY period_start, period_kind",
+        )
+        .bind(client_key_id)
+        .fetch_all(&self.state.pool)
+        .await
+        .expect("quota_window query runs")
+    }
+
+    /// The `client_key` row as stored (never contains the plaintext secret).
+    pub async fn key_row(&self, client_key_id: i64) -> ClientKeySnapshot {
+        sqlx::query_as::<_, ClientKeySnapshot>(
+            "SELECT id, key_id, label, secret_hash, hint, auth_version, quota_period, \
+                    quota_limit_micro_usd, warn_ratio_pct, rpm_limit, expires_at, revoked_at, \
+                    last_used_at \
+               FROM client_key WHERE id = ?1",
+        )
+        .bind(client_key_id)
+        .fetch_one(&self.state.pool)
+        .await
+        .expect("the key row exists")
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WindowSnapshot {
+    pub period_kind: String,
+    pub period_start: i64,
+    pub period_end: i64,
+    pub used_micro_usd: i64,
+    pub pending_micro_usd: i64,
+    pub used_tokens: i64,
+    pub used_requests: i64,
+    pub warned_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ClientKeySnapshot {
+    pub id: i64,
+    pub key_id: String,
+    pub label: String,
+    pub secret_hash: String,
+    pub hint: String,
+    pub auth_version: i64,
+    pub quota_period: String,
+    pub quota_limit_micro_usd: Option<i64>,
+    pub warn_ratio_pct: i64,
+    pub rpm_limit: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+    pub last_used_at: Option<i64>,
+}
+
+/// Read the `value` of an `<input id="…">`.
+pub fn input_value_by_id(html: &str, id: &str) -> Option<String> {
+    let marker = format!("id=\"{id}\"");
+    let start = html.find(&marker)?;
+    let rest = &html[start..];
+    let value_at = rest.find("value=\"")? + "value=\"".len();
+    let rest = &rest[value_at..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }

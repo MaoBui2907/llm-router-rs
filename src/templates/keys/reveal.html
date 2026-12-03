@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Client key vừa tạo{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Client key vừa tạo</h1>
+    <p class="lede">Nhãn <strong>{{ label }}</strong> · <span class="mono">{{ public_id }}</span></p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/keys">Xong</a>
+  </div>
+</div>
+
+<div class="banner warn">
+  Đây là lần <strong>duy nhất</strong> secret hiển thị. Tải lại trang này sẽ không còn —
+  DB chỉ lưu hash argon2id, không có cách nào xem lại. Sao chép ngay và cất an toàn.
+</div>
+
+<div class="card">
+  <div class="field">
+    <label for="plaintext-key">Authorization: Bearer</label>
+    <input id="plaintext-key" class="mono" type="text" value="{{ plaintext }}" readonly
+           autocomplete="off" spellcheck="false">
+    <span class="hint">Client gửi header <code>Authorization: Bearer &lt;key&gt;</code>. Key gồm <code>key_id</code> (công khai) và secret (bí mật).</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Cấu hình client</h2>
+  <pre><code>export OPENAI_BASE_URL=https://<router-của-bạn>
+export OPENAI_API_KEY=&lt;key vừa tạo&gt;
+curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"model":"ds-flash","messages":[{"role":"user","content":"ping"}]}'</code></pre>
+  <p class="footnote">Mọi request đều mang <code>x-request-id</code>; xem quota trong response header <code>x-quota-*</code> và rate limit trong <code>x-ratelimit-*</code>.</p>
+</div>
+{% endblock %}

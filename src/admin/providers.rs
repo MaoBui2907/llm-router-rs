@@ -1482,32 +1482,42 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
     }
 }
 
-/// Decrypt the stored upstream key, or return the report the caller should use.
-fn decrypt_key(state: &AppState, row: &ProviderRow) -> Result<String, ProbeReport> {
-    let bound = crypto::aad(&row.uid, "api_key");
-    let bytes =
-        crypto::open(&state.master_key, &bound, row.api_key_cipher.as_str()).map_err(|err| {
-            tracing::error!(
-                provider_id = row.id,
-                error = %err,
-                "cannot decrypt the stored upstream key (wrong ROUTER_MASTER_KEY?)"
-            );
-            ProbeReport::simple(ProbeOutcome::Unreachable, "không giải mã được key đã lưu")
-        })?;
+/// Open the sealed upstream key of `provider.uid` (`docs/schema.md §3`).
+///
+/// Shared by the probe and the proxy so there is exactly one place that decides
+/// which AAD a key was sealed under.
+pub(crate) fn open_upstream_key(
+    state: &AppState,
+    provider_uid: &str,
+    cipher: &str,
+) -> Result<String, String> {
+    let bound = crypto::aad(provider_uid, "api_key");
+    let bytes = crypto::open(&state.master_key, &bound, cipher).map_err(|err| {
+        tracing::error!(
+            error = %err,
+            "cannot decrypt the stored upstream key (wrong ROUTER_MASTER_KEY?)"
+        );
+        "không giải mã được key đã lưu".to_string()
+    })?;
     String::from_utf8(bytes).map_err(|err| {
-        tracing::error!(provider_id = row.id, error = %err, "stored upstream key is not UTF-8");
-        ProbeReport::simple(ProbeOutcome::Unreachable, "không giải mã được key đã lưu")
+        tracing::error!(error = %err, "stored upstream key is not UTF-8");
+        "không giải mã được key đã lưu".to_string()
     })
 }
 
-fn decrypt_headers(state: &AppState, row: &ProviderRow) -> Result<Vec<(String, String)>, String> {
+/// Open every sealed static header of `provider.uid`.
+pub(crate) fn open_static_headers(
+    state: &AppState,
+    provider_uid: &str,
+    extra_headers_json: &str,
+) -> Result<Vec<(String, String)>, String> {
     let sealed: BTreeMap<String, String> =
-        serde_json::from_str(&row.extra_headers_json).unwrap_or_default();
+        serde_json::from_str(extra_headers_json).unwrap_or_default();
     let mut out = Vec::with_capacity(sealed.len());
     for (name, cipher) in sealed {
-        let bound = crypto::aad_header(&row.uid, &name);
+        let bound = crypto::aad_header(provider_uid, &name);
         let bytes = crypto::open(&state.master_key, &bound, &cipher).map_err(|err| {
-            tracing::error!(provider_id = row.id, header = %name, error = %err, "cannot decrypt a static header");
+            tracing::error!(header = %name, error = %err, "cannot decrypt a static header");
             format!("không giải mã được header {name}")
         })?;
         let value =
@@ -1515,6 +1525,15 @@ fn decrypt_headers(state: &AppState, row: &ProviderRow) -> Result<Vec<(String, S
         out.push((name, value));
     }
     Ok(out)
+}
+
+fn decrypt_key(state: &AppState, row: &ProviderRow) -> Result<String, ProbeReport> {
+    open_upstream_key(state, &row.uid, &row.api_key_cipher)
+        .map_err(|message| ProbeReport::simple(ProbeOutcome::Unreachable, message))
+}
+
+fn decrypt_headers(state: &AppState, row: &ProviderRow) -> Result<Vec<(String, String)>, String> {
+    open_static_headers(state, &row.uid, &row.extra_headers_json)
 }
 
 #[cfg(test)]

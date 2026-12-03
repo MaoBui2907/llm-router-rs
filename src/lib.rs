@@ -8,7 +8,12 @@
 //! state.rs     AppState: pool, http client, crypto, key cache, usage writer handle
 //! db/          pool builder (WAL, busy_timeout, foreign_keys) and migrations
 //! crypto/      AES-256-GCM seal/open (AAD), argon2 hash/verify, key fingerprint cache
-//! admin/       login/session/CSRF + provider and alias CRUD (askama templates)
+//! clock.rs     injectable "now" so quota tests can travel a period forward
+//! client_key.rs key format, parsing and per-request authentication
+//! quota/       cost formula, period windows, synchronous admission, settle
+//! ratelimit.rs in-memory token buckets per client key
+//! proxy/       the gated /v1/chat/completions pass-through
+//! admin/       login/session/CSRF + provider/alias/key CRUD (askama templates)
 //! templates/   askama sources compiled into the binary
 //! static/      htmx (vendored) + app.css, embedded with include_str!
 //! ```
@@ -17,11 +22,22 @@
 //! (HYP-306) adds `admin/` — login, session, CSRF, and the provider/model-alias
 //! CRUD pages with the upstream key sealed at rest. The proxy (`proxy/`) and the
 //! remaining `middleware/` layers arrive with T3–T5.
+//!
+//! T3 (HYP-307) adds the data plane's gate: `client_key` (format + auth),
+//! `quota` (period windows, synchronous admission, settle), `cost` (the single
+//! implementation of `docs/schema.md §7.1`), `ratelimit` (token buckets) and
+//! `proxy` (the gated `/v1/chat/completions` path).
 
 pub mod admin;
+pub mod client_key;
+pub mod clock;
 pub mod config;
+pub mod cost;
 pub mod crypto;
 pub mod db;
+pub mod proxy;
+pub mod quota;
+pub mod ratelimit;
 pub mod state;
 
 pub use config::{Config, ConfigError, MasterKey};

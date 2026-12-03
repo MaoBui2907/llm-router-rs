@@ -15,6 +15,7 @@
 //! upstream keys are reduced to their last four characters at query time
 //! (`ProviderRow::masked_key`), and the master key never leaves `AppState`.
 
+pub mod keys;
 pub mod models;
 pub mod providers;
 pub mod view;
@@ -308,6 +309,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/logout", post(logout))
         .merge(providers::routes())
         .merge(models::routes())
+        .merge(keys::routes())
         .route_layer(middleware::from_fn_with_state(state, require_admin));
 
     Router::new()
