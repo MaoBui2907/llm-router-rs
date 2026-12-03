@@ -167,9 +167,67 @@ Version mang tag `main`, `latest`, `X.Y.Z`, `X.Y` **không bao giờ** bị xoá
 tới một image còn tồn tại. Số 5 đổi được qua `KEEP` trong `cd.yml` (env của workflow, không phải env
 của container).
 
-Dung lượng thực tế: **chưa có số đo** — CD chưa chạy trên `main` lần nào, nên chưa có gì trong
-registry để đo. Số đo thật (kèm sha của lần push được đo) sẽ được ghi vào đây ngay sau lần push
-`main` đầu tiên.
+#### Dung lượng thực tế
+
+Số đo **thật**, đọc từ manifest của image đang có trong registry (`sha-49d2b7cf5016`, digest
+`sha256:2a665d8e…7340f`, push bởi CD run
+[47075165775](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47075165775)):
+
+| Layer | Nội dung (từ `history` của image config) | Byte |
+|---|---|---|
+| 1 | debian bookworm base | 28 247 960 |
+| 2 | `apt-get install ca-certificates curl tini sqlite3` | 6 972 097 |
+| 3 | `COPY target/release/llm-router` | 4 217 409 |
+| — | config blob | 3 037 |
+| | **Tổng (một version, `linux/amd64`)** | **39 440 503** ≈ **37,6 MiB** |
+
+Con số này là **tổng dung lượng blob nén của một version trong registry** — đúng phần chiếm quota.
+Nó **không** phải dung lượng đã giải nén trên đĩa sau khi pull (con số đó chưa đo; đo bằng
+`docker image inspect --format '{{.Size}}'` trên host nếu cần).
+
+Với `KEEP=5` + `main`/`latest`: nếu mỗi version có layer riêng hoàn toàn thì trần là
+**5 × 37,6 ≈ 188 MiB**, cộng thêm mỗi tag release `X.Y.Z` (không bao giờ bị prune). Thực tế thấp
+hơn đáng kể vì các version liên tiếp **dùng chung hai layer đầu** (28,2 MB base + 7,0 MB apt chỉ tồn
+tại một lần); phần tăng thêm thật sự mỗi version chỉ là layer binary + config (~4,2 MB + 3 kB). Vẫn
+dưới mức 500 MB của GHCR private free tier, nhưng **có trần** — đừng tăng `KEEP` mà không tính.
+
+Đo lại bằng tay (không cần Docker, không cần quyền admin package):
+
+```bash
+TOKEN=$(gh auth token)          # cần scope đọc package private
+BEARER=$(curl -fsS -u "<github-user>:$TOKEN" \
+  "https://ghcr.io/token?scope=repository:maobui2907/llm-router-rs:pull&service=ghcr.io" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -fsS -H "Authorization: Bearer $BEARER" \
+  -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  "https://ghcr.io/v2/maobui2907/llm-router-rs/manifests/<digest>" \
+  | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m["config"]["size"]+sum(l["size"] for l in m["layers"]))'
+```
+
+Hai đường **không** dùng được, đừng thử lại: `gh api /users/<owner>/packages/container/<pkg>/versions`
+trả `size_in_bytes: null` (GitHub không điền cho container), và endpoint billing `shared-storage`
+đã trả **410**. Phải đi qua token exchange của registry như trên (một `Bearer $TOKEN` trực tiếp từ
+PAT trả **403** — PAT không dùng trực tiếp được với ghcr.io).
+
+### Mức bằng chứng của từng nhánh (đọc trước khi tin)
+
+Pipeline này chạy thật, nhưng **không phải mọi nhánh đều đã được chứng kiến trên GitHub**. Ghi rõ
+ở đây để không ai phải suy đoán:
+
+| Nhánh | Mức bằng chứng | Chi tiết |
+|---|---|---|
+| Push `main` xanh ⇒ push image | **Đã kiểm, thật** | CD run [47075165775](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47075165775): 3 job xanh, image `sha-49d2b7cf5016` + `main` + `latest` |
+| CI đỏ ⇒ **không** push | **Đã kiểm, thật** | CI run [47078073363](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47078073363) `conclusion=failure` trên nhánh thử ⇒ CD run [47079016506](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47079016506) có được tạo nhưng **toàn bộ 3 job `skipped`**, `version_count` của package giữ nguyên 1. Không phải suy luận từ `cd.yml:48-50` |
+| Tag `vX.Y.Z` ⇒ `X.Y.Z` + `X.Y`, **không** `latest` | **Đã kiểm, thật** (tag thử đã xoá) | Tag thử `v0.0.1` trên `49efd86`, CI run [47080359781](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47080359781) xanh ⇒ CD run [47081875771](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47081875771) push đúng `0.0.1` + `0.0` + `sha-49efd860d2f0`, **không** có `main`/`latest`. Tag `v0.0.1` và version image thử đã được xoá; registry trở lại đúng 1 version |
+| PR (kể cả từ fork) ⇒ không publish | **Đã kiểm, một phần** | CD chỉ fire `workflow_run` với `event == 'push'`; 14 run CI `pull_request` trong lịch sử **không** sinh CD run nào. Chưa dựng PR từ **fork** thật để thấy nó bị chặn |
+| PR merge ⇒ image tự deploy | **Không có, theo chủ ý** | Không auto-deploy, không SSH, không secret deploy |
+
+Một điều kiện **chưa** kiểm được và sẽ tự kiểm ở lần đầu tiên: tag `vX.Y.Z` phải trỏ vào commit
+**đã có** trigger `tags: ["v*"]` trong `ci.yml` (tức commit từ `49efd86` trở đi). Tag trỏ vào commit
+cũ hơn sẽ **không chạy CI nào**, nên CD cũng không fire — đó là hành vi của GitHub (dùng đúng file
+workflow tại commit được tag), không phải lỗi trong `cd.yml`. Lần tag release đầu tiên hãy kiểm
+đúng 3 điều: CD run tồn tại, log `resolve image tags` có `tag=X.Y.Z` + `tag=X.Y`, và **không** có
+`tag=latest`.
 
 > **Trung thực về độ chín:** image build từ `main` là **bản dev**, chưa phải bản production. Nó
 > chỉ thành bản production khi T7 (QA gate end-to-end) xong. Dùng cho môi trường thử nghiệm thì
