@@ -1,0 +1,1719 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>llm-router admin v2 — prototype (SỔ CÁI)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+
+<!-- Prototype-only navigation. Not part of the design system; it exists so a
+     reviewer can jump between the 15 rendered screens without a server.
+     Every screen below is a self-contained page render, exactly as askama will
+     emit it, with hard-coded demo data. No secret here is real. -->
+<nav class="proto-nav" aria-label="Prototype screens">
+  <span class="proto-nav-label">Prototype</span>
+  <a href="#s01">01 login</a>
+  <a href="#s02">02 dashboard</a>
+  <a href="#s03">03 providers</a>
+  <a href="#s04">04 provider form</a>
+  <a href="#s05">05 models</a>
+  <a href="#s06">06 model form</a>
+  <a href="#s07">07 keys</a>
+  <a href="#s08">08 key form</a>
+  <a href="#s09">09 key reveal</a>
+  <a href="#s10">10 usage</a>
+  <a href="#s11">11 usage empty</a>
+  <a href="#s12">12 settings</a>
+  <a href="#s13">13 sessions</a>
+  <a href="#s14">14 error</a>
+  <a href="#s15">15 inventory</a>
+</nav>
+
+<!-- ============================================================ 01 LOGIN -->
+<hr class="proto-sep" id="s01">
+<p class="proto-title"><strong>S01</strong> login — trạng thái lỗi (sai mật khẩu), không có topbar</p>
+<div data-screen="login">
+  <a class="skip-link" href="#s01-main">Tới nội dung chính</a>
+  <main class="narrow" id="s01-main">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      llm-router <span class="brand-sub">· admin</span>
+    </div>
+    <div class="card">
+      <span class="eyebrow">Bảng điều khiển</span>
+      <h1>Đăng nhập</h1>
+      <div class="banner error" role="alert" id="login-error">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body">
+          <p>Email hoặc mật khẩu không đúng.</p>
+          <p class="hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</p>
+        </div>
+      </div>
+      <form class="stack" method="post" action="/login" autocomplete="on">
+        <div class="field invalid">
+          <label for="p-email">Email <span class="req" aria-hidden="true">*</span></label>
+          <input id="p-email" name="email" type="email" value="mao@example.com"
+                 autocomplete="username" required aria-invalid="true"
+                 aria-describedby="p-email-err">
+          <span class="error-text" id="p-email-err">Sai địa chỉ hoặc mật khẩu.</span>
+        </div>
+        <div class="field">
+          <label for="p-password">Mật khẩu <span class="req" aria-hidden="true">*</span></label>
+          <input id="p-password" name="password" type="password"
+                 autocomplete="current-password" required>
+          <span class="hint">Cookie phiên chỉ dùng được trên đúng máy này.</span>
+        </div>
+        <div class="form-actions">
+          <button type="submit">Đăng nhập</button>
+          <span class="actions-note">Một tài khoản quản trị duy nhất.</span>
+        </div>
+      </form>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================== 02 DASHBOARD -->
+<hr class="proto-sep" id="s02">
+<p class="proto-title"><strong>S02</strong> dashboard — bảng đầy, banner cảnh báo quota 1 key, stat strip là điểm neo thị giác</p>
+<div data-screen="dashboard">
+  <a class="skip-link" href="#s02-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group">
+        <a href="/" aria-current="page">Tổng quan</a>
+        <a href="/usage">Usage</a>
+      </span>
+      <span class="nav-group">
+        <a href="/providers">Provider</a>
+        <a href="/models">Model alias</a>
+        <a href="/keys">Client key</a>
+      </span>
+      <span class="nav-group secondary">
+        <a href="/settings">Cài đặt</a>
+        <a href="/sessions">Phiên</a>
+      </span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout">
+        <button class="link" type="submit">Đăng xuất</button>
+      </form>
+    </div>
+  </header>
+  <main id="s02-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">14 ngày gần nhất · tới 03/12/2026 14:00 UTC</span>
+          <h1>Tổng quan</h1>
+          <p class="lede">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
+        </div>
+        <div class="toolbar">
+          <a class="button secondary" href="/usage">Usage chi tiết</a>
+          <a class="button secondary" href="/usage/export.csv">Export CSV</a>
+        </div>
+      </div>
+
+      <div class="banner warn" role="alert" data-quota-banner data-quota-banner-count="1">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body">
+          <p><strong>1 client key</strong> đã chạm ngưỡng cảnh báo hạn mức của kỳ hiện tại.</p>
+          <p class="hint">Ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = 80%). Request vẫn được phục vụ; vượt 100% mới trả <code>429 quota_exceeded</code>.</p>
+          <p><a href="#s07">Xem key trong Client key</a></p>
+        </div>
+      </div>
+
+      <div class="stat-strip">
+        <div class="stat">
+          <span class="stat-label">Chi phí 14 ngày</span>
+          <span class="stat-value primary">3.421869<span class="stat-unit">USD</span></span>
+          <span class="stat-sub">728 request · 2.1% lỗi</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Token</span>
+          <span class="stat-value">4 512 907</span>
+          <span class="stat-sub">prompt 3 891 204 · completion 621 703</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Đang giữ chỗ</span>
+          <span class="stat-value">0.004100<span class="stat-unit">USD</span></span>
+          <span class="stat-sub">pending, chưa settle</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Thiếu usage</span>
+          <span class="stat-value">3</span>
+          <span class="stat-sub"><span class="badge warn">3 request không có usage</span></span>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Theo ngày</h2>
+          <span class="section-note">Múi giờ UTC · 14 dòng</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+            <thead>
+              <tr>
+                <th scope="col">Ngày</th>
+                <th scope="col" class="num">Request</th>
+                <th scope="col" class="num">Prompt<span class="th-unit">token</span></th>
+                <th scope="col" class="num">Completion<span class="th-unit">token</span></th>
+                <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+                <th scope="col" class="num">Thiếu usage</th>
+                <th scope="col" class="num">Lỗi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="mono">2026-12-03</td><td class="num mono">62</td><td class="num mono">301 442</td><td class="num mono">48 902</td><td class="num mono">0.312440</td><td class="num mono">0</td><td class="num mono">1</td></tr>
+              <tr><td class="mono">2026-12-02</td><td class="num mono">104</td><td class="num mono">512 006</td><td class="num mono">81 233</td><td class="num mono">0.518302</td><td class="num mono">0</td><td class="num mono">0</td></tr>
+              <tr><td class="mono">2026-12-01</td><td class="num mono">88</td><td class="num mono">401 998</td><td class="num mono">66 118</td><td class="num mono">0.402107</td><td class="num mono"><span class="badge warn">2</span></td><td class="num mono">3</td></tr>
+              <tr><td class="mono">2026-11-30</td><td class="num mono">97</td><td class="num mono">478 210</td><td class="num mono">70 004</td><td class="num mono">0.471880</td><td class="num mono">0</td><td class="num mono">0</td></tr>
+              <tr><td class="mono">2026-11-29</td><td class="num mono">71</td><td class="num mono">356 442</td><td class="num mono">52 118</td><td class="num mono">0.349201</td><td class="num mono">0</td><td class="num mono">2</td></tr>
+              <tr><td class="mono">2026-11-28</td><td class="num mono">59</td><td class="num mono">290 115</td><td class="num mono">41 007</td><td class="num mono">0.281903</td><td class="num mono">0</td><td class="num mono">0</td></tr>
+              <tr><td class="mono">2026-11-27</td><td class="num mono">66</td><td class="num mono">318 664</td><td class="num mono">45 990</td><td class="num mono">0.310552</td><td class="num mono">1</td><td class="num mono">1</td></tr>
+              <tr><td class="mono">2026-11-26</td><td class="num mono">48</td><td class="num mono">240 998</td><td class="num mono">31 442</td><td class="num mono">0.229104</td><td class="num mono">0</td><td class="num mono">0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="footnote">8 dòng gần nhất trên 14. Chi phí chốt lúc request, không tính lại khi đổi giá.</p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Top 5 key theo chi phí</h2>
+          <a href="/usage">Xem toàn bộ usage</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+            <thead>
+              <tr>
+                <th scope="col">Key</th>
+                <th scope="col" class="num">Request</th>
+                <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><a class="cell-primary" href="#s07">laptop</a><span class="cell-sub mono">sk-lr-4f9a…</span></td><td class="num mono">318</td><td class="num mono">1.482301</td></tr>
+              <tr><td><a class="cell-primary" href="#s07">n8n-prod</a><span class="cell-sub mono">sk-lr-b71c…</span></td><td class="num mono">204</td><td class="num mono">1.104882</td></tr>
+              <tr><td><a class="cell-primary" href="#s07">ci-eval</a><span class="cell-sub mono">sk-lr-2d5e…</span></td><td class="num mono">121</td><td class="num mono">0.612004</td></tr>
+              <tr><td><a class="cell-primary" href="#s07">phone</a><span class="cell-sub mono">sk-lr-9c03…</span></td><td class="num mono">63</td><td class="num mono">0.201442</td></tr>
+              <tr><td><a class="cell-primary" href="#s07">scratch</a><span class="cell-sub mono">sk-lr-55aa…</span></td><td class="num mono">22</td><td class="num mono">0.021240</td></tr>
+            </tbody>
+            <tfoot>
+              <tr class="table-total"><td>Tổng 5 key</td><td class="num mono">728</td><td class="num mono">3.421869</td></tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Cấu hình hiện tại</h2>
+          <span class="section-note">4 provider · 6 alias · 5 key</span>
+        </div>
+        <div class="card">
+          <dl class="dl">
+            <dt>Provider</dt>
+            <dd><strong>4</strong> hoạt động, <strong>3</strong> đang bật</dd>
+            <dt>Model alias</dt>
+            <dd><strong>6</strong> đang bật, <strong>5</strong> phục vụ được</dd>
+            <dt>Client key</dt>
+            <dd><strong>5</strong> còn hiệu lực, <strong>4</strong> có hạn mức</dd>
+            <dt>Proxy</dt>
+            <dd class="mono">POST /v1/chat/completions · GET /v1/models</dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Provider</h2>
+          <a href="#s03">Quản lý provider</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>Provider đang hoạt động</caption>
+            <thead>
+              <tr>
+                <th scope="col">Provider</th>
+                <th scope="col">Base URL</th>
+                <th scope="col">Key upstream</th>
+                <th scope="col" class="num">Alias</th>
+                <th scope="col">Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="cell-primary">DeepSeek</span><span class="cell-sub mono">deepseek</span></td>
+                <td class="mono wrap-any">https://api.deepseek.com/v1</td>
+                <td class="mono">····7c3e</td>
+                <td class="num mono">2</td>
+                <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              </tr>
+              <tr>
+                <td><span class="cell-primary">Moonshot</span><span class="cell-sub mono">moonshot</span></td>
+                <td class="mono wrap-any">https://api.moonshot.cn/v1</td>
+                <td class="mono">····b108</td>
+                <td class="num mono">2</td>
+                <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              </tr>
+              <tr>
+                <td><span class="cell-primary">OpenRouter</span><span class="cell-sub mono">openrouter</span></td>
+                <td class="mono wrap-any">https://openrouter.ai/api/v1</td>
+                <td class="mono">····2a91</td>
+                <td class="num mono">1</td>
+                <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              </tr>
+              <tr>
+                <td><span class="cell-primary">Ollama local</span><span class="cell-sub mono">ollama</span></td>
+                <td class="mono wrap-any">http://host.docker.internal:11434/v1</td>
+                <td><span class="badge neutral">không dùng key</span></td>
+                <td class="num mono">1</td>
+                <td><span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================== 03 PROVIDERS -->
+<hr class="proto-sep" id="s03">
+<p class="proto-title"><strong>S03</strong> providers list — 8 cột còn 7, tên + slug gộp 1 ô, 3 hành động nằm trong cột riêng</p>
+<div data-screen="providers-list">
+  <a class="skip-link" href="#s03-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers" aria-current="page">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s03-main">
+    <div class="container">
+      <div class="banner ok" role="status">
+        <span class="banner-icon" aria-hidden="true">✓</span>
+        <div class="banner-body"><p>Đã lưu provider.</p></div>
+      </div>
+
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Cấu hình upstream</span>
+          <h1>Provider</h1>
+          <p class="lede">Upstream OpenAI-compatible. Key upstream mã hoá at-rest (AES-256-GCM) và chỉ hiện 4 ký tự cuối.</p>
+        </div>
+        <div class="toolbar"><a class="button" href="#s04">Thêm provider</a></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <caption>4 provider đang hoạt động · archive không xoá lịch sử usage</caption>
+          <thead>
+            <tr>
+              <th scope="col">Provider</th>
+              <th scope="col">Base URL</th>
+              <th scope="col">Key upstream</th>
+              <th scope="col" class="num">Alias<span class="th-unit">đang bật</span></th>
+              <th scope="col">Trạng thái</th>
+              <th scope="col">Cập nhật</th>
+              <th scope="col"><span class="sr-only">Hành động</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a class="cell-primary" href="#s04">DeepSeek</a><span class="cell-sub mono">deepseek</span></td>
+              <td class="mono wrap-any">https://api.deepseek.com/v1</td>
+              <td class="mono">····7c3e</td>
+              <td class="num mono">2</td>
+              <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              <td class="mono">2026-12-01 09:12</td>
+              <td>
+                <div class="cell-actions">
+                  <button class="tiny secondary" type="button" aria-describedby="probe-deepseek">Test kết nối</button>
+                  <form class="inline-form" method="post" action="/providers/deepseek/toggle"><button class="tiny secondary" type="submit">Tắt</button></form>
+                  <form class="inline-form" method="post" action="/providers/deepseek/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                </div>
+                <div id="probe-deepseek" class="probe-result is-ok" role="status">200 OK · 214 ms · 41 model</div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s04">Moonshot</a><span class="cell-sub mono">moonshot</span></td>
+              <td class="mono wrap-any">https://api.moonshot.cn/v1</td>
+              <td class="mono">····b108</td>
+              <td class="num mono">2</td>
+              <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              <td class="mono">2026-11-28 20:44</td>
+              <td>
+                <div class="cell-actions">
+                  <button class="tiny secondary" type="button">Test kết nối</button>
+                  <form class="inline-form" method="post" action="/providers/moonshot/toggle"><button class="tiny secondary" type="submit">Tắt</button></form>
+                  <form class="inline-form" method="post" action="/providers/moonshot/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                </div>
+                <div id="probe-moonshot" class="probe-result is-ok" role="status">200 OK · 312 ms · 18 model</div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s04">OpenRouter</a><span class="cell-sub mono">openrouter</span></td>
+              <td class="mono wrap-any">https://openrouter.ai/api/v1</td>
+              <td class="mono">····2a91</td>
+              <td class="num mono">1</td>
+              <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></td>
+              <td class="mono">2026-11-24 11:03</td>
+              <td>
+                <div class="cell-actions">
+                  <button class="tiny secondary is-loading" type="button" aria-busy="true">Đang test</button>
+                  <form class="inline-form" method="post" action="/providers/openrouter/toggle"><button class="tiny secondary" type="submit">Tắt</button></form>
+                  <form class="inline-form" method="post" action="/providers/openrouter/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                </div>
+                <div id="probe-openrouter" class="probe-result is-warn" role="status">402 · hết credit upstream</div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s04">Ollama local</a><span class="cell-sub mono">ollama</span></td>
+              <td class="mono wrap-any">http://host.docker.internal:11434/v1</td>
+              <td><span class="badge neutral">không dùng key</span></td>
+              <td class="num mono">1</td>
+              <td><span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span></td>
+              <td class="mono">2026-11-19 08:20</td>
+              <td>
+                <div class="cell-actions">
+                  <button class="tiny secondary" type="button">Test kết nối</button>
+                  <form class="inline-form" method="post" action="/providers/ollama/toggle"><button class="tiny secondary" type="submit">Bật</button></form>
+                  <form class="inline-form" method="post" action="/providers/ollama/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                </div>
+                <div id="probe-ollama" class="probe-result is-error" role="status">không kết nối được · connection refused</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="footnote">Danh sách chỉ gồm provider chưa archive. Archive không xoá dữ liệu: lịch sử usage giữ nguyên.</p>
+    </div>
+  </main>
+</div>
+
+<!-- ==================================================== 04 PROVIDER FORM -->
+<hr class="proto-sep" id="s04">
+<p class="proto-title"><strong>S04</strong> provider form — lỗi validate trên 1 ô (base URL), fieldset nhóm trường, không inline style</p>
+<div data-screen="provider-form">
+  <a class="skip-link" href="#s04-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers" aria-current="page">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s04-main">
+    <div class="container form-screen">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Provider · moonshot</span>
+          <h1>Sửa provider</h1>
+          <p class="lede">Để trống ô key nghĩa là giữ nguyên key đã lưu. Nhập key mới sẽ mã hoá lại và thay thế.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s03">Quay lại danh sách</a></div>
+      </div>
+
+      <div class="banner error" role="alert">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body"><p>Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.</p></div>
+      </div>
+
+      <div class="banner warn">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body"><p>Provider này đang có <strong>2 alias</strong> hoạt động — phải archive các alias đó trước khi archive provider.</p></div>
+      </div>
+
+      <div class="grid-side">
+        <form class="stack card" method="post" action="/providers/7f1c2a4e">
+          <fieldset class="fieldset">
+            <legend>Nhận diện</legend>
+            <div class="grid-2">
+              <div class="field">
+                <label for="f-name">Tên (slug) <span class="req" aria-hidden="true">*</span></label>
+                <input id="f-name" name="name" type="text" value="moonshot">
+                <span class="hint">Chữ thường a-z, số, <code>-</code>, <code>_</code>. Dùng làm <code>owned_by</code> trong <code>/v1/models</code>.</span>
+              </div>
+              <div class="field">
+                <label for="f-display">Tên hiển thị <span class="req" aria-hidden="true">*</span></label>
+                <input id="f-display" name="display_name" type="text" value="Moonshot">
+              </div>
+            </div>
+            <div class="field invalid">
+              <label for="f-base">Base URL <span class="req" aria-hidden="true">*</span></label>
+              <input id="f-base" name="base_url" type="url" value="api.moonshot.cn/v1"
+                     aria-invalid="true" aria-describedby="f-base-err f-base-hint">
+              <span class="error-text" id="f-base-err">Phải bắt đầu bằng <code>https://</code>.</span>
+              <span class="hint" id="f-base-hint"><code>https://</code> cho host công khai; <code>http://</code> chỉ cho loopback và IP private. Không có dấu <code>/</code> ở cuối.</span>
+            </div>
+          </fieldset>
+
+          <fieldset class="fieldset">
+            <legend>Xác thực</legend>
+            <div class="field">
+              <label for="f-key">Key upstream <span class="opt">(tuỳ chọn)</span></label>
+              <input id="f-key" name="api_key" type="password" value="" autocomplete="new-password"
+                     placeholder="để trống = giữ nguyên key hiện tại">
+              <span class="hint">Key đang lưu: <span class="mono">····b108</span>. Để trống ô này = giữ nguyên; nhập key mới = thay.</span>
+              <label class="check" for="f-remove-key"><input id="f-remove-key" name="remove_key" type="checkbox" value="1"> Xoá key — chuyển provider này thành không cần auth</label>
+            </div>
+            <div class="field">
+              <label for="f-headers">Header phụ <span class="opt">(tuỳ chọn)</span></label>
+              <textarea id="f-headers" name="extra_headers" rows="3" placeholder="X-Title: llm-router"></textarea>
+              <span class="hint">Mỗi dòng một header <code>Tên: giá trị</code>. Giá trị mã hoá at-rest; giao diện chỉ hiện tên header. Đang lưu: <span class="mono">X-Title</span>.</span>
+            </div>
+          </fieldset>
+
+          <div class="form-actions">
+            <button type="submit">Lưu thay đổi</button>
+            <a class="button secondary" href="#s03">Huỷ</a>
+          </div>
+        </form>
+
+        <aside class="card">
+          <div class="card-head"><h2>Trạng thái</h2></div>
+          <dl class="dl">
+            <dt>Đang bật</dt><dd><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span></dd>
+            <dt>Alias live</dt><dd class="mono">2</dd>
+            <dt>Cập nhật</dt><dd class="mono">2026-11-28 20:44</dd>
+            <dt>Key</dt><dd>bearer · <span class="mono">····b108</span></dd>
+          </dl>
+          <p class="footnote">Đổi trạng thái và archive nằm ở <a href="#s03">danh sách provider</a> — không lặp lại trong form.</p>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ========================================================== 05 MODELS -->
+<hr class="proto-sep" id="s05">
+<p class="proto-title"><strong>S05</strong> models list — trạng thái rỗng thật (hướng dẫn 3 bước) thay vì khung viền đứt nét một câu</p>
+<div data-screen="models-list-empty">
+  <a class="skip-link" href="#s05-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models" aria-current="page">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s05-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Định tuyến model</span>
+          <h1>Model alias</h1>
+          <p class="lede">Tên client gửi trong <code>model</code> → provider + model upstream + ba mức giá (micro-USD / 1M token).</p>
+        </div>
+        <div class="toolbar"><a class="button" href="#s06">Thêm alias</a></div>
+      </div>
+
+      <div class="empty">
+        <p class="empty-title">Chưa có model alias nào</p>
+        <p class="empty-text">Alias là tên client gửi đi. Không có alias thì <code>/v1/chat/completions</code> trả <code>404 model_not_found</code>.</p>
+        <ol class="empty-steps">
+          <li><span>Thêm provider và key upstream (đã có 4 provider).</span></li>
+          <li><span>Tạo alias, trỏ tới model upstream thật, nhập giá input/cached/output.</span></li>
+          <li><span>Gọi thử bằng <code>curl</code> với <code>model</code> là alias vừa tạo.</span></li>
+        </ol>
+        <p class="empty-action"><a class="button" href="#s06">Thêm alias đầu tiên</a></p>
+      </div>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Đang bật</h2>
+          <span class="section-note">2 alias còn hiệu lực</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption>Alias đang phục vụ · Context để trống khi upstream không khai báo</caption>
+            <thead>
+              <tr>
+                <th scope="col">Alias</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Model upstream</th>
+                <th scope="col" class="num">Input<span class="th-unit">/1M</span></th>
+                <th scope="col" class="num">Cached<span class="th-unit">/1M</span></th>
+                <th scope="col" class="num">Output<span class="th-unit">/1M</span></th>
+                <th scope="col" class="num">Context<span class="th-unit">token</span></th>
+                <th scope="col">Trạng thái</th>
+                <th scope="col"><span class="sr-only">Hành động</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><a class="cell-primary" href="#s06">ds-flash</a></td>
+                <td class="mono">deepseek</td>
+                <td class="mono">deepseek-chat</td>
+                <td class="num mono">0.2</td>
+                <td class="num mono">0.02</td>
+                <td class="num mono">0.8</td>
+                <td class="num mono">65536</td>
+                <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>phục vụ</span></td>
+                <td>
+                  <div class="cell-actions">
+                    <form class="inline-form" method="post" action="/models/1/toggle"><button class="tiny secondary" type="submit">Tắt</button></form>
+                    <form class="inline-form" method="post" action="/models/1/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><a class="cell-primary" href="#s06">ds-pro</a></td>
+                <td class="mono">deepseek</td>
+                <td class="mono">deepseek-reasoner</td>
+                <td class="num mono">0.55</td>
+                <td class="num mono">0.14</td>
+                <td class="num mono">2.19</td>
+                <td class="num mono">64000</td>
+                <td><span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>provider đang tắt</span></td>
+                <td>
+                  <div class="cell-actions">
+                    <form class="inline-form" method="post" action="/models/2/toggle"><button class="tiny secondary" type="submit">Tắt</button></form>
+                    <form class="inline-form" method="post" action="/models/2/archive"><button class="tiny danger" type="submit">Archive</button></form>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="footnote">Giá theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên sửa giá không làm sai lịch sử.</p>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================= 06 MODEL FORM -->
+<hr class="proto-sep" id="s06">
+<p class="proto-title"><strong>S06</strong> model form — giá gom vào 1 fieldset 3 cột, gợi ý model là vùng cuộn riêng, nút gợi ý disabled khi chưa chọn provider</p>
+<div data-screen="model-form">
+  <a class="skip-link" href="#s06-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models" aria-current="page">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s06-main">
+    <div class="container form-screen">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Model alias · mới</span>
+          <h1>Thêm model alias</h1>
+          <p class="lede">Giá theo micro-USD trên 1 triệu token; 1 USD = 1.000.000 micro-USD.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s05">Quay lại danh sách</a></div>
+      </div>
+
+      <form class="stack card" method="post" action="/models">
+        <fieldset class="fieldset">
+          <legend>Định tuyến</legend>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-alias">Alias (client gửi) <span class="req" aria-hidden="true">*</span></label>
+              <input id="m-alias" name="alias" type="text" value="ds-flash" required placeholder="ds-flash">
+              <span class="hint">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</span>
+            </div>
+            <div class="field">
+              <label for="m-provider">Provider <span class="req" aria-hidden="true">*</span></label>
+              <select id="m-provider" name="provider_id" required>
+                <option value="1" selected>deepseek — DeepSeek</option>
+                <option value="2">moonshot — Moonshot</option>
+                <option value="3">openrouter — OpenRouter</option>
+                <option value="4">ollama — Ollama local (đang tắt)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="m-upstream">Model upstream <span class="req" aria-hidden="true">*</span></label>
+            <input id="m-upstream" name="upstream_model" type="text" value="deepseek-chat" required placeholder="deepseek-chat">
+            <span class="hint">Gửi nguyên văn tới upstream trong field <code>model</code>.</span>
+            <div class="actions">
+              <button type="button" class="tiny secondary">Lấy model gợi ý từ provider</button>
+              <span class="hint">41 model dùng được qua <code>/chat/completions</code> — bấm để điền vào ô trên.</span>
+            </div>
+            <div class="model-hints" role="group" aria-label="Model gợi ý">
+              <button type="button">deepseek-chat</button>
+              <button type="button">deepseek-reasoner</button>
+              <button type="button">deepseek-v4-pro</button>
+              <button type="button">deepseek-v4-flash</button>
+              <button type="button">deepseek-coder-33b</button>
+              <button type="button">deepseek-math-7b</button>
+              <button type="button">deepseek-vl-7b</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="fieldset">
+          <legend>Giá — micro-USD / 1M token</legend>
+          <div class="grid-3">
+            <div class="field invalid">
+              <label for="m-pin">Input (uncached) <span class="req" aria-hidden="true">*</span></label>
+              <input id="m-pin" name="price_in" type="number" value="" aria-invalid="true" aria-describedby="m-pin-err">
+              <span class="error-text" id="m-pin-err">Bắt buộc. Ví dụ DeepSeek chat: <code>200000</code>.</span>
+            </div>
+            <div class="field">
+              <label for="m-pcache">Input cached <span class="opt">(tuỳ chọn)</span></label>
+              <input id="m-pcache" name="price_cached_in" type="number" value="20000">
+              <span class="hint">Để trống = tính theo giá input. <code>0</code> = cached miễn phí.</span>
+            </div>
+            <div class="field">
+              <label for="m-pout">Output <span class="req" aria-hidden="true">*</span></label>
+              <input id="m-pout" name="price_out" type="number" value="800000">
+              <span class="hint">Tối đa <code>1.000.000.000</code> (= 1.000 USD / 1M token).</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="m-ctx">Context window <span class="opt">(tuỳ chọn)</span></label>
+            <input id="m-ctx" name="context_window" type="number" value="65536">
+            <span class="hint">Chỉ để hiển thị và trả trong <code>/v1/models</code>; không dùng để chặn.</span>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit">Tạo alias</button>
+          <a class="button secondary" href="#s05">Huỷ</a>
+        </div>
+      </form>
+    </div>
+  </main>
+</div>
+
+<!-- ============================================================ 07 KEYS -->
+<hr class="proto-sep" id="s07">
+<p class="proto-title"><strong>S07</strong> keys list — 10 cột còn 8, hạn mức thành thanh đo + số %, thu hồi có dialog xác nhận</p>
+<div data-screen="keys-list">
+  <a class="skip-link" href="#s07-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys" aria-current="page">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s07-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Truy cập /v1</span>
+          <h1>Client key</h1>
+          <p class="lede">Key cấp cho client gọi <code>/v1/chat/completions</code>. Plaintext chỉ hiện <strong>một lần</strong> khi tạo/rotate; DB chỉ giữ hash argon2id.</p>
+        </div>
+        <div class="toolbar"><a class="button" href="#s08">Tạo key</a></div>
+      </div>
+
+      <div class="banner warn" role="alert">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body"><p><strong>n8n-prod</strong> đã dùng 84% hạn mức tháng. Vượt 100% → <code>429 quota_exceeded</code>.</p></div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="table-sticky-first table-sub-wrap">
+          <caption>5 client key còn hiệu lực · số đã dùng là của kỳ hiện tại (micro-USD)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Key</th>
+              <th scope="col">Kỳ / hạn mức</th>
+              <th scope="col">Đã dùng</th>
+              <th scope="col" class="num">Request</th>
+              <th scope="col" class="num">Rate limit</th>
+              <th scope="col">Hạn dùng</th>
+              <th scope="col">Trạng thái</th>
+              <th scope="col"><span class="sr-only">Hành động</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a class="cell-primary" href="#s08">laptop</a><span class="cell-sub mono">sk-lr-4f9a…a91f · dùng 5 phút trước</span></td>
+              <td><span>Tháng · 10.000000 USD</span><span class="cell-sub">cảnh báo ở 80%</span></td>
+              <td>
+                <div class="quota">
+                  <progress class="quota-bar" value="41" max="100">41%</progress>
+                  <span class="quota-meta"><span class="pct">41%</span> 4.104220</span>
+                </div>
+              </td>
+              <td class="num">318</td>
+              <td class="num">60 req/phút</td>
+              <td>2027-03-01 00:00 UTC</td>
+              <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>hoạt động</span></td>
+              <td>
+                <div class="cell-actions">
+                  <form class="inline-form" method="post" action="/keys/1/rotate"><button class="tiny secondary" type="submit">Rotate</button></form>
+                  <button class="tiny danger" type="button">Thu hồi</button>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s08">n8n-prod</a><span class="cell-sub mono">sk-lr-b71c…7c02 · dùng 2 giờ trước</span></td>
+              <td><span>Tháng · 5.000000 USD</span><span class="cell-sub">cảnh báo ở 80%</span></td>
+              <td>
+                <div class="quota">
+                  <progress class="quota-bar warn" value="84" max="100">84%</progress>
+                  <span class="quota-meta"><span class="pct">84%</span> 4.204100</span>
+                </div>
+              </td>
+              <td class="num">204</td>
+              <td class="num">60 req/phút</td>
+              <td>2027-03-01 00:00 UTC</td>
+              <td><span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>gần hạn mức</span></td>
+              <td>
+                <div class="cell-actions">
+                  <form class="inline-form" method="post" action="/keys/2/rotate"><button class="tiny secondary" type="submit">Rotate</button></form>
+                  <button class="tiny danger" type="button">Thu hồi</button>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s08">ci-eval</a><span class="cell-sub mono">sk-lr-2d5e…11de · dùng 18 giây trước</span></td>
+              <td><span>Ngày · 1.000000 USD</span><span class="cell-sub">cảnh báo ở 80%</span></td>
+              <td>
+                <div class="quota">
+                  <progress class="quota-bar danger" value="100" max="100">100%</progress>
+                  <span class="quota-meta"><span class="pct">100%</span> 1.000000</span>
+                </div>
+              </td>
+              <td class="num">121</td>
+              <td class="num">30 req/phút</td>
+              <td>2026-12-20 00:00 UTC</td>
+              <td><span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>vượt hạn mức</span></td>
+              <td>
+                <div class="cell-actions">
+                  <form class="inline-form" method="post" action="/keys/3/rotate"><button class="tiny secondary" type="submit">Rotate</button></form>
+                  <button class="tiny danger" type="button">Thu hồi</button>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s08">phone</a><span class="cell-sub mono">sk-lr-9c03…44b8 · dùng 1 ngày trước</span></td>
+              <td><span>Tháng · không giới hạn</span></td>
+              <td><span class="quota-meta">0.201442</span></td>
+              <td class="num">63</td>
+              <td class="num">không giới hạn</td>
+              <td>—</td>
+              <td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>hoạt động</span></td>
+              <td>
+                <div class="cell-actions">
+                  <form class="inline-form" method="post" action="/keys/4/rotate"><button class="tiny secondary" type="submit">Rotate</button></form>
+                  <button class="tiny danger" type="button">Thu hồi</button>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td><a class="cell-primary" href="#s08">scratch</a><span class="cell-sub mono">sk-lr-55aa…91f0 · dùng 9 ngày trước</span></td>
+              <td><span>Ngày · 0.500000 USD</span></td>
+              <td><span class="quota-meta">0.021240</span></td>
+              <td class="num">22</td>
+              <td class="num">không giới hạn</td>
+              <td>2026-11-20 00:00 UTC</td>
+              <td><span class="badge"><span class="badge-dot" aria-hidden="true"></span>đã thu hồi</span></td>
+              <td>
+                <div class="cell-actions">
+                  <form class="inline-form" method="post" action="/keys/5/rotate"><button class="tiny secondary" type="submit">Rotate</button></form>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="footnote">1 USD = 1.000.000 micro-USD, đúng header <code>x-quota-used-micro-usd</code>. Key đã thu hồi vẫn xem được hạn mức nhưng mọi request trả <code>401 key_revoked</code>.</p>
+    </div>
+  </main>
+
+  <!-- The proposed <dialog> confirm. Static in the prototype so the reviewer can
+       see it; live behaviour needs 14 lines of JS (docs/ui.md §9). -->
+  <dialog class="confirm" id="d-revoke" aria-labelledby="d-revoke-title" open>
+    <div class="dialog-body">
+      <p class="dialog-title" id="d-revoke-title">Thu hồi key n8n-prod?</p>
+      <p class="dialog-text">Client đang dùng key này sẽ nhận <code>401 key_revoked</code> ngay ở request kế tiếp. Không thể hoàn tác — chỉ rotate mới tạo secret mới.</p>
+    </div>
+    <div class="dialog-actions">
+      <button class="secondary" type="button">Huỷ</button>
+      <button class="danger-solid" type="button">Thu hồi key</button>
+    </div>
+  </dialog>
+</div>
+
+<!-- ======================================================== 08 KEY FORM -->
+<hr class="proto-sep" id="s08">
+<p class="proto-title"><strong>S08</strong> key form — đơn vị USD hiển thị cạnh micro-USD, 1 ô lỗi, banner key đã thu hồi</p>
+<div data-screen="key-form">
+  <a class="skip-link" href="#s08-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys" aria-current="page">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s08-main">
+    <div class="container form-screen">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Client key · sk-lr-b71c…</span>
+          <h1>Sửa client key</h1>
+          <p class="lede">Secret không xem lại được, chỉ có thể rotate. Key này đã bị thu hồi.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s07">Quay lại danh sách</a></div>
+      </div>
+
+      <div class="banner warn">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body"><p>Key này đã bị thu hồi — vẫn sửa được hạn mức, nhưng mọi request sẽ trả <code>401 key_revoked</code>.</p></div>
+      </div>
+
+      <form class="stack card" method="post" action="/keys/2">
+        <fieldset class="fieldset">
+          <legend>Nhận diện</legend>
+          <div class="field">
+            <label for="k-label">Nhãn <span class="req" aria-hidden="true">*</span></label>
+            <input id="k-label" name="label" type="text" value="n8n-prod" required maxlength="80" placeholder="laptop">
+            <span class="hint">Tên nội bộ để nhận diện key trên dashboard.</span>
+          </div>
+        </fieldset>
+
+        <fieldset class="fieldset">
+          <legend>Hạn mức</legend>
+          <div class="grid-2">
+            <div class="field">
+              <label for="k-period">Kỳ hạn mức</label>
+              <select id="k-period" name="quota_period">
+                <option value="day" selected>Ngày (reset 00:00 UTC)</option>
+                <option value="month">Tháng (reset ngày 1, 00:00 UTC)</option>
+              </select>
+              <span class="hint">Đổi kỳ tạo một cửa sổ mới; cửa sổ cũ vẫn còn trong lịch sử.</span>
+            </div>
+            <div class="field">
+              <label for="k-limit">Hạn mức (micro-USD)</label>
+              <input id="k-limit" name="quota_limit" type="number" value="5000000"
+                     aria-describedby="k-limit-hint">
+              <span class="input-suffix"><span>≈</span><output>5.000000 USD</output><span>· 1 USD = 1.000.000 micro-USD</span></span>
+              <span class="hint" id="k-limit-hint">Để trống = không giới hạn. Vượt hạn mức → <code>429 quota_exceeded</code>.</span>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="k-warn">Ngưỡng cảnh báo (%)</label>
+              <input id="k-warn" name="warn_ratio_pct" type="number" value="80">
+              <span class="hint">Khi đã dùng ≥ ngưỡng này, response có <code>x-quota-warning: 1</code> (không chặn).</span>
+            </div>
+            <div class="field">
+              <label for="k-rpm">Giới hạn request / phút</label>
+              <input id="k-rpm" name="rpm_limit" type="number" value="60" placeholder="60">
+              <span class="hint">Token bucket trong bộ nhớ; vượt → <code>429 rate_limited</code> + <code>retry-after</code>.</span>
+            </div>
+          </div>
+          <div class="field">
+            <label for="k-exp">Hạn dùng <span class="opt">(tuỳ chọn, UTC)</span></label>
+            <input id="k-exp" name="expires_at" type="text" value="" placeholder="2026-06-30 hoặc 2026-06-30T18:00">
+            <span class="hint">Để trống = không hết hạn. Sau thời điểm này mọi request trả <code>401 key_expired</code>.</span>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit">Lưu thay đổi</button>
+          <a class="button secondary" href="#s07">Huỷ</a>
+          <span class="actions-note">Key đã thu hồi — lưu không làm key hoạt động lại.</span>
+        </div>
+      </form>
+    </div>
+  </main>
+</div>
+
+<!-- ====================================================== 09 KEY REVEAL -->
+<hr class="proto-sep" id="s09">
+<p class="proto-title"><strong>S09</strong> key reveal — một lần duy nhất, cảnh báo mạnh, secret là control readonly + <code>user-select:all</code> (không nút Copy, Q2=B)</p>
+<div data-screen="key-reveal">
+  <a class="skip-link" href="#s09-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys" aria-current="page">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s09-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Vừa tạo · chỉ hiện một lần</span>
+          <h1>Client key vừa tạo</h1>
+          <p class="lede">Nhãn <strong>laptop-moi</strong> · <span class="mono">sk-lr-4f9a…</span></p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s07">Xong</a></div>
+      </div>
+
+      <div class="banner warn" role="alert">
+        <span class="banner-icon" aria-hidden="true">!</span>
+        <div class="banner-body">
+          <p>Đây là lần <strong>duy nhất</strong> secret hiển thị. Tải lại trang này sẽ không còn.</p>
+          <p class="hint">DB chỉ lưu hash argon2id — không có cách nào xem lại. Sao chép ngay và cất an toàn.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="field">
+          <label for="plaintext-key">Authorization: Bearer</label>
+          <!-- CONTRACT: the input id must be the first id in this block and the
+               value attribute must follow it on the SAME tag. The test helper
+               input_value_by_id() in tests/common/mod.rs finds that id, then
+               takes the next value attribute in the document; create_key()
+               wraps it for 55 call sites. A comment here must NOT spell the
+               attribute names out, or the helper matches the comment instead. -->
+          <div class="secret-once"><input id="plaintext-key" type="text"
+                 value="sk-lr-4f9a2c7e1b8d6350 DEMO KHONG PHAI KEY THAT"
+                 readonly autocomplete="off" spellcheck="false"
+                 aria-describedby="reveal-hint"></div>
+          <p class="hint">Bấm vào ô rồi Ctrl/Cmd+C — không có nút sao chép vì CTO chốt Q2-B (không thêm JS).</p>
+          <span class="hint" id="reveal-hint">Client gửi header <code>Authorization: Bearer &lt;key&gt;</code>. Key gồm <code>key_id</code> (công khai) và secret (bí mật).</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Cấu hình client</h2></div>
+        <pre class="code-block"><code>export OPENAI_BASE_URL=https://router.example.com
+export OPENAI_API_KEY=&lt;key vừa tạo&gt;
+curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"model":"ds-flash","messages":[{"role":"user","content":"ping"}]}'</code></pre>
+        <p class="footnote">Mọi request mang <code>x-request-id</code>; quota nằm trong header <code>x-quota-*</code>, rate limit trong <code>x-ratelimit-*</code>.</p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- =========================================================== 10 USAGE -->
+<hr class="proto-sep" id="s10">
+<p class="proto-title"><strong>S10</strong> usage — 12 cột còn 11 (Status gộp vào Kết quả), head sticky, hàng lỗi gạch đỏ trái, filter bar thành khối riêng</p>
+<div data-screen="usage-list">
+  <a class="skip-link" href="#s10-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage" aria-current="page">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s10-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Nhật ký request</span>
+          <h1>Usage</h1>
+          <p class="lede">Mỗi dòng là một request đã settle: token do upstream báo về, giá chốt tại thời điểm gọi, độ trễ và TTFT.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="/usage/export.csv?from=2026-11-01">Export CSV</a></div>
+      </div>
+
+      <form class="filters" method="get" action="/usage">
+        <div class="filters-head">
+          <span class="filters-title">Bộ lọc</span>
+          <span class="hint">GET form — chạy được khi không có JS</span>
+        </div>
+        <div class="filter-grid">
+          <label>Từ ngày<input type="date" name="from" value="2026-11-01"></label>
+          <label>Đến ngày<input type="date" name="to" value="2026-12-03"></label>
+          <label>Key
+            <select name="key">
+              <option value="">Tất cả</option>
+              <option value="1" selected>laptop</option>
+              <option value="2">n8n-prod</option>
+              <option value="3">ci-eval</option>
+            </select>
+          </label>
+          <label>Alias<input type="text" name="alias" value="" placeholder="vd. ds-flash"></label>
+          <label>Outcome
+            <select name="outcome">
+              <option value="">Tất cả</option>
+              <option value="ok" selected>ok</option>
+              <option value="upstream_error">upstream_error</option>
+              <option value="client_error">client_error</option>
+            </select>
+          </label>
+          <label>Stream
+            <select name="stream">
+              <option value="">Tất cả</option>
+              <option value="1" selected>Có</option>
+              <option value="0">Không</option>
+            </select>
+          </label>
+          <label>Số dòng
+            <select name="limit">
+              <option value="25">25</option>
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" name="missing" value="1"> Thiếu usage</label>
+        </div>
+        <div class="filter-actions">
+          <span class="applied">Đang áp dụng: key = laptop · outcome = ok · stream = có</span>
+          <button type="submit">Lọc</button>
+          <a class="button secondary" href="/usage">Xoá lọc</a>
+        </div>
+      </form>
+
+      <div class="summary">
+        <span><strong>50</strong> dòng</span>
+        <span class="sep">·</span>
+        <span>Tổng chi phí trang này <strong class="mono">0.231044</strong> USD</span>
+        <span class="sep">·</span>
+        <span>Mới nhất <span class="mono">2026-12-03 13:58</span></span>
+        <span class="sep">·</span>
+        <span>Cũ nhất <span class="mono">2026-12-02 09:11</span></span>
+      </div>
+
+      <div class="table-wrap table-scroll">
+        <table class="table-dense table-sticky-first">
+          <caption>50 request mới nhất khớp bộ lọc · thời điểm theo UTC</caption>
+          <thead>
+            <tr>
+              <th scope="col">Thời điểm</th>
+              <th scope="col">Key</th>
+              <th scope="col">Alias</th>
+              <th scope="col">Model upstream</th>
+              <th scope="col" class="num">Prompt<span class="th-unit">token</span></th>
+              <th scope="col" class="num">Completion<span class="th-unit">token</span></th>
+              <th scope="col" class="num">Cached<span class="th-unit">token</span></th>
+              <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+              <th scope="col">Kết quả</th>
+              <th scope="col" class="num">Latency</th>
+              <th scope="col" class="num">TTFT</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-request-id="019a1b2c-0001">
+              <td class="mono">2026-12-03 13:58</td>
+              <td>usage-a</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat <span class="tag">SSE</span></td>
+              <td class="num mono">1 000</td>
+              <td class="num mono">318</td>
+              <td class="num mono">1 024</td>
+              <td class="num mono">1.234567</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">900 ms</td>
+              <td class="num mono">296 ms</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0002">
+              <td class="mono">2026-12-03 13:56</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat <span class="tag">SSE</span></td>
+              <td class="num mono">892</td>
+              <td class="num mono">204</td>
+              <td class="num mono">—</td>
+              <td class="num mono">0.000341</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">988 ms</td>
+              <td class="num mono">241 ms</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0003" class="row-error">
+              <td class="mono">2026-12-03 13:52</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat</td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td><span class="mono">502</span> <span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>upstream_error</span></td>
+              <td class="num mono">30 001 ms</td>
+              <td class="num mono">—</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0004">
+              <td class="mono">2026-12-03 13:44</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat <span class="tag">SSE</span></td>
+              <td class="num mono">4 102</td>
+              <td class="num mono">1 233</td>
+              <td class="num mono">3 998</td>
+              <td class="num mono">0.001792</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">3 104 ms</td>
+              <td class="num mono">382 ms</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0005">
+              <td class="mono">2026-12-03 13:39</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat <span class="tag">SSE</span></td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td class="num mono">—</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span> <span class="badge warn">thiếu usage</span></td>
+              <td class="num mono">2 208 ms</td>
+              <td class="num mono">711 ms</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0006">
+              <td class="mono">2026-12-03 13:31</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat</td>
+              <td class="num mono">612</td>
+              <td class="num mono">88</td>
+              <td class="num mono">—</td>
+              <td class="num mono">0.000193</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">900 ms</td>
+              <td class="num mono">—</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0007">
+              <td class="mono">2026-12-03 13:20</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat <span class="tag">SSE</span></td>
+              <td class="num mono">2 004</td>
+              <td class="num mono">512</td>
+              <td class="num mono">1 900</td>
+              <td class="num mono">0.000812</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">1 902 ms</td>
+              <td class="num mono">318 ms</td>
+            </tr>
+            <tr data-request-id="019a1b2c-0008">
+              <td class="mono">2026-12-03 12:58</td>
+              <td>laptop</td>
+              <td class="mono">ds-flash</td>
+              <td class="mono">deepseek-chat</td>
+              <td class="num mono">31</td>
+              <td class="num mono">4</td>
+              <td class="num mono">—</td>
+              <td class="num mono">0.000009</td>
+              <td><span class="mono">200</span> <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td>
+              <td class="num mono">412 ms</td>
+              <td class="num mono">—</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pager">
+        <span class="pager-status">Đang hiện 1–50 · trang tiếp theo dùng cursor</span>
+        <a class="button secondary" href="/usage?cursor=eyJ0cyI6MTc2NDc2MDAwMH0&amp;limit=50">Trang tiếp</a>
+      </div>
+      <p class="footnote">Chi phí tính bằng micro-USD đã chốt lúc request (1 USD = 1.000.000 micro-USD), cột <code>cost_micro_usd</code>. "Thiếu usage" nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.</p>
+    </div>
+  </main>
+</div>
+
+<!-- ===================================================== 11 USAGE EMPTY -->
+<hr class="proto-sep" id="s11">
+<p class="proto-title"><strong>S11</strong> usage — trạng thái rỗng do bộ lọc (phân biệt với "chưa có traffic")</p>
+<div data-screen="usage-empty">
+  <a class="skip-link" href="#s11-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage" aria-current="page">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s11-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Nhật ký request</span>
+          <h1>Usage</h1>
+          <p class="lede">Mỗi dòng là một request đã settle: token do upstream báo về, giá chốt tại thời điểm gọi, độ trễ và TTFT.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="/usage/export.csv">Export CSV</a></div>
+      </div>
+
+      <form class="filters" method="get" action="/usage">
+        <div class="filters-head">
+          <span class="filters-title">Bộ lọc</span>
+          <span class="hint">GET form — chạy được khi không có JS</span>
+        </div>
+        <div class="filter-grid">
+          <label>Từ ngày<input type="date" name="from" value="2026-12-03"></label>
+          <label>Đến ngày<input type="date" name="to" value="2026-12-03"></label>
+          <label>Key
+            <select name="key"><option value="">Tất cả</option><option value="3" selected>ci-eval</option></select>
+          </label>
+          <label>Alias<input type="text" name="alias" value="ds-pro" placeholder="vd. ds-flash"></label>
+          <label>Outcome
+            <select name="outcome"><option value="">Tất cả</option><option value="ok" selected>ok</option></select>
+          </label>
+          <label>Stream
+            <select name="stream"><option value="">Tất cả</option><option value="1" selected>Có</option></select>
+          </label>
+          <label>Số dòng
+            <select name="limit"><option value="25">25</option><option value="50" selected>50</option></select>
+          </label>
+          <label class="check"><input type="checkbox" name="missing" value="1"> Thiếu usage</label>
+        </div>
+        <div class="filter-actions">
+          <span class="applied">Đang áp dụng: 2 bộ lọc</span>
+          <button type="submit">Lọc</button>
+          <a class="button secondary" href="/usage">Xoá lọc</a>
+        </div>
+      </form>
+
+      <div class="empty">
+        <p class="empty-title">Không có request nào khớp bộ lọc</p>
+        <p class="empty-text">Khoảng 03/12/2026, key <strong>ci-eval</strong>, alias <strong>ds-pro</strong>, outcome <strong>ok</strong>, stream <strong>có</strong> — không có dòng nào.</p>
+        <p class="empty-action"><a class="button secondary" href="/usage">Xoá bộ lọc</a></p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================== 12 SETTINGS -->
+<hr class="proto-sep" id="s12">
+<p class="proto-title"><strong>S12</strong> settings — form 3 trường, job nền tách thành khối đọc, không trộn với form</p>
+<div data-screen="settings">
+  <a class="skip-link" href="#s12-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings" aria-current="page">Cài đặt</a><a href="/sessions">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s12-main">
+    <div class="container form-screen">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Toàn cục · một admin</span>
+          <h1>Cài đặt</h1>
+          <p class="lede">Ba giá trị toàn cục lưu trong bảng <code>setting</code>. Lưu là áp dụng ngay cho request kế tiếp — không cần restart.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s13">Phiên đăng nhập</a></div>
+      </div>
+
+      <form class="stack card" method="post" action="/settings">
+        <div class="field">
+          <label for="st-name">Tên hiển thị (site name) <span class="req" aria-hidden="true">*</span></label>
+          <input id="st-name" name="site_name" type="text" value="Router nội bộ" required maxlength="60">
+          <span class="hint">Hiện ở tiêu đề tab và thanh trên của dashboard.</span>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="st-warn">Ngưỡng cảnh báo quota mặc định (%) <span class="req" aria-hidden="true">*</span></label>
+            <input id="st-warn" name="warn_ratio_default" type="number" value="65" min="1" max="100" required>
+            <span class="hint">Mặc định 65%. Dùng cho key không đặt ngưỡng riêng; key đặt riêng thì lấy ngưỡng <strong>nhỏ hơn</strong>. Vượt ngưỡng thì response có <code>x-quota-warning</code>, request vẫn được phục vụ.</span>
+          </div>
+          <div class="field">
+            <label for="st-retention">Giữ usage log bao nhiêu ngày <span class="req" aria-hidden="true">*</span></label>
+            <input id="st-retention" name="usage_retention_days" type="number" value="30" min="1" max="3650" required>
+            <span class="hint">Mặc định 30 ngày. Job dọn dữ liệu chạy trong tiến trình, mỗi ngày một lần, không đụng tới <code>quota_window</code>.</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit">Lưu cài đặt</button>
+          <a class="button secondary" href="#s12">Hoàn tác</a>
+        </div>
+      </form>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Job nền</h2>
+          <span class="section-note">Chỉ đọc · không cấu hình được</span>
+        </div>
+        <div class="card">
+          <dl class="dl">
+            <dt>Dọn phiên admin</dt>
+            <dd>Mỗi 15 phút, xoá <code>admin_session</code> đã quá <code>expires_at</code>.</dd>
+            <dt>Dọn usage log</dt>
+            <dd>Một lần mỗi ngày (UTC), xoá <code>usage_log</code> cũ hơn số ngày ở trên, mỗi câu 5.000 dòng.</dd>
+            <dt>Không cần cron</dt>
+            <dd>Cả hai chạy trong chính tiến trình router; container chỉ có một tiến trình.</dd>
+          </dl>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================== 13 SESSIONS -->
+<hr class="proto-sep" id="s13">
+<p class="proto-title"><strong>S13</strong> sessions — gộp tài khoản + role + "phiên này" vào 1 ô, user agent xuống dòng trong ô thay vì kéo rộng bảng</p>
+<div data-screen="sessions">
+  <a class="skip-link" href="#s13-main">Tới nội dung chính</a>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group"><a href="/">Tổng quan</a><a href="/usage">Usage</a></span>
+      <span class="nav-group"><a href="/providers">Provider</a><a href="/models">Model alias</a><a href="/keys">Client key</a></span>
+      <span class="nav-group secondary"><a href="/settings">Cài đặt</a><a href="/sessions" aria-current="page">Phiên</a></span>
+    </nav>
+    <div class="topbar-meta">
+      <span class="who"><strong>mao@example.com</strong> · owner</span>
+      <form method="post" action="/logout"><button class="link" type="submit">Đăng xuất</button></form>
+    </div>
+  </header>
+  <main id="s13-main">
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Bảo mật tài khoản</span>
+          <h1>Phiên đăng nhập</h1>
+          <p class="lede">Các phiên admin còn hiệu lực. Thu hồi xong là trình duyệt đó bị đẩy về <code>/login</code> ngay ở request kế tiếp.</p>
+        </div>
+        <div class="toolbar"><a class="button secondary" href="#s12">Cài đặt</a></div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="table-sticky-first">
+          <caption>3 phiên còn hiệu lực · cột "hash" là SHA-256 của token, không dùng lại được để đăng nhập</caption>
+          <thead>
+            <tr>
+              <th scope="col">Tài khoản</th>
+              <th scope="col">Thiết bị</th>
+              <th scope="col">IP</th>
+              <th scope="col">Đăng nhập</th>
+              <th scope="col">Dùng gần nhất</th>
+              <th scope="col">Hết hạn</th>
+              <th scope="col"><span class="sr-only">Hành động</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="cell-primary">mao@example.com</span><span class="cell-sub">owner · <span class="badge ok">phiên này</span></span></td>
+              <td class="mono wrap-any">Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0</td>
+              <td class="mono">192.168.1.24</td>
+              <td class="mono">2026-12-03 08:02</td>
+              <td class="mono">2026-12-03 13:58</td>
+              <td class="mono">2026-12-10 08:02</td>
+              <td><span class="hint">Không tự thu hồi</span></td>
+            </tr>
+            <tr>
+              <td><span class="cell-primary">mao@example.com</span><span class="cell-sub">owner</span></td>
+              <td class="mono wrap-any">Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2) Safari/17.2</td>
+              <td class="mono">10.0.0.7</td>
+              <td class="mono">2026-12-02 21:40</td>
+              <td class="mono">2026-12-02 23:11</td>
+              <td class="mono">2026-12-09 21:40</td>
+              <td><button class="tiny danger" type="button">Thu hồi</button></td>
+            </tr>
+            <tr>
+              <td><span class="cell-primary">mao@example.com</span><span class="cell-sub">owner</span></td>
+              <td class="mono wrap-any">curl/8.5.0</td>
+              <td class="mono">127.0.0.1</td>
+              <td class="mono">2026-11-29 06:12</td>
+              <td class="mono">2026-11-29 06:14</td>
+              <td class="mono">2026-12-06 06:12</td>
+              <td><button class="tiny danger" type="button">Thu hồi</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- =========================================================== 14 ERROR -->
+<hr class="proto-sep" id="s14">
+<p class="proto-title"><strong>S14</strong> error — dùng chung layout, có mã lỗi + đường quay lại, không phải trang trắng</p>
+<div data-screen="error">
+  <a class="skip-link" href="#s14-main">Tới nội dung chính</a>
+  <main class="narrow" id="s14-main">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>llm-router <span class="brand-sub">· admin</span></div>
+    <div class="card">
+      <span class="eyebrow">HTTP 502</span>
+      <h1>Upstream không phản hồi</h1>
+      <p class="lede">Router nhận request nhưng upstream <strong>deepseek</strong> không trả response trong 30 giây. Request đã được ghi vào usage với <code>outcome=upstream_error</code>.</p>
+      <div class="banner info">
+        <span class="banner-icon" aria-hidden="true">i</span>
+        <div class="banner-body"><p>Kiểm tra provider trong <a href="#s03">Provider</a> → "Test kết nối".</p></div>
+      </div>
+      <div class="actions">
+        <a class="button" href="#s02">Về tổng quan</a>
+        <a class="button secondary" href="#s03">Provider</a>
+      </div>
+      <p class="footnote">Mã lỗi HTTP 502 · thời điểm 2026-12-03 13:52 UTC</p>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================= 15 INVENTORY -->
+<hr class="proto-sep" id="s15">
+<p class="proto-title"><strong>S15</strong> inventory — mọi component với đủ trạng thái, để đối chiếu AC-3; thu nhỏ cửa sổ để thấy @media 768 / 480</p>
+<div data-screen="inventory">
+  <main>
+    <div class="container">
+      <div class="page-head">
+        <div>
+          <span class="eyebrow">Design system</span>
+          <h1>Component inventory</h1>
+          <p class="lede">Mỗi component kèm đủ trạng thái: thường, hover, focus-visible, active, disabled, loading, lỗi. Class name ở đây là class name phải port sang askama.</p>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="section-head"><h2>Button</h2><span class="section-note">6 trạng thái × 4 biến thể</span></div>
+        <div class="proto-grid">
+          <div class="proto-box">
+            <span class="proto-box-label">primary</span>
+            <div class="actions">
+              <button type="button">Lưu thay đổi</button>
+              <button type="button" disabled>disabled</button>
+              <button type="button" class="is-loading" aria-busy="true">Đang lưu</button>
+            </div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">secondary</span>
+            <div class="actions">
+              <a class="button secondary" href="#s15">Huỷ</a>
+              <button class="secondary" type="button" disabled>disabled</button>
+              <button class="secondary is-loading" type="button" aria-busy="true">Đang tải</button>
+            </div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">danger / danger-solid</span>
+            <div class="actions">
+              <button class="danger" type="button">Thu hồi</button>
+              <button class="danger-solid" type="button">Xoá vĩnh viễn</button>
+              <button class="danger" type="button" disabled>disabled</button>
+            </div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">tiny / link</span>
+            <div class="actions">
+              <button class="tiny secondary" type="button">Toggle</button>
+              <button class="tiny danger" type="button">Archive</button>
+              <button class="link" type="button">Đăng xuất</button>
+              <a class="button tiny secondary" href="#s15">link-button</a>
+            </div>
+          </div>
+        </div>
+        <p class="footnote">Tab qua từng nút để thấy focus ring 2px màu <code>--focus</code> (#5b3eb8, 7.43:1 trên paper). Không có nút nào mất focus.</p>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Badge &amp; tag</h2><span class="section-note">mỗi trạng thái đều có chữ</span></div>
+        <div class="proto-box">
+          <div class="actions">
+            <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>hoạt động</span>
+            <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>gần hạn mức</span>
+            <span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>vượt hạn mức</span>
+            <span class="badge accent">accent</span>
+            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>đã thu hồi</span>
+            <span class="badge neutral">không dùng key</span>
+            <span class="tag">SSE</span>
+            <span class="tag">demo</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Banner</h2><span class="section-note">4 mức, luôn kèm icon + chữ</span></div>
+        <div class="banner ok" role="status"><span class="banner-icon" aria-hidden="true">✓</span><div class="banner-body"><p>Đã lưu provider.</p></div></div>
+        <div class="banner info"><span class="banner-icon" aria-hidden="true">i</span><div class="banner-body"><p>Flash message mặc định của mọi trang (<code>?ok=</code>).</p></div></div>
+        <div class="banner warn"><span class="banner-icon" aria-hidden="true">!</span><div class="banner-body"><p><strong>1 client key</strong> gần hạn mức — request vẫn được phục vụ.</p></div></div>
+        <div class="banner error" role="alert"><span class="banner-icon" aria-hidden="true">!</span><div class="banner-body"><p>Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.</p></div></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Form field</h2><span class="section-note">thường · hint · lỗi · required · disabled · readonly</span></div>
+        <div class="proto-grid">
+          <div class="proto-box">
+            <div class="field">
+              <label for="i-normal">Nhãn thường</label>
+              <input id="i-normal" type="text" value="ds-flash">
+              <span class="hint">Hint: chữ 12px, <code>--ink-3</code>, 6.64:1 trên paper.</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <div class="field invalid">
+              <label for="i-error">Nhãn lỗi</label>
+              <input id="i-error" type="text" value="api.moonshot.cn" aria-invalid="true" aria-describedby="i-error-txt">
+              <span class="error-text" id="i-error-txt">Phải bắt đầu bằng <code>https://</code>.</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <div class="field">
+              <label for="i-dis">Disabled</label>
+              <input id="i-dis" type="text" value="không sửa được" disabled>
+              <span class="hint">Con trỏ <code>not-allowed</code>, chữ 3.41:1 — vẫn đọc được.</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <div class="field">
+              <label for="i-ro">Readonly</label>
+              <input id="i-ro" type="text" value="····b108" readonly>
+              <span class="hint">Viền đứt nét = không nhập được nhưng chọn/copy được.</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <div class="field">
+              <label for="i-req">Bắt buộc <span class="req" aria-hidden="true">*</span></label>
+              <input id="i-req" type="number" value="200000" required>
+              <span class="hint"><code>*</code> màu danger + <code>required</code> cho screen reader.</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <div class="field">
+              <label for="i-sel">Select</label>
+              <select id="i-sel"><option selected>tháng</option><option>ngày</option></select>
+              <label class="check" for="i-check"><input id="i-check" type="checkbox" checked> Checkbox</label>
+            </div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">input-suffix</span>
+            <div class="field">
+              <label for="i-usd">Hạn mức (micro-USD)</label>
+              <input id="i-usd" type="number" value="5000000">
+              <span class="input-suffix"><span>≈</span><output>5.000000 USD</output><span>· 1 USD = 1.000.000 micro-USD</span></span>
+              <span class="hint">Echo chỉ đọc, server render lại — không cần JS. Đây là thứ chặn lỗi sai bậc 1.000×.</span>
+            </div>
+            <div class="field">
+              <label for="i-usd2">Vượt ngưỡng (is-warn)</label>
+              <input id="i-usd2" type="number" value="1200000000">
+              <span class="input-suffix is-warn"><span>≈</span><output>1.200,000000 USD</output><span>· trên mức tối đa</span></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Table</h2><span class="section-note">head sticky · cột số căn phải · hàng lỗi · dense · rỗng</span></div>
+        <div class="table-wrap table-scroll">
+          <table class="table-dense table-sticky-first">
+            <caption>Bảng dense, head dính khi cuộn, cột số căn phải, footer tổng</caption>
+            <thead>
+              <tr>
+                <th scope="col">Mục</th>
+                <th scope="col" class="num">Prompt<span class="th-unit">token</span></th>
+                <th scope="col" class="num">Chi phí<span class="th-unit">USD</span></th>
+                <th scope="col">Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>hàng thường</td><td class="num mono">1 245</td><td class="num mono">0.000502</td><td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span></td></tr>
+              <tr class="row-error"><td>hàng lỗi (gạch đỏ trái)</td><td class="num mono">—</td><td class="num mono">—</td><td><span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>upstream_error</span></td></tr>
+              <tr><td>hàng thiếu usage</td><td class="num mono">—</td><td class="num mono">—</td><td><span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>ok</span> <span class="badge warn">thiếu usage</span></td></tr>
+            </tbody>
+            <tfoot><tr class="table-total"><td>Tổng (hàng tổng dùng <code>.table-total</code>)</td><td class="num mono">1 245</td><td class="num mono">0.000502</td><td></td></tr></tfoot>
+          </table>
+        </div>
+        <div class="empty">
+          <p class="empty-title">Bảng rỗng dùng <code>.empty</code>, không dùng <code>&lt;table&gt;</code> rỗng</p>
+          <p class="empty-text">Không render <code>&lt;table&gt;</code> khi không có dòng — screen reader sẽ đọc một bảng 0 dòng.</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>Quota, pager, key-reveal</h2></div>
+        <div class="proto-grid">
+          <div class="proto-box">
+            <span class="proto-box-label">quota 3 mức</span>
+            <div class="quota"><progress class="quota-bar" value="41" max="100">41%</progress><span class="quota-meta"><span class="pct">41%</span> 4.104220 / 10 USD</span></div>
+            <div class="quota"><progress class="quota-bar warn" value="84" max="100">84%</progress><span class="quota-meta"><span class="pct">84%</span> 4.204100 / 5 USD</span></div>
+            <div class="quota"><progress class="quota-bar danger" value="100" max="100">100%</progress><span class="quota-meta"><span class="pct">100%</span> 1.000000 / 1 USD</span></div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">cell-actions</span>
+            <div class="cell-actions">
+              <button class="tiny secondary" type="button">Test kết nối</button>
+              <button class="tiny secondary" type="submit">Tắt</button>
+              <button class="tiny danger" type="submit">Archive</button>
+            </div>
+            <p class="footnote">Căn phải, <code>flex-wrap</code>: hàng hẹp thì nút xuống dòng, không kéo bảng rộng.</p>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">probe-result (ok / warn / error)</span>
+            <div class="probe-result is-ok" role="status">200 OK · 214 ms · 41 model</div>
+            <div class="probe-result is-warn" role="status">upstream không trả model nào dùng được qua /chat/completions</div>
+            <div class="probe-result is-error" role="status">không kết nối được · connection refused</div>
+            <p class="footnote">Đây là <code>#probe-{{ p.id }}</code> — target của nút Test. Đặt dưới hàng, full width.</p>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">pager</span>
+            <div class="pager">
+              <span class="pager-status">Đang hiện 1–50</span>
+              <a class="button secondary" href="#s15">Trang tiếp</a>
+            </div>
+            <div class="pager">
+              <span class="pager-status">Đã hết dòng khớp bộ lọc</span>
+              <span class="button secondary" aria-disabled="true">Trang tiếp</span>
+            </div>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">secret-once (key-reveal)</span>
+            <div class="secret-once"><input id="inv-plaintext" type="text"
+                 value="sk-lr-4f9a2c7e1b8d6350 DEMO KHONG PHAI KEY THAT"
+                 readonly autocomplete="off" spellcheck="false"
+                 aria-label="Secret một lần (ví dụ)"></div>
+            <p class="footnote">Nền <code>--paper-2</code>, viền trái warn 3px, <code>user-select: all</code>. Trong template thật id là <code>plaintext-key</code> và <code>value=</code> đứng ngay sau <code>id=</code>.</p>
+          </div>
+          <div class="proto-box">
+            <span class="proto-box-label">stat</span>
+            <div class="stat">
+              <span class="stat-label">Chi phí 14 ngày</span>
+              <span class="stat-value primary">3.421869<span class="stat-unit">USD</span></span>
+              <span class="stat-sub">728 request · 2.1% lỗi</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>
