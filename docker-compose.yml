@@ -2,13 +2,17 @@
 # Layout follows docs/spec.md §8.1: port 8080, `env_file: .env`,
 # bind mount `./data:/data`, `restart: unless-stopped`, `stop_grace_period: 30s`.
 #
+# `ROUTER_IMAGE` selects the image: unset, compose builds this tree and tags it
+# `llm-router:dev` (the CI path); set to a GHCR reference, `docker compose pull`
+# fetches that instead. `build: .` stays, so both paths work from one file.
+#
 # Secrets live in .env (gitignored), never in this file: compose only passes the
 # variable names through. Generate a key with `openssl rand -base64 32`.
 
 services:
   router:
     build: .
-    image: llm-router:dev
+    image: ${ROUTER_IMAGE:-llm-router:dev}
     restart: unless-stopped
     env_file:
       - .env

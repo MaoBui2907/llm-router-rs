@@ -1,0 +1,379 @@
+name: CD
+
+# Build and push the container image to GHCR — but only for a commit whose CI run
+# in *this* repository succeeded. This workflow never re-runs the checks: it
+# depends on the CI run, which is the real gate (HYP-327 D1).
+#
+# `workflow_run` is what makes that a structural dependency instead of a copy of
+# the CI steps: a pull request run (including one from a fork) and a fork push
+# are excluded by the conditions on the `publish` job below, not by convention.
+# It also means this file only takes effect once it is on the default branch.
+#
+# No manual re-run trigger on purpose: rolling back pins an existing `sha-*`
+# tag, it does not re-publish anything.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+# Least privilege: read the tree, write packages. `GITHUB_TOKEN` is the only
+# credential — no PAT, no stored secret.
+permissions:
+  contents: read
+  packages: write
+
+# One publish per commit: a re-run of CI, or a tag pushed at a commit already
+# built, must not race the previous run's tags in the same package.
+concurrency:
+  group: cd-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE: llm-router-rs
+  # How many `sha-*`-only versions the prune job keeps.
+  KEEP: "5"
+
+jobs:
+  publish:
+    name: build + push (GHCR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # All of the gate, in one place:
+    #  - the CI run concluded successfully (a red or cancelled run publishes nothing),
+    #  - it was a push, so a pull_request run — including any fork PR — never
+    #    reaches a registry write,
+    #  - the pushed head came from this repository, not a fork,
+    #  - the checkout below is pinned to the exact SHA CI validated.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    outputs:
+      image: ${{ steps.tags.outputs.image }}
+      tags: ${{ steps.tags.outputs.tags }}
+      push: ${{ steps.tags.outputs.push }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      # Full history plus all tags: the tag scheme needs `origin/main` and the
+      # tags pointing at this commit. Credentials are not persisted into
+      # `.git/config` — the job only needs `GITHUB_TOKEN` for the registry.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Resolve the image reference and tag set. The decision lives in
+      # `scripts/ci/image-tags.sh` — the same script the CI job `workflows`
+      # tests — so what gets pushed is what was tested before the merge. The
+      # tag/`on main` resolution is in there too, on purpose: `git tag
+      # --points-at` alone does not list annotated tags on every git version,
+      # which is a bug that would only surface when a release tag was pushed.
+      - name: resolve image tags
+        id: tags
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BASE_BRANCH: main
+        run: |
+          set -euo pipefail
+
+          # The checkout must be the commit CI validated, byte for byte.
+          head="$(git rev-parse HEAD)"
+          if [ "$head" != "$SHA" ]; then
+            echo "::error::HEAD ($head) is not the CI head SHA ($SHA)"
+            exit 1
+          fi
+
+          # No fetch here: `fetch-depth: 0` already fetched every branch
+          # (`+refs/heads/*:refs/remotes/origin/*`), so `origin/main` is present.
+          # A second fetch would NOT work anyway — `persist-credentials: false`
+          # removes the token from `.git/config` when checkout ends, and this
+          # repository is private, so it fails with "could not read Username".
+          # Assert instead of assuming: when `origin/main` is missing,
+          # `image-tags.sh` quietly resolves `on_main=false`, which turns a
+          # broken fetch into "pushed nothing" without ever going red.
+          git rev-parse --verify --quiet "refs/remotes/origin/${BASE_BRANCH}" >/dev/null \
+            || { echo "::error::refs/remotes/origin/${BASE_BRANCH} is missing after checkout; refusing to guess on-main"; exit 1; }
+
+          # "Tip of main" is a fact about the commit graph. `workflow_run.
+          # head_branch` is deliberately not used to tell a branch push from a
+          # tag push: its value for tag runs is not reliable enough to key a
+          # moving tag on. It is logged only.
+          echo "head=$head run_branch=${RUN_BRANCH}"
+
+          bash scripts/ci/image-tags.sh \
+            --repo "$REPO" --sha "$SHA" --git-dir "$PWD" | tee tags.txt
+
+          image="$(sed -n 's/^image=//p' tags.txt)"
+          push="$(sed -n 's/^push=//p' tags.txt)"
+          tags=""
+          while IFS= read -r line; do
+            case "$line" in
+              tag=*) tags="${tags}${image}:${line#tag=}"$'\n' ;;
+            esac
+          done < tags.txt
+
+          {
+            echo "image=$image"
+            echo "push=$push"
+            echo "tags<<IMAGE_TAGS"
+            printf '%s' "$tags"
+            echo "IMAGE_TAGS"
+          } >> "$GITHUB_OUTPUT"
+
+      # A branch that is not main, or a tag that is not vX.Y.Z, resolves to the
+      # sha-* tag only and is never pushed: a stray push must not burn the
+      # 500 MB private-registry storage quota on images nobody deploys.
+      - name: not a release ref — nothing to push
+        if: steps.tags.outputs.push != 'true'
+        run: |
+          echo "::notice::not a release ref (${{ steps.tags.outputs.image }}): no push"
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.tags.outputs.push == 'true'
+
+      - uses: docker/login-action@v3
+        if: steps.tags.outputs.push == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: build + push
+        id: build
+        if: steps.tags.outputs.push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # amd64 only (D4): a release Rust build under QEMU arm64 costs ~10x.
+          platforms: linux/amd64
+          push: ${{ steps.tags.outputs.push }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
+          # Actions-cache backend: free within the Actions quota and it does not
+          # consume the scarce GHCR storage the registry cache would.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # No provenance/SBOM attestations (D6): they add `unknown/unknown`
+          # manifests to the index, which older engines and `docker compose
+          # pull` warn about. Turn them back on once hosts run a newer engine.
+          provenance: false
+          sbom: false
+
+      - name: pushed digest
+        if: steps.tags.outputs.push == 'true'
+        run: echo "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+  smoke:
+    name: smoke test the pushed digest
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: needs.publish.outputs.push == 'true'
+    env:
+      IMAGE: ${{ needs.publish.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Pull by digest, not by tag: this proves the exact artefact that was just
+      # pushed is pullable, not whatever a tag resolves to later.
+      - name: pull by digest
+        run: docker pull "$IMAGE@$DIGEST"
+
+      # Negative assertions: the image must not carry a master key, a token, or
+      # a `.env` file. A Dockerfile that starts COPYing the build context would
+      # trip this.
+      #
+      # The env assertion is checked two independent ways, both of which are
+      # positively controlled below, because an assertion that cannot go red is
+      # worse than no assertion: the first version of this step ran
+      # `/usr/bin/env true`, where `true` is env's *operand* — env executes it and
+      # prints nothing, so the grep could never match. `env -0` (no operand) is
+      # the same listing in a parseable form, and `docker inspect .Config.Env`
+      # reads the image config without starting anything at all — which is where
+      # a Dockerfile `ENV ROUTER_MASTER_KEY=…` would land.
+      - name: image carries no secrets
+        run: |
+          set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          pattern='^ROUTER_MASTER_KEY='
+          env_of() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1"; }
+
+          # Positive control 1: the `env -0` form must see a key injected at run
+          # time. If this cannot match, the negative assertion below is dead code.
+          if ! docker run --rm -e ROUTER_MASTER_KEY=control \
+               --entrypoint /usr/bin/env "$image" -0 \
+               | tr '\0' '\n' | grep -q "$pattern"; then
+            echo "::error::positive control failed (env -0): the assertion cannot fire"
+            exit 1
+          fi
+
+          # Positive control 2: the same format string and grep on a container
+          # created (not started) with the key injected must see it too.
+          docker create --name env-control -e ROUTER_MASTER_KEY=control "$image" >/dev/null
+          if ! env_of env-control | grep -q "$pattern"; then
+            echo "::error::positive control failed (docker inspect): the assertion cannot fire"
+            exit 1
+          fi
+          echo "positive controls: an injected ROUTER_MASTER_KEY is detected by both forms"
+
+          if env_of "$image" | grep -q "$pattern"; then
+            echo "::error::image environment carries ROUTER_MASTER_KEY"
+            exit 1
+          fi
+          echo "no ROUTER_MASTER_KEY in the image config environment"
+
+          if docker run --rm --entrypoint /usr/bin/env "$image" -0 \
+             | tr '\0' '\n' | grep -q "$pattern"; then
+            echo "::error::image runtime environment carries ROUTER_MASTER_KEY"
+            exit 1
+          fi
+          echo "no ROUTER_MASTER_KEY in the image runtime environment"
+
+          if docker history --no-trunc "$image" \
+             | grep -Eq 'ROUTER_MASTER_KEY|master_key|sk-[A-Za-z0-9]{20,}'; then
+            echo "::error::credential-shaped string in an image layer"
+            exit 1
+          fi
+          echo "no credential-shaped string in the image history"
+
+          docker run --rm --entrypoint /bin/sh "$image" -c '
+            for p in /app/.env /app/.env.local /.env /usr/local/bin/.env; do
+              if [ -e "$p" ]; then
+                echo "::error::image contains $p"
+                exit 1
+              fi
+            done
+            echo "no .env in the image"
+          '
+
+      # Run it the way `docker-compose.yml` runs it: read-only root filesystem,
+      # tmpfs /tmp, all capabilities dropped, no new privileges, a volume at
+      # /data. The master key is generated here, passed only through `-e`, never
+      # echoed and never written to a file.
+      - name: run + wait for /healthz, /readyz and HEALTHCHECK
+        run: |
+          set -euo pipefail
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::the publish job reported no digest"
+            exit 1
+          fi
+          image="$IMAGE@$DIGEST"
+          master_key="$(openssl rand -base64 32)"
+
+          docker volume create smoke-data >/dev/null
+          docker run -d --name smoke \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            -v smoke-data:/data \
+            -e ROUTER_DB_PATH=/data/router.db \
+            -e ROUTER_MASTER_KEY="$master_key" \
+            -p 18080:8080 \
+            "$image" >/dev/null
+
+          deadline=$((SECONDS + 60))
+          until curl -fsS http://127.0.0.1:18080/healthz \
+             && curl -fsS http://127.0.0.1:18080/readyz; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::/healthz or /readyz not both 200 within 60s"
+              docker logs smoke
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "healthz + readyz 200 after ${SECONDS}s"
+
+          # The port opening does not mean HEALTHCHECK has run yet.
+          until [ "$(docker inspect --format '{{.State.Health.Status}}' smoke)" = healthy ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::container never became healthy"
+              docker logs smoke
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "HEALTHCHECK = healthy"
+
+      - name: cleanup
+        if: always()
+        run: |
+          docker rm -f smoke 2>/dev/null || :
+          docker rm -f env-control 2>/dev/null || :
+          docker volume rm smoke-data 2>/dev/null || :
+
+  # GHCR private storage is 500 MB on the free tier, so retention is part of the
+  # pipeline, not a debt: drop the oldest sha-* versions beyond KEEP.
+  prune:
+    name: prune old sha-* versions (keep 5)
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: needs.publish.outputs.push == 'true'
+    steps:
+      - name: delete all but the newest KEEP sha-* versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        # Intentionally no `continue-on-error`: prune runs after the push, so a
+        # failure here loses nothing — and a prune that quietly stops working is
+        # exactly what fills the quota.
+        run: |
+          set -euo pipefail
+
+          # The package is owned by the repository owner: `GITHUB_TOKEN` can only
+          # see packages linked to this repository, which is what
+          # `build-push-action` creates here.
+          base="/users/${OWNER}/packages/container/${PACKAGE}/versions"
+
+          # `--paginate` emits one JSON array per page; `jq -s` folds them into one.
+          gh api --paginate "${base}?per_page=100" | jq -s '[.[][]]' > versions.json
+          echo "versions in package ${PACKAGE}: $(jq 'length' versions.json)"
+
+          sha_only=0
+          deleted=0
+          # Newest first, by the version's own update time.
+          while IFS=$'\t' read -r id tags; do
+            [ -n "$id" ] || continue
+            # Only a version whose entire tag set is sha-* is a prune candidate.
+            # Anything else — main, latest, X.Y.Z, X.Y, and also an *untagged*
+            # version, which may still be what a digest-pinned deploy (or the
+            # run summary of an older CD run) points at — is left alone.
+            if [ -z "$tags" ]; then
+              echo "keep   $id [untagged] — not a sha-* candidate"
+              continue
+            fi
+            protected=false
+            # Word splitting is the point here: the tags come back space-joined.
+            # shellcheck disable=SC2086
+            for t in $tags; do
+              if ! printf '%s' "$t" | grep -Eq '^sha-[0-9a-f]{12}$'; then
+                protected=true
+              fi
+            done
+            if [ "$protected" = true ]; then
+              echo "keep   $id [$tags] — carries a moving or semver tag"
+              continue
+            fi
+            sha_only=$((sha_only + 1))
+            if [ "$sha_only" -le "$KEEP" ]; then
+              echo "keep   $id [$tags] — within KEEP=$KEEP"
+              continue
+            fi
+            echo "delete $id [$tags]"
+            gh api -X DELETE "/users/${OWNER}/packages/container/${PACKAGE}/versions/${id}"
+            deleted=$((deleted + 1))
+          done < <(jq -r 'sort_by(.updated_at) | reverse | .[]
+                          | [.id, ((.metadata.container.tags // []) | join(" "))] | @tsv' versions.json)
+
+          echo "pruned ${deleted} version(s); kept the newest ${KEEP} sha-* plus every tagged version"
