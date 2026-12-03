@@ -14,6 +14,7 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 - Stream: khi body có `"stream": true` và upstream trả `text/event-stream`, forward từng chunk; **không** đệm; **không** thêm/sửa/ xoá event.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
 - Retry: **không retry** ở MVP. POST `/v1/chat/completions` không idempotent — timeout trước byte đầu **không** chứng minh upstream chưa xử lý/trừ tiền, retry = double-charge. Chỉ thêm khi upstream có idempotency key.
+  - Ngoại lệ duy nhất đã triển khai (T4, HYP-308): **connect failure** (TCP/TLS handshake chưa xong — request chưa hề được gửi đi) được thử lại **1 lần**. Đây không phải timeout, nên không có nguy cơ double-charge. Timeout vẫn **không** retry.
 
 Ví dụ (không stream):
 

@@ -243,16 +243,8 @@ impl Browser {
 
     /// POST exact bytes with exact headers — the only way to prove the router
     /// forwards the client body verbatim (T4 AC-1) instead of re-serialising it.
-    pub async fn post_raw(
-        &mut self,
-        path: &str,
-        body: Vec<u8>,
-        headers: &[(&str, &str)],
-    ) -> Reply {
-        let mut request = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .body(body);
+    pub async fn post_raw(&mut self, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> Reply {
+        let mut request = self.http.post(format!("{}{path}", self.base)).body(body);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }

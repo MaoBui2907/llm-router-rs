@@ -293,10 +293,7 @@ async fn write_batch(pool: &SqlitePool, rows: &[UsageRecord]) {
     }
 }
 
-async fn insert(
-    conn: &mut sqlx::SqliteConnection,
-    row: &UsageRecord,
-) -> Result<(), sqlx::Error> {
+async fn insert(conn: &mut sqlx::SqliteConnection, row: &UsageRecord) -> Result<(), sqlx::Error> {
     let prompt = row.tokens.map(|t| clamp_tokens(t.prompt));
     let completion = row.tokens.map(|t| clamp_tokens(t.completion));
     let cached = row.tokens.map(|t| clamp_tokens(t.cached));

@@ -61,7 +61,12 @@ async fn received(server: &MockServer) -> Vec<Request> {
 }
 
 /// Seed a provider pointing at `server` plus one alias; returns `(provider_id, alias_id)`.
-async fn seed_route(harness: &Harness, browser: &mut Browser, server: &MockServer, alias: &str) -> (i64, i64) {
+async fn seed_route(
+    harness: &Harness,
+    browser: &mut Browser,
+    server: &MockServer,
+    alias: &str,
+) -> (i64, i64) {
     let provider_id = harness
         .create_provider(
             browser,
@@ -146,14 +151,17 @@ async fn the_upstream_receives_the_client_body_byte_for_byte() {
     );
     // Spot-check the parts a re-serialiser would quietly normalise.
     let text = String::from_utf8(sent).unwrap();
-    assert!(text.contains(r#""temperature":0.70"#), "float form preserved");
     assert!(
-        text.contains(r#"\"trích dẫn\""#),
-        "escaped quote preserved"
+        text.contains(r#""temperature":0.70"#),
+        "float form preserved"
     );
+    assert!(text.contains(r#"\"trích dẫn\""#), "escaped quote preserved");
     assert!(text.contains(r"\u00e9"), "unicode escape preserved");
     assert!(text.contains("Bạn là trợ lý"), "raw UTF-8 preserved");
-    assert!(text.contains(r#""vendor_specific_flag":"keep-me""#), "unknown field preserved");
+    assert!(
+        text.contains(r#""vendor_specific_flag":"keep-me""#),
+        "unknown field preserved"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +456,10 @@ async fn one_request_writes_one_complete_usage_row() {
     let mut browser = harness.admin().await;
     let (provider_id, alias_id) = seed_route(&harness, &mut browser, &server, "ds-flash").await;
     let (key, key_row_id) = harness
-        .create_key(&mut harness.admin().await, &KeyFields::default().label("laptop"))
+        .create_key(
+            &mut harness.admin().await,
+            &KeyFields::default().label("laptop"),
+        )
         .await;
 
     let reply = harness
@@ -624,7 +635,12 @@ async fn models_lists_only_enabled_aliases_on_live_providers() {
     let mut browser = harness.admin().await;
 
     let provider_id = harness
-        .create_provider(&mut browser, "mock", &format!("{}/v1", server.uri()), UPSTREAM_KEY)
+        .create_provider(
+            &mut browser,
+            "mock",
+            &format!("{}/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
         .await;
     for alias in ["ds-flash", "ds-pro"] {
         let reply = harness
@@ -660,7 +676,10 @@ async fn models_lists_only_enabled_aliases_on_live_providers() {
         "AC-6: only live aliases, sorted"
     );
     assert_eq!(body["data"][0]["object"], "model");
-    assert_eq!(body["data"][0]["owned_by"], "mock", "owned_by = provider.name");
+    assert_eq!(
+        body["data"][0]["owned_by"], "mock",
+        "owned_by = provider.name"
+    );
 }
 
 #[tokio::test]
@@ -683,7 +702,12 @@ async fn a_disabled_alias_or_provider_disappears_from_models() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let provider_id = harness
-        .create_provider(&mut browser, "mock", &format!("{}/v1", server.uri()), UPSTREAM_KEY)
+        .create_provider(
+            &mut browser,
+            "mock",
+            &format!("{}/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
         .await;
     let alias_id = {
         let reply = harness
@@ -812,7 +836,9 @@ async fn the_log_and_the_database_never_contain_the_prompt_text() {
             .fetch_all(&harness.state.pool)
             .await
             .unwrap();
-    assert!(all_rows.iter().all(|(label, alias)| !label.contains(MARKER) && !alias.contains(MARKER)));
+    assert!(all_rows
+        .iter()
+        .all(|(label, alias)| !label.contains(MARKER) && !alias.contains(MARKER)));
 }
 
 // ---------------------------------------------------------------------------
@@ -840,7 +866,8 @@ async fn many_requests_are_all_logged_and_the_quota_matches_the_sum() {
     let rows = harness.usage_rows().await;
     assert_eq!(rows.len(), 8, "every request is logged exactly once");
     assert!(
-        rows.iter().all(|row| row.cost_micro_usd == COST_PER_REQUEST),
+        rows.iter()
+            .all(|row| row.cost_micro_usd == COST_PER_REQUEST),
         "each row carries its own cost"
     );
 
@@ -884,7 +911,11 @@ async fn an_unreachable_upstream_is_logged_as_an_upstream_error() {
         .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
         .await;
     assert_eq!(reply.status, 502, "{}", reply.body);
-    assert!(reply.body.contains("upstream_unavailable"), "{}", reply.body);
+    assert!(
+        reply.body.contains("upstream_unavailable"),
+        "{}",
+        reply.body
+    );
 
     let rows = harness.usage_rows().await;
     assert_eq!(rows.len(), 1);
@@ -892,5 +923,9 @@ async fn an_unreachable_upstream_is_logged_as_an_upstream_error() {
     assert_eq!(rows[0].status_code, 502);
     assert_eq!(rows[0].usage_source, "missing");
     assert_eq!(rows[0].cost_micro_usd, 0);
-    assert_eq!(rows[0].alias.as_deref(), Some("ds-flash"), "routing is known");
+    assert_eq!(
+        rows[0].alias.as_deref(),
+        Some("ds-flash"),
+        "routing is known"
+    );
 }
