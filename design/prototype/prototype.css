@@ -1931,13 +1931,18 @@ dialog.confirm::backdrop {
 }
 
 /* ≤ 480px (phone): everything is one column, labels stack, actions full width. */
-@media (max-width: 479px) {
+@media (max-width: 768px) {
   /* Floor width for the first column of a table whose first cell carries a
      long `.cell-sub` second line. Opt-in via `.table-sub-wrap` (today: the
      client-keys table only) because `table-layout: auto` squeezes that column
      to 70px at 390px, wrapping the sub-line to 6-7 lines and growing the row
-     to 160px. 190px keeps it to 2 lines; the table still scrolls horizontally.
-     Tables without the class keep their measured widths (`docs/ui.md` §7.1). */
+     to 160px. 190px keeps it to 2 lines.
+     768px matches the `.table-sticky-first` block above: at 480-768 that table
+     already scrolls (frame 446/734 vs content 722/764), so the floor adds no
+     new scrolling there — it only turns 6 lines into 2. Past 768 the table
+     fits (866/866 at 900px) and a floor would create 18px of scrolling for
+     nothing, so the rule stops here. Tables without the class are untouched
+     (`docs/ui.md` §7.1). */
   .table-sub-wrap td:first-child {
     min-width: 190px;
   }

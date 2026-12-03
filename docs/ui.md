@@ -396,7 +396,7 @@ Nhịp dọc giữa các khối trang: `--sp-8` (32px). Trong khối: `--sp-4`. 
 | Topbar | `.topbar`, `.nav-group`, `.topbar-meta` | thường / link `aria-current="page"` / focus / hẹp (2 dòng, nav cuộn ngang) | — |
 | Tiêu đề trang | `.page-head`, `.eyebrow`, `h1`, `.lede` | thường / có mô tả / có nút hành động bên phải | — |
 | Dải số liệu | `.stat-strip`, `.stat`, `.stat-value`, `.stat-label`, `.stat-sub` | 1 số chính (40px) / 3 số phụ / có phụ đề xu hướng / rỗng (`—`) | — |
-| Bảng | `.table-wrap` > `.table-scroll` > `table.table-dense`, thêm `.table-sticky-first` (cột đầu dính) và `.table-sub-wrap` (cột đầu có bề ngang tối thiểu ở ≤479px, §7.1) | thường / dense (**hàng 30px**, chữ vẫn `--fs-14`) / head sticky / hàng lỗi `.row-error` / ô chính `.cell-primary` + `.cell-sub` / cuộn ngang có `role="region"` + `tabindex="0"` + `aria-label` | focus hàng (nếu có link) |
+| Bảng | `.table-wrap` > `.table-scroll` > `table.table-dense`, thêm `.table-sticky-first` (cột đầu dính) và `.table-sub-wrap` (cột đầu có bề ngang tối thiểu ở ≤768px, §7.1) | thường / dense (**hàng 30px**, chữ vẫn `--fs-14`) / head sticky / hàng lỗi `.row-error` / ô chính `.cell-primary` + `.cell-sub` / cuộn ngang có `role="region"` + `tabindex="0"` + `aria-label` | focus hàng (nếu có link) |
 | Badge trạng thái | `.badge` + `.ok`/`.warn`/`.danger`/`.accent`/`.neutral` | 5 nghĩa, mỗi cái có **chữ** + `.badge-dot` (trang trí, `aria-hidden`) | — |
 | Nhãn mô tả | `.tag` | thường | **Không dùng `.badge` cho nhãn mô tả** (vd `SSE`) — đây là chỗ hiện tại trộn lẫn |
 | Ô hành động | `.cell-actions` | 1 nút / 2–3 nút / hẹp (wrap xuống dòng) | `display:flex; justify-content:flex-end; flex-wrap:wrap; gap:--sp-2` — **không** dùng `.actions` trong `<td>` (`.actions` dùng cho header trang) |
@@ -994,28 +994,43 @@ Breakpoint: **1200 / 1024 / 768 / 480**. Hiện tại chỉ có 768/480 ⇒ kho�
 | `main` | 1400px | 100% − 32px | 100% − 24px | 100% − 24px | 100% − 20px |
 | `.stat-strip` | 4 cột | 4 cột | 2 cột | 2 cột | 1 cột (số chính `--fs-40` 40px → 30px) |
 | `.grid-2` / `.grid-3` | 2 / 3 cột | 2 / 2 cột | 1 cột | 1 cột | 1 cột |
-| Bảng | đủ cột | đủ cột | cuộn ngang trong `.table-scroll` | cuộn ngang | cuộn ngang + cột đầu sticky; bảng nào có dòng phụ dài ở cột đầu thì thêm `.table-sub-wrap` ⇒ `min-width: 190px` (§7.1) |
+| Bảng | đủ cột | đủ cột | cuộn ngang trong `.table-scroll` | cuộn ngang | cuộn ngang + cột đầu sticky; bảng nào có dòng phụ dài ở cột đầu thì thêm `.table-sub-wrap` ⇒ `min-width: 190px` cho tới 768px (§7.1) |
 | `h1` | 24px | 24px | 24px | 24px | 21px (`--fs-24`) |
 | `.dl` | 2 cột (nếu container ≥520px) | 2 cột | 1 cột | 1 cột | 1 cột |
 | `.filters` | 1 hàng 5 ô | 2 hàng | 2 hàng | 1 cột | 1 cột, nút full-width |
 | `.quota-bar` | 160px | 160px | 120px | 100% | 100% |
 | Nút trong bảng | inline | inline | inline | xuống dòng (`.cell-actions`) | full-width, xếp dọc |
 
-### 7.1 Cột đầu bảng ở ≤479px — `.table-sub-wrap { min-width: 190px }`
+### 7.1 Cột đầu bảng ở ≤768px — `.table-sub-wrap { min-width: 190px }`
 
 `table-sticky-first` giữ cột đầu dính khi cuộn ngang, nhưng `table-layout: auto` **không** cho cột đó bề ngang tối thiểu: ở viewport 390px cột đầu của **bảng client key** bị ép còn **70px**, nên `.cell-sub` (`sk-lr-4f9a…a91f · dùng 5 phút trước`, font mono) xuống **6 dòng** (có hàng 7), hàng cao **160px**. Không mất dữ liệu — bảng vẫn cuộn ngang, trang không tràn — nhưng đọc rất mệt.
 
 Cách sửa là **một class quang minh**, không phải selector "thông minh":
 
 ```css
-@media (max-width: 479px) {
+@media (max-width: 768px) {
   .table-sub-wrap td:first-child { min-width: 190px; }
 }
 ```
 
 `<table class="table-sticky-first table-sub-wrap">` — **chỉ bảng client key** mang class này, vì chỉ nó có dòng phụ dài ở cột đầu. Không dùng `:has()`: đã thử và nó kéo cả **sessions** rộng thêm 38px trong khi sessions vốn đã 1 dòng ⇒ thêm cuộn ngang mà **không sửa gì**. Class tường minh cũng không phụ thuộc phiên bản trình duyệt.
 
-Đo trên prototype thật ở **viewport 390px thật** (`Emulation.setDeviceMetricsOverride`, không ép `width` phần tử), `.table-wrap` clientWidth = **356px**:
+**Vì sao dừng ở 768px** (CTO chốt). Ở ≤768px bảng này **vốn đã cuộn ngang**, nên floor không tạo ra loại cuộn mới; quá 768px bảng **vừa** và floor sẽ đẻ ra cuộn ngang để đổi lấy nothing. Đo thật, `.table-wrap` (`clientWidth` khung vs `scrollWidth` nội dung):
+
+| Viewport | khung | nội dung (không floor) | đã cuộn sẵn? | có floor | phát sinh cuộn mới? |
+|---|---|---|---|---|---|
+| 390 | 356 | 722 | có, 366px | 842 | không |
+| 480 | **446** | **722** | **có, 276px** | 842 | không |
+| 600 | 566 | 764 | có, 198px | 884 | không |
+| 767 | 733 | 764 | có, 31px | 884 | không |
+| **768** | **734** | **764** | **có, 30px** | 884 | không |
+| **769** | **735** | **764** | có, 29px | *884 (không áp)* | — rule dừng ở 768 |
+| 900 | **866** | **866** | **không — vừa** | *884 nếu áp* | **có, +18px** ⇒ không áp |
+| 1024 | 990 | 990 | không | 990 (áp cũng không đổi cuộn) | không |
+
+Hàng 769/900 là lý do **không** mở quá 768px: 900px là mốc duy nhất bảng vừa (866/866), ép `min-width: 190px` đẩy nội dung lên **884** ⇒ **+18px cuộn ngang** mà `.cell-sub` ở đó vốn đã 3 dòng, không cải thiện gì. Ở 1024px floor cũng vô hại (cột đầu 172→218px, `scrollWidth` vẫn 990) nhưng không có lợi nên thôi.
+
+Đo ở **viewport 390px thật** (`Emulation.setDeviceMetricsOverride`, không ép `width` phần tử), `.table-wrap` clientWidth = **356px**:
 
 | `min-width` cột đầu | cột đầu | `.cell-sub` | hàng | `.table-scroll` scrollWidth |
 |---|---|---|---|---|
@@ -1024,7 +1039,7 @@ Cách sửa là **một class quang minh**, không phải selector "thông minh"
 | **190px (đang dùng)** | **190px** | **2 dòng** | **129px** | **842px** |
 | 200px | 200px | 2 dòng | 129px | 852px |
 
-Hàng "không đặt" khớp **đúng** số CTO đo độc lập (70px, 6 dòng, 160px, 722px) ⇒ phép đo tái lập được. 180px là ngưỡng **tối thiểu** đã đạt 2 dòng; chọn **190px** để có 10px dự phòng vì `.cell-sub` là dữ liệu thật (`dùng 12 phút trước`, `chưa dùng lần nào`) — đã đo cả 4 chuỗi ở 180/190/200, tất cả **2 dòng**. Trang **không tràn ngang** ở cả 4 mức.
+Hàng "không đặt" khớp **đúng** số CTO đo độc lập (70px, 6 dòng, 160px, `scrollWidth` 722) ⇒ phép đo tái lập được. 180px là ngưỡng **tối thiểu** đã đạt 2 dòng; chọn **190px** để có 10px dự phòng vì `.cell-sub` là dữ liệu thật (`dùng 12 phút trước`, `chưa dùng lần nào`) — đã đo cả 4 chuỗi ở 180/190/200, tất cả **2 dòng**. **Trang không tràn ngang ở mọi mốc** (`documentElement.scrollWidth` = `innerWidth`).
 
 Bốn bảng `table-sticky-first` ở 390px sau khi sửa — **không bảng nào khác đổi**:
 
@@ -1035,11 +1050,9 @@ Bốn bảng `table-sticky-first` ở 390px sau khi sửa — **không bảng n�
 | sessions | **152px** | 1 dòng | **684px** | không đổi |
 | inventory | **83px** | không có | **370px** | không đổi |
 
-Ở 1024px cột đầu keys = 172px (2 dòng), 1440px = 307px (1 dòng) — không có vấn đề, rule chỉ chạy ở ≤479px.
+Ở 1024px cột đầu keys = 172px (2 dòng), 1440px = 307px (1 dòng) — không có vấn đề.
 
-**Giới hạn đã biết, chưa sửa (chờ CTO quyết):** cùng hiện tượng vẫn còn ở **480px và 768px** — cột đầu keys vẫn 70px / 7 dòng / hàng 160px. Nhưng ở hai mốc đó bảng hiện **đang vừa** (`722/722` và `734/764`, không cuộn ngang), nên áp `min-width: 190px` sẽ **thêm** cuộn ngang cho một bảng đang vừa: đánh đổi thật, cần CTO quyết chứ Designer không tự mở rộng phạm vi.
-
-**QA:** test ở **viewport 390px thật** (không ép width phần tử) và assert `.cell-sub` cột đầu **≤3 dòng**; đừng assert số px cố định của cột (phụ thuộc font) và đừng assert bề ngang bảng usage thay đổi.
+**QA:** test ở **viewport 390px và 768px thật** (không ép width phần tử) và assert `.cell-sub` cột đầu **≤3 dòng**; đừng assert số px cố định của cột (phụ thuộc font), đừng assert bề ngang bảng usage thay đổi, và **đừng** kỳ vọng rule chạy ở 769px+.
 
 **Mức bằng chứng — đọc kỹ trước khi trích dẫn:** đây là số **đo bằng DevTools/console trong trình duyệt thật** (Playwright trên Chromium), không phải ảnh chụp và không phải log cam kết trong CI. Nếu QA muốn tái lập, chạy đoạn script ở §8.1 — cùng script đã sinh ra các số dưới đây.
 
@@ -1337,6 +1350,7 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 **Bước 2 — component CSS (không đổi markup)**
 - [ ] `.skip-link`, `.sr-only`, `main#main`.
 - [ ] Bảng: `.table-wrap`/`.table-scroll` (thead sticky, `.table-dense`, `.row-error`, `.cell-primary`, `.cell-sub`, `.th-unit`, `.num`, `.mono`).
+- [ ] Bảng có cột đầu dính: `.table-sticky-first` (đã có trong CSS hiện tại — giữ nguyên), và **thêm mới** `.table-sub-wrap td:first-child { min-width: 190px }` **nằm trong `@media (max-width: 768px)`** (không phải 479px). Lý do + số đo: §7.1. Chỉ bảng client key mang class này.
 - [ ] `.badge.*` + `.tag`, `.banner.*`, `.button.*`, `.field.*`, `.stat-strip`, `.quota` + `progress.quota-bar`, `.empty`/`.empty-steps`, `.pager`, `.dl` (1 cột), `.summary`, `.filters`.
 - [ ] Media query 1200/1024/768/480 theo §7 + `prefers-reduced-motion` + `prefers-contrast`.
 
@@ -1347,6 +1361,7 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 - [ ] `providers/list.html`, `providers/form.html` (§6.3, §6.4) — **giữ hx-***.
 - [ ] `models/list.html`, `models/form.html` (§6.5, §6.6) — thêm trạng thái rỗng 3 bước.
 - [ ] `keys/list.html`, `keys/form.html`, `keys/reveal.html` (§6.7–6.9) — **giữ `<option value="day" selected>`** đúng nguyên chuỗi (một space, không attribute thêm).
+- [ ] `keys/list.html`: bảng key dùng `<table class="table-sticky-first table-sub-wrap">` — **chỉ bảng này**, không thêm `.table-sub-wrap` cho bảng khác (§7.1).
 - [ ] `keys/reveal.html`: giữ `<input id="plaintext-key" … value="{{ plaintext }}" readonly>` **nguyên thứ tự attribute**; chỉ đổi `class` + bọc `<div class="secret-once">`. Xem §9.1 — đây là thứ dễ phá nhất trong toàn bộ task.
 - [ ] `usage/list.html` (§6.10) — gộp Status vào Kết quả, 2 trạng thái rỗng, sticky head, pager.
 - [ ] `settings/form.html`, `sessions/list.html` (§6.11, §6.12).
