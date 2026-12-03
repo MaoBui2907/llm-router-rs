@@ -137,7 +137,7 @@ async fn index(
     Extension(session): Extension<AdminSession>,
 ) -> Result<Response, AdminError> {
     let settings = settings::load(&state.pool).await?;
-    let base = Base::from_settings(&settings, &session, Nav::Dashboard, String::new());
+    let base = Base::from_settings(&settings, &session, Nav::Dashboard, view::Flash::NONE);
 
     let now = state.now();
     let today = crate::maintenance::utc_day(now);

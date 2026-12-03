@@ -67,13 +67,7 @@ async fn sessions_page(
     Extension(session): Extension<AdminSession>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Sessions,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
+    let base = Base::load(&state, &session, Nav::Sessions, view::flash_from(&query)).await;
 
     let rows: Vec<SessionListRow> = sqlx::query_as(
         "SELECT s.token_hash, u.email, u.role, s.user_agent, s.ip, s.created_at, \

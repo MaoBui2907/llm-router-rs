@@ -39,9 +39,9 @@
   <main id="main">
     <div class="{% block container_class %}container{% endblock %}">
       {% if !base.flash.is_empty() %}
-        <div class="banner info" role="status">
-          <span class="banner-icon" aria-hidden="true">i</span>
-          <div class="banner-body"><p>{{ base.flash }}</p></div>
+        <div class="banner {{ base.flash.level }}" role="{% if base.flash.level == "error" %}alert{% else %}status{% endif %}">
+          <span class="banner-icon" aria-hidden="true">{% if base.flash.level == "error" %}!{% else %}✓{% endif %}</span>
+          <div class="banner-body"><p>{{ base.flash.text }}</p></div>
         </div>
       {% endif %}
       {% block content %}{% endblock %}

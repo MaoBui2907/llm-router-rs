@@ -67,12 +67,7 @@ async fn settings_page(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     let settings = settings::load(&state.pool).await?;
-    let base = Base::from_settings(
-        &settings,
-        &session,
-        Nav::Settings,
-        view::flash_from(&query).to_string(),
-    );
+    let base = Base::from_settings(&settings, &session, Nav::Settings, view::flash_from(&query));
     let body = settings_html(&settings, base, Default::default());
     Ok(Html(body.render()?).into_response())
 }
@@ -115,7 +110,7 @@ async fn save_settings(
         if let Ok(value) = retention.as_ref() {
             current.usage_retention_days = *value;
         }
-        let base = Base::from_settings(&current, &session, Nav::Settings, String::new());
+        let base = Base::from_settings(&current, &session, Nav::Settings, view::Flash::NONE);
         let errors = [
             site_name.err().unwrap_or_default(),
             warn_ratio.err().unwrap_or_default(),

@@ -309,6 +309,37 @@ impl FormTemplate {
             provider_missing,
         }
     }
+
+    /// Read-only `≈ USD` echo under each price field (spec §6.6): the operator
+    /// types micro-USD and sees the dollars without doing the 1000× in their
+    /// head. Blank/invalid input renders `—`, cached still blank means "billed at
+    /// the uncached price".
+    pub fn price_in_usd(&self) -> String {
+        price_echo(&self.price_in)
+    }
+
+    pub fn price_out_usd(&self) -> String {
+        price_echo(&self.price_out)
+    }
+
+    pub fn price_cached_usd(&self) -> String {
+        match self.price_cached_in.trim() {
+            "" => "theo giá input".to_string(),
+            raw => match raw.parse::<i64>() {
+                Ok(0) => "0 (miễn phí)".to_string(),
+                _ => price_echo(raw),
+            },
+        }
+    }
+}
+
+/// `200000` → `0.200000 USD`; anything unparsable → `—` so a half-typed number
+/// never looks like a price.
+fn price_echo(raw: &str) -> String {
+    match raw.trim().parse::<i64>() {
+        Ok(value) if value >= 0 => format!("{} USD", view::micro_usd(value)),
+        _ => "—".to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -353,13 +384,7 @@ async fn list(
     let aliases = sqlx::query_as::<_, AliasRow>(&alias_select("1 = 1 ORDER BY a.alias"))
         .fetch_all(&state.pool)
         .await?;
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Models,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
+    let base = Base::load(&state, &session, Nav::Models, view::flash_from(&query)).await;
     Ok(Html(ListTemplate { base, aliases }.render()?).into_response())
 }
 
@@ -367,7 +392,7 @@ async fn new_form(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(&state, &session, Nav::Models, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
     Ok(Html(FormTemplate::new_page(base, providers).render()?).into_response())
 }
@@ -378,7 +403,7 @@ async fn edit_form(
     Path(id): Path<i64>,
 ) -> Result<Response, AdminError> {
     let row = load_alias(&state, id).await?;
-    let base = Base::load(&state, &session, Nav::Models, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
     let template = FormTemplate {
         base,
@@ -618,7 +643,7 @@ async fn alias_form_error(
     form: AliasForm,
     message: String,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(state, session, Nav::Models, String::new()).await;
+    let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(state).await?;
     let provider_id = form.provider_id.trim().parse::<i64>().unwrap_or(0);
     let template = FormTemplate {

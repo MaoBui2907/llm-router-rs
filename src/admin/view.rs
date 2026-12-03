@@ -46,13 +46,52 @@ pub struct Base {
     pub admin_role: String,
     pub csrf: String,
     pub nav: &'static str,
-    pub flash: String,
+    pub flash: Flash,
+}
+
+/// One banner under the topbar: its level (`ok`, `error` or empty for none) and
+/// its copy. Built from `flash_from`, so the level can never be set from the URL.
+#[derive(Debug, Clone, Default)]
+pub struct Flash {
+    /// Banner modifier appended to `.banner`; empty renders no banner.
+    pub level: &'static str,
+    pub text: String,
+}
+
+impl Flash {
+    /// No banner. Used by render-only paths (a first GET, an htmx fragment) that
+    /// have no redirect to explain.
+    pub const NONE: Flash = Flash {
+        level: "",
+        text: String::new(),
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+impl From<(&'static str, &'static str)> for Flash {
+    fn from((level, text): (&'static str, &'static str)) -> Self {
+        match text.is_empty() {
+            true => Self::default(),
+            false => Self {
+                level,
+                text: text.to_string(),
+            },
+        }
+    }
 }
 
 impl Base {
     /// Build the layout context, reading `site_name` from `setting` (defaults to
     /// `llm-router` when the row is missing).
-    pub async fn load(state: &AppState, session: &AdminSession, nav: Nav, flash: String) -> Self {
+    pub async fn load(
+        state: &AppState,
+        session: &AdminSession,
+        nav: Nav,
+        flash: impl Into<Flash>,
+    ) -> Self {
         let site_name = db::get_setting(&state.pool, crate::settings::KEY_SITE_NAME)
             .await
             .ok()
@@ -66,7 +105,7 @@ impl Base {
             admin_role: session.role.clone(),
             csrf: session.csrf_token.clone(),
             nav: nav.as_str(),
-            flash,
+            flash: flash.into(),
         }
     }
 
@@ -77,7 +116,7 @@ impl Base {
         settings: &crate::settings::Settings,
         session: &AdminSession,
         nav: Nav,
-        flash: String,
+        flash: impl Into<Flash>,
     ) -> Self {
         Self {
             site_name: settings.site_name.clone(),
@@ -85,16 +124,35 @@ impl Base {
             admin_role: session.role.clone(),
             csrf: session.csrf_token.clone(),
             nav: nav.as_str(),
-            flash,
+            flash: flash.into(),
         }
     }
 }
 
-/// Turn a `?ok=`/`?err=` redirect parameter into a flash message.
+/// Turn a `?ok=`/`?err=` redirect parameter into a `(level, text)` pair.
 ///
 /// Only codes are passed through the URL — never user data, never a secret — so
 /// the message text lives in code and a crafted link cannot inject copy.
-pub fn flash_from(query: &HashMap<String, String>) -> &'static str {
+///
+/// `level` is the banner modifier the template appends to `.banner`
+/// (`ok` for a saved/finished action, `error` for a refusal); `level` and text
+/// are both empty when the query carries no known code, so the page renders no
+/// banner at all (CTO-Q1 = A, `docs/ui.md` §12).
+pub fn flash_from(query: &HashMap<String, String>) -> (&'static str, &'static str) {
+    let level = match (query.get("ok"), query.get("err")) {
+        (Some(_), _) => "ok",
+        (None, Some(_)) => "error",
+        (None, None) => return ("", ""),
+    };
+    match flash_text(query) {
+        // An unknown code is not a message: no banner, and no level to style it.
+        "" => ("", ""),
+        text => (level, text),
+    }
+}
+
+/// The copy behind a flash code, without its banner level.
+fn flash_text(query: &HashMap<String, String>) -> &'static str {
     match (
         query.get("ok").map(String::as_str),
         query.get("err").map(String::as_str),
@@ -210,15 +268,19 @@ mod tests {
     #[test]
     fn flash_codes_map_to_messages_and_ignore_user_data() {
         let mut q = HashMap::new();
-        assert_eq!(flash_from(&q), "");
+        assert_eq!(flash_from(&q), ("", ""));
         q.insert("ok".to_string(), "provider_created".to_string());
-        assert!(flash_from(&q).contains("mã hoá"));
+        let (level, text) = flash_from(&q);
+        assert_eq!(level, "ok", "a saved action renders a success banner");
+        assert!(text.contains("mã hoá"));
         q.clear();
         q.insert("err".to_string(), "provider_in_use".to_string());
-        assert!(flash_from(&q).contains("alias"));
+        let (level, text) = flash_from(&q);
+        assert_eq!(level, "error", "a refusal renders an error banner");
+        assert!(text.contains("alias"));
         q.clear();
         q.insert("err".to_string(), "<script>alert(1)</script>".to_string());
-        assert_eq!(flash_from(&q), "", "unknown codes render nothing");
+        assert_eq!(flash_from(&q), ("", ""), "unknown codes render nothing");
     }
 
     #[test]
@@ -227,6 +289,25 @@ mod tests {
         assert!(!tokens_equal("abc", "abd"));
         assert!(!tokens_equal("abc", "ab"));
         assert!(!tokens_equal("", ""));
+    }
+
+    #[test]
+    fn a_flash_carries_its_level_with_its_copy() {
+        let saved = Flash::from(("ok", "Đã lưu."));
+        assert_eq!(saved.level, "ok");
+        assert_eq!(saved.text, "Đã lưu.");
+        assert!(!saved.is_empty());
+
+        let refused = Flash::from(("error", "Provider đang được alias dùng."));
+        assert_eq!(
+            refused.level, "error",
+            "a refusal must not look like a save"
+        );
+
+        // No copy, no banner — and no stray level either.
+        assert!(Flash::from(("ok", "")).is_empty());
+        assert_eq!(Flash::from(("ok", "")).level, "");
+        assert!(Flash::NONE.is_empty());
     }
 
     #[test]

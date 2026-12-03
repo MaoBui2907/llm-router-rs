@@ -512,7 +512,7 @@ async fn list(
     // One statement for the whole layout's site name (the page's query budget is
     // 3: settings, rows, key list).
     let settings = settings::load(&state.pool).await?;
-    let base = Base::from_settings(&settings, &session, Nav::Usage, String::new());
+    let base = Base::from_settings(&settings, &session, Nav::Usage, view::Flash::NONE);
 
     // Page rows: LIMIT n+1 so "is there a next page" needs no COUNT query.
     let mut sql = format!("{SELECT_COLUMNS}{}", filter.where_sql);
