@@ -21,6 +21,7 @@ pub enum Nav {
     Keys,
     Usage,
     Settings,
+    Sessions,
 }
 
 impl Nav {
@@ -32,6 +33,7 @@ impl Nav {
             Nav::Keys => "keys",
             Nav::Usage => "usage",
             Nav::Settings => "settings",
+            Nav::Sessions => "sessions",
         }
     }
 }
@@ -51,15 +53,34 @@ impl Base {
     /// Build the layout context, reading `site_name` from `setting` (defaults to
     /// `llm-router` when the row is missing).
     pub async fn load(state: &AppState, session: &AdminSession, nav: Nav, flash: String) -> Self {
-        let site_name = db::get_setting(&state.pool, "site_name")
+        let site_name = db::get_setting(&state.pool, crate::settings::KEY_SITE_NAME)
             .await
             .ok()
             .flatten()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "llm-router".to_string());
+            .unwrap_or_else(|| crate::settings::DEFAULT_SITE_NAME.to_string());
 
         Self {
             site_name,
+            admin_email: session.email.clone(),
+            admin_role: session.role.clone(),
+            csrf: session.csrf_token.clone(),
+            nav: nav.as_str(),
+            flash,
+        }
+    }
+
+    /// Build the layout from settings a page already loaded, so a page whose
+    /// query budget is fixed (`/usage`: AC-6) does not spend an extra statement
+    /// re-reading `site_name`.
+    pub fn from_settings(
+        settings: &crate::settings::Settings,
+        session: &AdminSession,
+        nav: Nav,
+        flash: String,
+    ) -> Self {
+        Self {
+            site_name: settings.site_name.clone(),
             admin_email: session.email.clone(),
             admin_role: session.role.clone(),
             csrf: session.csrf_token.clone(),
@@ -89,6 +110,9 @@ pub fn flash_from(query: &HashMap<String, String>) -> &'static str {
             "alias_archived" => "Đã archive alias.",
             "key_updated" => "Đã lưu client key.",
             "key_revoked" => "Đã thu hồi client key — request tiếp theo sẽ 401.",
+            "key_created" => "Đã tạo client key.",
+            "settings_saved" => "Đã lưu cài đặt — áp dụng ngay cho request kế tiếp.",
+            "session_revoked" => "Đã thu hồi phiên admin.",
             _ => "",
         },
         (None, Some(code)) => match code {
@@ -100,6 +124,10 @@ pub fn flash_from(query: &HashMap<String, String>) -> &'static str {
             "alias_in_use" => "Alias đã tồn tại ở một hàng đang hoạt động.",
             "key_not_found" => "Không tìm thấy client key, hoặc key đã bị thu hồi trước đó.",
             "invalid" => "Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.",
+            "settings_invalid" => "Cài đặt không hợp lệ — kiểm tra lại các ô được đánh dấu.",
+            "session_not_found" => {
+                "Không tìm thấy phiên admin (có thể đã hết hạn hoặc bị thu hồi)."
+            }
             _ => "",
         },
         _ => "",
@@ -130,6 +158,25 @@ pub fn format_ms(ms: i64) -> String {
         Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
         None => "—".to_string(),
     }
+}
+
+/// Group an integer with thin thousands separators: `1234567` → `1 234 567`.
+///
+/// Token counts in the usage table are read at a glance; a six-digit number
+/// without grouping is misread as often as not.
+pub fn thousands(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if value < 0 {
+        out.push('-');
+    }
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push('\u{202f}');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Format micro-USD for display: `1_234_567` → `1.234567`.
@@ -180,6 +227,15 @@ mod tests {
         assert!(!tokens_equal("abc", "abd"));
         assert!(!tokens_equal("abc", "ab"));
         assert!(!tokens_equal("", ""));
+    }
+
+    #[test]
+    fn thousands_groups_digits_without_locale_surprises() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1\u{202f}000");
+        assert_eq!(thousands(1_234_567), "1\u{202f}234\u{202f}567");
+        assert_eq!(thousands(-4_200), "-4\u{202f}200");
     }
 
     #[test]

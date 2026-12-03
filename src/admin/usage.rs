@@ -1,0 +1,799 @@
+//! `/usage` and `/usage/export.csv` — the usage table with filters, cursor
+//! pagination and a streaming CSV export (`docs/tasks.md §T6` AC-2, AC-3, AC-6;
+//! `docs/api.md §2`).
+//!
+//! **Cursor pagination, not `OFFSET`.** Rows are ordered by `(ts DESC, id DESC)`
+//! and the next page starts strictly after the last row of the previous page
+//! (`ts < ? OR (ts = ? AND id < ?)`). `OFFSET` would shift when a concurrent
+//! request appends a row, which is exactly the "page 2 repeats or skips a row"
+//! failure AC-2 forbids.
+//!
+//! **Query budget.** One `/usage` page load issues exactly three statements —
+//! `setting` (site name), the filtered page rows, and the key list for the filter
+//! `<select>` — whatever the number of rows rendered (AC-6: no N+1). The auth
+//! middleware's session read/refresh is outside the handler and is not counted.
+//!
+//! **Streaming export.** The CSV handler never holds the result set: it walks the
+//! same filter in keyset batches of [`CSV_BATCH_ROWS`] and pushes each batch into a
+//! bounded channel that feeds the response body, so a 10k-row export uses the
+//! channel depth, not 10k rows, of memory (AC-3).
+
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::header;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::{Extension, Router};
+use serde::Deserialize;
+use sqlx::sqlite::SqliteArguments;
+use sqlx::{FromRow, Sqlite, SqlitePool};
+use tokio::sync::mpsc;
+
+use crate::admin::view::{self, Base, Nav};
+use crate::admin::{AdminError, AdminSession};
+use crate::settings;
+use crate::state::AppState;
+
+/// Rows per page when the request does not ask for another size.
+pub const DEFAULT_PAGE_SIZE: u32 = 50;
+/// Upper bound on `?limit=`, so one page cannot ask SQLite for the whole table.
+pub const MAX_PAGE_SIZE: u32 = 200;
+/// Rows per keyset batch while streaming the CSV export.
+pub const CSV_BATCH_ROWS: i64 = 1_000;
+/// Page sizes the `/usage` control offers, smallest first.
+const PAGE_SIZES: [u32; 4] = [25, 50, 100, 200];
+/// How many CSV chunks may wait in the channel before the database loop blocks.
+pub const CSV_CHANNEL_DEPTH: usize = 8;
+
+/// CSV header — the same columns as the `/usage` table, `request_id` included
+/// (`docs/tasks.md §T6` AC-3).
+pub const CSV_HEADER: &str = "request_id,ts,key_label,alias,provider_name,upstream_model,outcome,\
+stream,status_code,prompt_tokens,completion_tokens,cached_tokens,cost_micro_usd,latency_ms,\
+ttft_ms,usage_source\n";
+
+/// The `outcome` values `migrations/0001_init.sql` allows.
+pub const OUTCOMES: [&str; 5] = [
+    "ok",
+    "upstream_error",
+    "client_error",
+    "client_closed",
+    "internal_error",
+];
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/usage", get(list))
+        .route("/usage/export.csv", get(export))
+}
+
+// ---------------------------------------------------------------------------
+// Filters
+// ---------------------------------------------------------------------------
+
+/// Raw `?query` values. Everything is a string because it arrives from a form;
+/// [`Filters::parse`] validates and turns it into SQL.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Filters {
+    /// Inclusive lower bound, `YYYY-MM-DD` (UTC).
+    #[serde(default)]
+    pub from: String,
+    /// Inclusive upper bound, `YYYY-MM-DD` (UTC).
+    #[serde(default)]
+    pub to: String,
+    /// `client_key.id`.
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default)]
+    pub outcome: String,
+    /// `1` = only streams, `0` = only non-streams.
+    #[serde(default)]
+    pub stream: String,
+    /// `1` = only rows where the upstream reported no usage.
+    #[serde(default)]
+    pub missing: String,
+    /// `<ts>_<id>` of the last row of the previous page.
+    #[serde(default)]
+    pub cursor: String,
+    #[serde(default)]
+    pub limit: String,
+}
+
+/// One bound SQL value. The filters are dynamic, so the bind list is dynamic too.
+#[derive(Debug, Clone)]
+enum Bind {
+    I64(i64),
+    Text(String),
+}
+
+impl Bind {
+    fn apply<'q, O>(
+        &self,
+        query: sqlx::query::QueryAs<'q, Sqlite, O, SqliteArguments<'q>>,
+    ) -> sqlx::query::QueryAs<'q, Sqlite, O, SqliteArguments<'q>> {
+        match self {
+            Bind::I64(value) => query.bind(*value),
+            Bind::Text(value) => query.bind(value.clone()),
+        }
+    }
+}
+
+/// A validated filter set, ready to build the page query and the export.
+#[derive(Debug, Clone)]
+pub struct SqlFilter {
+    /// `WHERE …` clause, or an empty string when nothing is filtered.
+    where_sql: String,
+    binds: Vec<Bind>,
+    limit: i64,
+    cursor: Option<(i64, i64)>,
+    /// Normalised values, echoed back into the form.
+    pub from: String,
+    pub to: String,
+    pub key: String,
+    pub alias: String,
+    pub outcome: String,
+    pub stream: String,
+    pub missing: String,
+    pub limit_raw: String,
+}
+
+fn parse_day(raw: &str, field: &str) -> Result<Option<(String, i64)>, AdminError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let date = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+        AdminError::BadRequest(format!(
+            "{field} phải có dạng YYYY-MM-DD (ví dụ 2026-05-01)."
+        ))
+    })?;
+    let start = date
+        .and_hms_opt(0, 0, 0)
+        .map(|dt| dt.and_utc().timestamp_millis())
+        .unwrap_or(0);
+    Ok(Some((date.format("%Y-%m-%d").to_string(), start)))
+}
+
+/// `YYYY-MM-DD` → midnight UTC in unix ms, plus the start of the next day
+/// (exclusive upper bound).
+fn day_start_ms(day: &str) -> i64 {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc().timestamp_millis())
+        .unwrap_or(0)
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+impl Filters {
+    /// Validate the query string into SQL.
+    pub fn parse(&self) -> Result<SqlFilter, AdminError> {
+        let mut parts: Vec<String> = Vec::new();
+        let mut binds: Vec<Bind> = Vec::new();
+
+        let mut from = String::new();
+        let mut to = String::new();
+        let mut lower: Option<i64> = None;
+        let mut upper: Option<i64> = None;
+
+        if let Some((day, start)) = parse_day(&self.from, "Từ ngày")? {
+            parts.push("ts >= ?".to_string());
+            binds.push(Bind::I64(start));
+            lower = Some(start);
+            from = day;
+        }
+        if let Some((day, start)) = parse_day(&self.to, "Đến ngày")? {
+            parts.push("ts < ?".to_string());
+            binds.push(Bind::I64(start.saturating_add(DAY_MS)));
+            upper = Some(start);
+            to = day;
+        }
+        if let (Some(lower), Some(upper)) = (lower, upper) {
+            if lower > upper {
+                return Err(AdminError::BadRequest(
+                    "Khoảng thời gian không hợp lệ: \"từ ngày\" phải trước hoặc bằng \"đến ngày\"."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let mut key = String::new();
+        if !self.key.trim().is_empty() {
+            let id: i64 = self.key.trim().parse().map_err(|_| {
+                AdminError::BadRequest(
+                    "Key không hợp lệ — chọn một key trong danh sách.".to_string(),
+                )
+            })?;
+            parts.push("client_key_id = ?".to_string());
+            binds.push(Bind::I64(id));
+            key = id.to_string();
+        }
+
+        let alias = self.alias.trim().to_string();
+        if !alias.is_empty() {
+            parts.push("alias = ?".to_string());
+            binds.push(Bind::Text(alias.clone()));
+        }
+
+        let outcome = self.outcome.trim().to_string();
+        if !outcome.is_empty() {
+            if !OUTCOMES.contains(&outcome.as_str()) {
+                return Err(AdminError::BadRequest(
+                    "Outcome không nằm trong danh sách cho phép.".to_string(),
+                ));
+            }
+            parts.push("outcome = ?".to_string());
+            binds.push(Bind::Text(outcome.clone()));
+        }
+
+        let stream = self.stream.trim().to_string();
+        if !stream.is_empty() {
+            let flag = match stream.as_str() {
+                "1" => 1_i64,
+                "0" => 0_i64,
+                _ => {
+                    return Err(AdminError::BadRequest(
+                        "Stream phải là 0 hoặc 1.".to_string(),
+                    ))
+                }
+            };
+            parts.push("stream = ?".to_string());
+            binds.push(Bind::I64(flag));
+        }
+
+        let missing = if self.missing.trim() == "1" {
+            parts.push("usage_source = 'missing'".to_string());
+            "1".to_string()
+        } else {
+            String::new()
+        };
+
+        let cursor = if self.cursor.trim().is_empty() {
+            None
+        } else {
+            let (ts, id) = self.cursor.trim().split_once('_').ok_or_else(|| {
+                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
+            })?;
+            let ts: i64 = ts.parse().map_err(|_| {
+                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
+            })?;
+            let id: i64 = id.parse().map_err(|_| {
+                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
+            })?;
+            Some((ts, id))
+        };
+
+        let limit = match self.limit.trim() {
+            "" => DEFAULT_PAGE_SIZE,
+            raw => raw.parse::<u32>().map_err(|_| {
+                AdminError::BadRequest("Số hàng mỗi trang phải là số nguyên.".to_string())
+            })?,
+        }
+        .clamp(1, MAX_PAGE_SIZE) as i64;
+
+        let where_sql = if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", parts.join(" AND "))
+        };
+
+        Ok(SqlFilter {
+            where_sql,
+            binds,
+            limit,
+            cursor,
+            from,
+            to,
+            key,
+            alias,
+            outcome,
+            stream,
+            missing,
+            limit_raw: limit.to_string(),
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct UsageRow {
+    id: i64,
+    request_id: String,
+    ts: i64,
+    client_key_id: Option<i64>,
+    key_label: Option<String>,
+    alias: Option<String>,
+    provider_name: Option<String>,
+    upstream_model: Option<String>,
+    outcome: String,
+    stream: i64,
+    status_code: Option<i64>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+    cached_tokens: Option<i64>,
+    cost_micro_usd: i64,
+    latency_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+    usage_source: String,
+}
+
+const SELECT_COLUMNS: &str = "SELECT id, request_id, ts, client_key_id, key_label, alias, \
+     provider_name, upstream_model, outcome, stream, status_code, prompt_tokens, \
+     completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source \
+     FROM usage_log";
+
+fn bind_all<'q, O>(
+    mut query: sqlx::query::QueryAs<'q, Sqlite, O, SqliteArguments<'q>>,
+    binds: &[Bind],
+) -> sqlx::query::QueryAs<'q, Sqlite, O, SqliteArguments<'q>> {
+    for bind in binds {
+        query = bind.apply(query);
+    }
+    query
+}
+
+// ---------------------------------------------------------------------------
+// View models
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow)]
+struct KeyOptionRow {
+    id: i64,
+    label: String,
+}
+
+/// One `<option>`: askama compares `&String` fields with string literals
+/// unreliably, so the "is this one selected" decision is made in Rust.
+pub struct OptionView {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+impl OptionView {
+    fn new(value: &str, label: &str, selected: bool) -> Self {
+        Self {
+            value: value.to_string(),
+            label: label.to_string(),
+            selected,
+        }
+    }
+}
+
+pub struct UsageRowView {
+    pub request_id: String,
+    pub ts: String,
+    pub key: String,
+    pub alias: String,
+    pub provider: String,
+    pub upstream_model: String,
+    pub prompt: String,
+    pub completion: String,
+    pub cached: String,
+    pub cost: String,
+    pub status: String,
+    pub outcome: String,
+    pub outcome_class: &'static str,
+    pub latency: String,
+    pub ttft: String,
+    pub stream: bool,
+    pub missing_usage: bool,
+}
+
+fn opt_tokens(value: Option<i64>) -> String {
+    match value {
+        Some(value) => view::thousands(value),
+        None => "—".to_string(),
+    }
+}
+
+fn opt_ms(value: Option<i64>) -> String {
+    match value {
+        Some(value) => format!("{} ms", view::thousands(value)),
+        None => "—".to_string(),
+    }
+}
+
+impl From<UsageRow> for UsageRowView {
+    fn from(row: UsageRow) -> Self {
+        let outcome_class = match row.outcome.as_str() {
+            "ok" => "ok",
+            "client_closed" => "warn",
+            _ => "danger",
+        };
+        Self {
+            request_id: row.request_id,
+            ts: view::format_ms(row.ts),
+            key: row
+                .key_label
+                .clone()
+                .or_else(|| row.client_key_id.map(|id| format!("#{id}")))
+                .unwrap_or_else(|| "—".to_string()),
+            alias: row.alias.clone().unwrap_or_else(|| "—".to_string()),
+            provider: row.provider_name.clone().unwrap_or_else(|| "—".to_string()),
+            upstream_model: row
+                .upstream_model
+                .clone()
+                .unwrap_or_else(|| "—".to_string()),
+            prompt: opt_tokens(row.prompt_tokens),
+            completion: opt_tokens(row.completion_tokens),
+            cached: opt_tokens(row.cached_tokens),
+            cost: view::micro_usd(row.cost_micro_usd),
+            status: row
+                .status_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "—".to_string()),
+            outcome: row.outcome,
+            outcome_class,
+            latency: opt_ms(row.latency_ms),
+            ttft: opt_ms(row.ttft_ms),
+            stream: row.stream == 1,
+            missing_usage: row.usage_source == "missing",
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "usage/list.html")]
+struct UsageTemplate {
+    base: Base,
+    rows: Vec<UsageRowView>,
+    keys: Vec<OptionView>,
+    outcomes: Vec<OptionView>,
+    streams: Vec<OptionView>,
+    limits: Vec<OptionView>,
+    only_missing: bool,
+    from: String,
+    to: String,
+    alias: String,
+    base_limit: String,
+    base_query: String,
+    next_cursor: String,
+    page_label: String,
+    has_filters: bool,
+    page_cost: String,
+    page_requests: usize,
+    first_ts: String,
+    last_ts: String,
+}
+
+/// Percent-encode one query-string value (only the characters the filters can
+/// contain matter, but the encoder is general).
+fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+fn base_query(filter: &SqlFilter) -> String {
+    let pairs = [
+        ("from", filter.from.as_str()),
+        ("to", filter.to.as_str()),
+        ("key", filter.key.as_str()),
+        ("alias", filter.alias.as_str()),
+        ("outcome", filter.outcome.as_str()),
+        ("stream", filter.stream.as_str()),
+        ("missing", filter.missing.as_str()),
+        ("limit", filter.limit_raw.as_str()),
+    ];
+    pairs
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{}={}", name, url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+// ---------------------------------------------------------------------------
+// GET /usage
+// ---------------------------------------------------------------------------
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(raw): Query<Filters>,
+) -> Result<Response, AdminError> {
+    let filter = raw.parse()?;
+
+    // One statement for the whole layout's site name (the page's query budget is
+    // 3: settings, rows, key list).
+    let settings = settings::load(&state.pool).await?;
+    let base = Base::from_settings(&settings, &session, Nav::Usage, String::new());
+
+    // Page rows: LIMIT n+1 so "is there a next page" needs no COUNT query.
+    let mut sql = format!("{SELECT_COLUMNS}{}", filter.where_sql);
+    let mut binds = filter.binds.clone();
+    if let Some((ts, id)) = filter.cursor {
+        sql.push_str(if filter.where_sql.is_empty() {
+            " WHERE "
+        } else {
+            " AND "
+        });
+        sql.push_str("(ts < ? OR (ts = ? AND id < ?))");
+        binds.push(Bind::I64(ts));
+        binds.push(Bind::I64(ts));
+        binds.push(Bind::I64(id));
+    }
+    sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+    binds.push(Bind::I64(filter.limit + 1));
+
+    let query = bind_all(sqlx::query_as::<_, UsageRow>(&sql), &binds);
+    let mut rows: Vec<UsageRow> = query.fetch_all(&state.pool).await?;
+    let has_more = rows.len() as i64 > filter.limit;
+    if has_more {
+        rows.truncate(filter.limit as usize);
+    }
+
+    let next_cursor = if has_more {
+        rows.last()
+            .map(|row| format!("{}_{}", row.ts, row.id))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let total_cost: i64 = rows
+        .iter()
+        .fold(0_i64, |acc, row| acc.saturating_add(row.cost_micro_usd));
+    let page_requests = rows.len();
+    let first_ts = rows
+        .first()
+        .map(|row| view::format_ms(row.ts))
+        .unwrap_or_default();
+    let last_ts = rows
+        .last()
+        .map(|row| view::format_ms(row.ts))
+        .unwrap_or_default();
+    let page_label = match filter.cursor {
+        None => "Trang 1".to_string(),
+        Some(_) => format!("Sau {}", first_ts),
+    };
+
+    let rows: Vec<UsageRowView> = rows.into_iter().map(UsageRowView::from).collect();
+
+    // Filter dropdown: one statement, never one per row.
+    let key_rows: Vec<KeyOptionRow> =
+        sqlx::query_as("SELECT id, label FROM client_key ORDER BY label, id")
+            .fetch_all(&state.pool)
+            .await?;
+    let keys = key_rows
+        .into_iter()
+        .map(|row| {
+            let selected = filter.key == row.id.to_string();
+            OptionView::new(&row.id.to_string(), &row.label, selected)
+        })
+        .collect();
+
+    let has_filters = !filter.from.is_empty()
+        || !filter.to.is_empty()
+        || !filter.key.is_empty()
+        || !filter.alias.is_empty()
+        || !filter.outcome.is_empty()
+        || !filter.stream.is_empty()
+        || !filter.missing.is_empty();
+
+    let body = UsageTemplate {
+        base,
+        rows,
+        keys,
+        outcomes: OUTCOMES
+            .iter()
+            .map(|o| OptionView::new(o, o, filter.outcome == *o))
+            .collect(),
+        streams: [("", "Tất cả"), ("1", "Có"), ("0", "Không")]
+            .iter()
+            .map(|(value, label)| OptionView::new(value, label, filter.stream == *value))
+            .collect(),
+        limits: PAGE_SIZES
+            .iter()
+            .map(|size| {
+                let value = size.to_string();
+                OptionView::new(&value, &value, filter.limit_raw == value)
+            })
+            .collect(),
+        only_missing: filter.missing == "1",
+        from: filter.from.clone(),
+        to: filter.to.clone(),
+        alias: filter.alias.clone(),
+        base_limit: filter.limit_raw.clone(),
+        base_query: base_query(&filter),
+        next_cursor,
+        page_label,
+        has_filters,
+        page_cost: view::micro_usd(total_cost),
+        page_requests,
+        first_ts,
+        last_ts,
+    };
+    Ok(Html(body.render()?).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /usage/export.csv — streamed
+// ---------------------------------------------------------------------------
+
+#[derive(FromRow)]
+struct CsvRow {
+    id: i64,
+    ts: i64,
+    request_id: String,
+    key_label: Option<String>,
+    alias: Option<String>,
+    provider_name: Option<String>,
+    upstream_model: Option<String>,
+    outcome: String,
+    stream: i64,
+    status_code: Option<i64>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
+    cached_tokens: Option<i64>,
+    cost_micro_usd: i64,
+    latency_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+    usage_source: String,
+}
+
+const CSV_COLUMNS: &str = "SELECT id, ts, request_id, key_label, alias, provider_name, \
+     upstream_model, outcome, stream, status_code, prompt_tokens, completion_tokens, \
+     cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source FROM usage_log";
+
+/// Quote one CSV field (RFC 4180): double the quotes, wrap when needed.
+fn csv_field(value: &str) -> String {
+    if value
+        .chars()
+        .any(|c| c == ',' || c == '"' || c == '\n' || c == '\r')
+    {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn csv_number(value: Option<i64>) -> String {
+    value.map(|v| v.to_string()).unwrap_or_default()
+}
+
+fn csv_line(row: &CsvRow) -> String {
+    let fields = [
+        csv_field(&row.request_id),
+        row.ts.to_string(),
+        csv_field(row.key_label.as_deref().unwrap_or("")),
+        csv_field(row.alias.as_deref().unwrap_or("")),
+        csv_field(row.provider_name.as_deref().unwrap_or("")),
+        csv_field(row.upstream_model.as_deref().unwrap_or("")),
+        csv_field(&row.outcome),
+        row.stream.to_string(),
+        csv_number(row.status_code),
+        csv_number(row.prompt_tokens),
+        csv_number(row.completion_tokens),
+        csv_number(row.cached_tokens),
+        row.cost_micro_usd.to_string(),
+        csv_number(row.latency_ms),
+        csv_number(row.ttft_ms),
+        csv_field(&row.usage_source),
+    ];
+    let mut line = fields.join(",");
+    line.push('\n');
+    line
+}
+
+/// One `body::Body` chunk streamed from the export task.
+struct CsvStream(mpsc::Receiver<Result<Bytes, Infallible>>);
+
+impl futures_core::Stream for CsvStream {
+    type Item = Result<Bytes, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+async fn export(
+    State(state): State<AppState>,
+    Extension(_session): Extension<AdminSession>,
+    Query(raw): Query<Filters>,
+) -> Result<Response, AdminError> {
+    let filter = raw.parse()?;
+    let where_sql = filter.where_sql.clone();
+    let base_binds = filter.binds.clone();
+    let pool = state.pool.clone();
+    let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(CSV_CHANNEL_DEPTH);
+
+    // The export runs on its own task so the response starts streaming
+    // immediately and the database loop is back-pressured by the channel.
+    tokio::spawn(async move {
+        if tx
+            .send(Ok(Bytes::from_static(CSV_HEADER.as_bytes())))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        if let Err(error) = stream_batches(&pool, &where_sql, &base_binds, &tx).await {
+            tracing::error!(error = %error, "usage CSV export failed mid-stream");
+        }
+    });
+
+    let filename = format!("usage-{}.csv", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let body = axum::body::Body::from_stream(CsvStream(rx));
+    Ok((
+        axum::http::StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Walk the filter in keyset batches, sending one CSV chunk per batch.
+async fn stream_batches(
+    pool: &SqlitePool,
+    where_sql: &str,
+    base_binds: &[Bind],
+    tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+) -> Result<(), sqlx::Error> {
+    let mut last: Option<(i64, i64)> = None;
+    loop {
+        let mut sql = format!("{CSV_COLUMNS}{where_sql}");
+        let mut binds = base_binds.to_vec();
+        if let Some((ts, id)) = last {
+            sql.push_str(if where_sql.is_empty() {
+                " WHERE "
+            } else {
+                " AND "
+            });
+            sql.push_str("(ts < ? OR (ts = ? AND id < ?))");
+            binds.push(Bind::I64(ts));
+            binds.push(Bind::I64(ts));
+            binds.push(Bind::I64(id));
+        }
+        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        binds.push(Bind::I64(CSV_BATCH_ROWS));
+
+        let query = bind_all(sqlx::query_as::<_, CsvRow>(&sql), &binds);
+        let rows: Vec<CsvRow> = query.fetch_all(pool).await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+
+        let mut chunk = String::with_capacity(rows.len() * 160);
+        for row in &rows {
+            chunk.push_str(&csv_line(row));
+        }
+        last = rows.last().map(|row| (row.ts, row.id));
+        let full_batch = rows.len() as i64 == CSV_BATCH_ROWS;
+
+        if tx.send(Ok(Bytes::from(chunk.into_bytes()))).await.is_err() {
+            // The client went away; stop querying instead of filling memory.
+            return Ok(());
+        }
+        if !full_batch {
+            return Ok(());
+        }
+    }
+}
+
+/// Expose the day boundary helper for the dashboard's 14-day window.
+pub fn utc_day_start_ms(day: &str) -> i64 {
+    day_start_ms(day)
+}
