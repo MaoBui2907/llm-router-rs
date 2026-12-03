@@ -12,6 +12,14 @@
   </div>
 </div>
 
+{% if keys_over_warn > 0 %}
+  <div class="banner warn" role="alert" data-quota-banner data-quota-banner-count="{{ keys_over_warn }}">
+    <strong>{{ keys_over_warn }} client key</strong> đang dùng tới hoặc vượt ngưỡng cảnh báo hạn mức của kỳ hiện tại
+    (ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = {{ warn_ratio_pct }}%)).
+    Xem chi tiết ở <a href="/keys">Client key</a>.
+  </div>
+{% endif %}
+
 <div class="grid-3">
   <div class="card">
     <div class="dl">

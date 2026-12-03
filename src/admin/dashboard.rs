@@ -99,6 +99,9 @@ struct TotalsRow {
     keys_live: i64,
     keys_with_quota: i64,
     pending_micro_usd: i64,
+    /// Active keys whose current period is at/over their **effective** warning
+    /// threshold (`HYP-341` MINOR-3, `docs/spec.md §4.1` step 2).
+    keys_over_warn: i64,
 }
 
 #[derive(Template)]
@@ -120,6 +123,10 @@ struct DashboardTemplate {
     keys_live: i64,
     keys_with_quota: i64,
     pending: String,
+    /// Keys over the warning threshold, and the global threshold the banner
+    /// names. Both come from statements this page already ran.
+    keys_over_warn: i64,
+    warn_ratio_pct: i64,
     has_traffic: bool,
     top_keys_truncated: bool,
 }
@@ -263,7 +270,12 @@ async fn index(
         .collect();
 
     // 4. Counters + reservations currently held by in-flight requests
-    //    (`docs/spec.md §7.4`: the dashboard shows `pending`).
+    //    (`docs/spec.md §7.4`: the dashboard shows `pending`), plus the number of
+    //    active keys at/over their effective warning threshold. All of it is one
+    //    statement: the quota warning must not cost the page another query
+    //    (`docs/api.md §2` dashboard budget).
+    let (day_start, _) = crate::quota::Period::Day.bounds(now);
+    let (month_start, _) = crate::quota::Period::Month.bounds(now);
     let totals: TotalsRow = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM provider WHERE archived_at IS NULL) AS providers_live, \
                 (SELECT COUNT(*) FROM provider WHERE archived_at IS NULL AND enabled = 1) \
@@ -274,8 +286,24 @@ async fn index(
                 (SELECT COUNT(*) FROM client_key WHERE revoked_at IS NULL \
                     AND quota_limit_micro_usd IS NOT NULL) AS keys_with_quota, \
                 (SELECT CAST(COALESCE(SUM(pending_micro_usd), 0) AS INTEGER) FROM quota_window) \
-                    AS pending_micro_usd",
+                    AS pending_micro_usd, \
+                (SELECT COUNT(*) FROM client_key k \
+                   JOIN quota_window q ON q.client_key_id = k.id \
+                  WHERE k.revoked_at IS NULL \
+                    AND (k.expires_at IS NULL OR k.expires_at > ?4) \
+                    AND k.quota_limit_micro_usd IS NOT NULL \
+                    AND k.quota_limit_micro_usd > 0 \
+                    AND q.period_kind = k.quota_period \
+                    AND q.period_start = \
+                        CASE k.quota_period WHEN 'day' THEN ?1 ELSE ?2 END \
+                    AND q.used_micro_usd * 100 \
+                        >= k.quota_limit_micro_usd * MIN(k.warn_ratio_pct, ?3)) \
+                    AS keys_over_warn",
     )
+    .bind(day_start)
+    .bind(month_start)
+    .bind(settings.warn_ratio_pct)
+    .bind(now)
     .fetch_one(&state.pool)
     .await?;
 
@@ -302,6 +330,8 @@ async fn index(
         keys_live: totals.keys_live,
         keys_with_quota: totals.keys_with_quota,
         pending: view::micro_usd(totals.pending_micro_usd),
+        keys_over_warn: totals.keys_over_warn,
+        warn_ratio_pct: settings.warn_ratio_pct,
         has_traffic,
         top_keys_truncated,
     };

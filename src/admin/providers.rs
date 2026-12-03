@@ -265,6 +265,10 @@ pub fn suggestable_models(payload: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// The slug of the "fill it in yourself" option in the preset dropdown. It is
+/// **not** a preset: it renders a blank form.
+pub const CUSTOM_PRESET: &str = "custom";
+
 /// Resolve a `?preset=`/form value. Unknown or absent ids fall back to the
 /// default (DeepSeek) instead of erroring — a bookmarked form must still load.
 pub fn preset_by_slug(slug: &str) -> &'static Preset {
@@ -273,6 +277,19 @@ pub fn preset_by_slug(slug: &str) -> &'static Preset {
         .iter()
         .find(|preset| preset.slug == wanted)
         .unwrap_or(&PRESETS[0])
+}
+
+/// The preset a `?preset=` value asks for, or `None` for a **blank** form.
+///
+/// `custom` is the dropdown's escape hatch (`src/templates/providers/form.html`):
+/// it must not pre-fill anything, so it is not a preset and must not silently
+/// become DeepSeek. An unknown or absent id still falls back to the default.
+pub fn preset_for_slug(slug: &str) -> Option<&'static Preset> {
+    if slug.trim().eq_ignore_ascii_case(CUSTOM_PRESET) {
+        None
+    } else {
+        Some(preset_by_slug(slug))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +606,19 @@ impl FormSeed {
         }
     }
 
+    /// Seed for a **blank** form: the "Khác (tự điền)" option. Nothing is
+    /// pre-filled and no preset note or model hint is shown.
+    fn blank() -> Self {
+        Self {
+            presets: &PRESETS,
+            selected_preset: CUSTOM_PRESET.to_string(),
+            preset_note: String::new(),
+            model_hints: String::new(),
+            headers_hint: String::new(),
+            auth_kind: "bearer".to_string(),
+        }
+    }
+
     /// Seed for an existing provider: no preset is selected, because the row is
     /// the source of truth and the select must not claim it came from one.
     fn for_existing(row: &ProviderRow) -> Self {
@@ -706,14 +736,21 @@ async fn new_form(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
-    let preset = preset_by_slug(query.get("preset").map(String::as_str).unwrap_or_default());
+    let requested = query.get("preset").map(String::as_str).unwrap_or_default();
     // A preset only pre-fills the form; the admin can override every field and
-    // saving creates an ordinary `provider` row.
-    let mut template = FormTemplate::new_page(base, FormSeed::from_preset(preset, None));
-    template.name = preset.slug.to_string();
-    template.display_name = preset.display_name.to_string();
-    template.base_url = preset.base_url.to_string();
-    template.headers_hint = preset.extra_headers_hint.to_string();
+    // saving creates an ordinary `provider` row. `?preset=custom` pre-fills
+    // nothing at all.
+    let template = match preset_for_slug(requested) {
+        Some(preset) => {
+            let mut template = FormTemplate::new_page(base, FormSeed::from_preset(preset, None));
+            template.name = preset.slug.to_string();
+            template.display_name = preset.display_name.to_string();
+            template.base_url = preset.base_url.to_string();
+            template.headers_hint = preset.extra_headers_hint.to_string();
+            template
+        }
+        None => FormTemplate::new_page(base, FormSeed::blank()),
+    };
     Ok(Html(template.render()?).into_response())
 }
 
@@ -849,11 +886,14 @@ async fn form_error(
         }
         None => {
             // Re-render with what the admin typed, but keep the preset they had
-            // picked so the note and model hints do not silently switch.
-            let preset = preset_by_slug(&form.preset);
-            let mut seed = FormSeed::from_preset(preset, None);
+            // picked so the note and model hints do not silently switch. A
+            // `custom` form (or one with no preset at all) stays blank.
+            let mut seed = match preset_for_slug(&form.preset) {
+                Some(preset) => FormSeed::from_preset(preset, None),
+                None => FormSeed::blank(),
+            };
             seed.selected_preset = if form.preset.trim().is_empty() {
-                preset.slug.to_string()
+                seed.selected_preset
             } else {
                 form.preset.trim().to_ascii_lowercase()
             };

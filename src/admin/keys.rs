@@ -328,7 +328,15 @@ pub fn expires_input(value: Option<i64>) -> String {
 }
 
 /// Validate the whole key form.
-pub fn validate_key_form(raw: &KeyForm, now_ms: i64) -> Result<KeyInput, String> {
+///
+/// `warn_ratio_default` is the operator's current `/settings` value: a POST that
+/// omits `warn_ratio_pct` (a hand-written `curl`, not the prefilled form) must
+/// inherit it rather than a hardcoded number (`HYP-341` MINOR-4).
+pub fn validate_key_form(
+    raw: &KeyForm,
+    now_ms: i64,
+    warn_ratio_default: i64,
+) -> Result<KeyInput, String> {
     let label = raw.label.trim();
     if label.is_empty() {
         return Err("Nhãn không được để trống.".to_string());
@@ -355,7 +363,7 @@ pub fn validate_key_form(raw: &KeyForm, now_ms: i64) -> Result<KeyInput, String>
     };
 
     let warn_ratio_pct = match raw.warn_ratio_pct.trim() {
-        "" => 80,
+        "" => warn_ratio_default.clamp(1, 100),
         other => required_i64(other, "Ngưỡng cảnh báo (%)")?,
     };
     if !(1..=100).contains(&warn_ratio_pct) {
@@ -617,11 +625,13 @@ async fn create(
     session.verify_csrf(&form.csrf)?;
     let now_ms = state.now();
 
-    let input = match validate_key_form(&form, now_ms) {
+    // The operator's saved threshold is the value a POST without `warn_ratio_pct`
+    // inherits, and it is also what the re-rendered form starts from.
+    let warn_ratio_pct = crate::settings::warn_ratio_pct(&state.pool).await;
+    let input = match validate_key_form(&form, now_ms, warn_ratio_pct) {
         Ok(input) => input,
         Err(message) => {
             let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
-            let warn_ratio_pct = crate::settings::warn_ratio_pct(&state.pool).await;
             let mut template = FormTemplate::new_page(base, warn_ratio_pct);
             template.label = form.label;
             template.quota_period = form.quota_period;
@@ -707,8 +717,9 @@ async fn update(
     session.verify_csrf(&form.csrf)?;
     let existing = load_key(&state, id).await?;
     let now_ms = state.now();
+    let warn_ratio_default = crate::settings::warn_ratio_pct(&state.pool).await;
 
-    let input = match validate_key_form(&form, now_ms) {
+    let input = match validate_key_form(&form, now_ms, warn_ratio_default) {
         Ok(input) => input,
         Err(message) => {
             let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
@@ -853,6 +864,12 @@ async fn reveal(
 mod tests {
     use super::*;
 
+    /// The unit tests do not exercise the per-install default, so they pass the
+    /// documented one.
+    fn validate(raw: &KeyForm, now_ms: i64) -> Result<KeyInput, String> {
+        validate_key_form(raw, now_ms, 80)
+    }
+
     fn form() -> KeyForm {
         KeyForm {
             label: "laptop".to_string(),
@@ -867,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_complete_form_validates() {
-        let input = validate_key_form(&form(), 1_700_000_000_000).unwrap();
+        let input = validate(&form(), 1_700_000_000_000).unwrap();
         assert_eq!(input.label, "laptop");
         assert_eq!(input.quota_period, Period::Month);
         assert_eq!(input.quota_limit_micro_usd, Some(5_000_000));
@@ -881,7 +898,7 @@ mod tests {
         let mut f = form();
         f.quota_limit = String::new();
         f.rpm_limit = String::new();
-        let input = validate_key_form(&f, 0).unwrap();
+        let input = validate(&f, 0).unwrap();
         assert_eq!(input.quota_limit_micro_usd, None);
         assert_eq!(input.rpm_limit, None);
     }
@@ -891,7 +908,7 @@ mod tests {
         let mut f = form();
         f.quota_limit = "0".to_string();
         f.rpm_limit = "0".to_string();
-        let input = validate_key_form(&f, 0).unwrap();
+        let input = validate(&f, 0).unwrap();
         assert_eq!(
             input.quota_limit_micro_usd, None,
             "0 must never mean 'block everything'"
@@ -903,35 +920,35 @@ mod tests {
     fn bad_inputs_are_rejected_with_a_message() {
         let mut f = form();
         f.label = "   ".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.quota_period = "week".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.warn_ratio_pct = "0".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.warn_ratio_pct = "101".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.quota_limit = "-5".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.quota_limit = (MAX_QUOTA_LIMIT_MICRO_USD + 1).to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.rpm_limit = "abc".to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
 
         let mut f = form();
         f.rpm_limit = (MAX_RPM_LIMIT + 1).to_string();
-        assert!(validate_key_form(&f, 0).is_err());
+        assert!(validate(&f, 0).is_err());
     }
 
     #[test]
@@ -949,10 +966,10 @@ mod tests {
     fn an_expiry_in_the_past_is_rejected() {
         let mut f = form();
         f.expires_at = "2020-01-01".to_string();
-        assert!(validate_key_form(&f, 1_700_000_000_000).is_err());
+        assert!(validate(&f, 1_700_000_000_000).is_err());
 
         f.expires_at = "2100-01-01".to_string();
-        assert!(validate_key_form(&f, 1_700_000_000_000).is_ok());
+        assert!(validate(&f, 1_700_000_000_000).is_ok());
     }
 
     #[test]
