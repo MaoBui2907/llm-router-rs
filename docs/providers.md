@@ -153,14 +153,16 @@ key rồi báo `ok`, kết quả không phân biệt được hai khả năng: (
 chí quan sát được:
 
 - Provider `auth_kind='none'` → gọi `GET {base_url}/models` **không** auth. `200` ⇒ `ok` (không cảnh
-  báo). `401/403` ⇒ `unauthorized`. Lỗi mạng/timeout ⇒ `unreachable`.
+  báo). `401/403` ⇒ `unauthorized`. Lỗi mạng ⇒ `unreachable`; quá `PROBE_TIMEOUT` (10 s) hoặc upstream trả
+  `408/504` ⇒ `timeout` — `timeout` là outcome **riêng**, không gộp vào `unreachable`, vì admin cần phân biệt
+  "upstream chết" với "upstream chậm" (hai cách sửa khác nhau).
 - Provider `auth_kind='bearer'` → **hai** request: (i) `GET /models` **không** auth, (ii) `GET /models`
   **kèm** `Authorization: Bearer`.
   - (i) `401` + (ii) `200` ⇒ `ok` — key đúng **và** endpoint thật sự cần auth.
   - (i) `200` + (ii) `200` ⇒ `ok` **kèm cảnh báo** `public_models`: *"provider trả /models công khai —
     không phân biệt được key đúng/sai; key chỉ được xác nhận khi gọi chat"*.
   - (ii) `401/403` ⇒ `unauthorized` (kết luận chắc chắn, không cần warning).
-  - (ii) lỗi mạng ⇒ `unreachable`.
+  - (ii) lỗi mạng ⇒ `unreachable`; (ii) `408/504` hoặc quá hạn ⇒ `timeout`.
 
 **Không** gọi `POST /chat/completions` khi test (tốn tiền, không idempotent, có thể tạo output thật). Hai
 request `GET /models` là rẻ và idempotent. Response test **không** chứa key.

@@ -59,7 +59,7 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | GET | `/providers/:id` | sửa provider; ô key trống = giữ nguyên; có giá trị = thay. Provider `auth_kind='none'`: ô key trống + nhãn "không dùng key"; tick "xoá key" để chuyển provider có key → không key |
 | POST | `/providers/:id` | cập nhật |
 | POST | `/providers/:id/toggle` | bật/tắt |
-| POST | `/providers/:id/test` | gọi `GET {base_url}/models`; `auth_kind='bearer'` thì gửi `Authorization: Bearer`, **`'none'` thì gọi không auth** → `ok/unauthorized/unreachable` (không trả key, **không** gọi `POST /chat/completions`). Vì OpenRouter/Command Code trả `/models` 200 **không cần key**, `bearer` cần **hai** request (không auth rồi có auth) để phân biệt — ma trận ở `docs/providers.md` §4.4 |
+| POST | `/providers/:id/test` | gọi `GET {base_url}/models`; `auth_kind='bearer'` thì gửi `Authorization: Bearer`, **`'none'` thì gọi không auth** → `ok/unauthorized/unreachable/timeout` (không trả key, **không** gọi `POST /chat/completions`). Vì OpenRouter/Command Code trả `/models` 200 **không cần key**, `bearer` cần **hai** request (không auth rồi có auth) để phân biệt — ma trận ở `docs/providers.md` §4.4 |
 | POST | `/providers/:id/archive` | archive (không xoá) |
 | GET | `/models` | danh sách alias + giá + provider |
 | GET | `/models/new`, `POST /models` | tạo alias (alias, provider, upstream model, 3 giá micro-USD/1M) |
