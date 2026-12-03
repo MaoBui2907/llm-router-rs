@@ -1015,7 +1015,7 @@ Cách sửa là **một class quang minh**, không phải selector "thông minh"
 
 `<table class="table-sticky-first table-sub-wrap">` — **chỉ bảng client key** mang class này, vì chỉ nó có dòng phụ dài ở cột đầu. Không dùng `:has()`: đã thử và nó kéo cả **sessions** rộng thêm 38px trong khi sessions vốn đã 1 dòng ⇒ thêm cuộn ngang mà **không sửa gì**. Class tường minh cũng không phụ thuộc phiên bản trình duyệt.
 
-**Vì sao dừng ở 768px** (CTO chốt). Ở ≤768px bảng này **vốn đã cuộn ngang**, nên floor không tạo ra loại cuộn mới; quá 768px bảng **vừa** và floor sẽ đẻ ra cuộn ngang để đổi lấy nothing. Đo thật, `.table-wrap` (`clientWidth` khung vs `scrollWidth` nội dung):
+**Vì sao dừng ở 768px** (CTO chốt). Ở ≤768px bảng này **vốn đã cuộn ngang**, nên floor không tạo ra loại cuộn mới mà chỉ đổi 6 dòng → 2 dòng. Từ **798px** trở lên bảng **vừa**, nên floor sẽ **đẻ ra** cuộn ngang để đổi lấy nothing ⇒ không áp. Đo thật, `.table-wrap` (`clientWidth` khung vs `scrollWidth` nội dung):
 
 | Viewport | khung | nội dung (không floor) | đã cuộn sẵn? | có floor | phát sinh cuộn mới? |
 |---|---|---|---|---|---|
@@ -1025,10 +1025,25 @@ Cách sửa là **một class quang minh**, không phải selector "thông minh"
 | 767 | 733 | 764 | có, 31px | 884 | không |
 | **768** | **734** | **764** | **có, 30px** | 884 | không |
 | **769** | **735** | **764** | có, 29px | *884 (không áp)* | — rule dừng ở 768 |
+| 790 | 756 | 764 | có, 8px | *884 (không áp)* | — rule dừng ở 768 |
+| 797 | 763 | 764 | có, 1px | *884 (không áp)* | — rule dừng ở 768 |
+| **798** | **764** | **764** | **không — vừa (0px)** | *884 nếu áp* | **có, +18px** ⇒ không áp |
+| **800** | **766** | **766** | **không — vừa** | *884 nếu áp* | **có, +18px** ⇒ không áp |
 | 900 | **866** | **866** | **không — vừa** | *884 nếu áp* | **có, +18px** ⇒ không áp |
 | 1024 | 990 | 990 | không | 990 (áp cũng không đổi cuộn) | không |
 
-Hàng 769/900 là lý do **không** mở quá 768px: 900px là mốc duy nhất bảng vừa (866/866), ép `min-width: 190px` đẩy nội dung lên **884** ⇒ **+18px cuộn ngang** mà `.cell-sub` ở đó vốn đã 3 dòng, không cải thiện gì. Ở 1024px floor cũng vô hại (cột đầu 172→218px, `scrollWidth` vẫn 990) nhưng không có lợi nên thôi.
+Dải **769–797** là vùng hẹp **còn tràn** (769: 29px; 780: 18px; 790: 8px; 796: 2px; 797: 1px). Từ **798px** bảng vừa (798: 764/764; 799: 765/765; 800: 766/766; 1024: 990/990; 1440: 1350/1350) — **không** phải "900px là mốc duy nhất" như bản trước viết sai. Ở dải vừa, ép `min-width: 190px` đẩy nội dung lên **884** ⇒ **+18px cuộn ngang** để đổi lấy nothing, nên **không** áp.
+
+**Dải chấp nhận (CTO chốt, ghi rõ để QA không bắt lỗi):**
+
+| Dải viewport | Bảng | `.cell-sub` cột đầu | Hàng | Trạng thái |
+|---|---|---|---|---|
+| ≤768 | cuộn ngang | 2 dòng | 129px | đã sửa bằng floor |
+| **769–797** | cuộn ngang 1–29px | **6-7 dòng** | 160px | **lỗi cũ còn lại, CTO chấp nhận** — 29px viewport, không phải mốc thiết bị thật, không đáng thêm breakpoint lẻ |
+| **798–880** | vừa | **4-7 dòng** (800: 7; 810/820/834: 6; 880: 4) | 123-160px | **chấp nhận** — đọc được, chỉ cao hơn; **không phải bug** |
+| 900+ | vừa | 3 dòng (900) → 1 dòng (1440) | 111 → 67px | bình thường |
+
+QA **không** assert số dòng `.cell-sub` trong dải 769–880px, và **không** coi hàng cao 160px ở dải đó là lỗi. Mọi số trong ba bảng trên đo ở Chromium thật bằng `Emulation.setDeviceMetricsOverride` (Playwright không set được viewport <800px bằng cách thường).
 
 Đo ở **viewport 390px thật** (`Emulation.setDeviceMetricsOverride`, không ép `width` phần tử), `.table-wrap` clientWidth = **356px**:
 
