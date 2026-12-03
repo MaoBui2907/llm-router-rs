@@ -1,6 +1,6 @@
 # llm-router admin — Spec thiết kế v2 ("SỔ CÁI")
 
-Trạng thái: **chờ CTO duyệt gate thiết kế** · Ngày: 03/12/2026 · Issue: HYP-348 (cha: HYP-347)
+Trạng thái: **đã duyệt qua 2 vòng review CTO** (Q1–Q5 đều đã chốt) · Ngày: 03/12/2026 · Issue: HYP-348 (cha: HYP-347)
 Tài liệu liên quan: `docs/spec.md §2` (stack, không build step), `src/static/app.css` (hiện trạng), `design/prototype/` (bản dựng tĩnh để review).
 
 Bản dựng kèm theo — **mở trực tiếp bằng trình duyệt, không cần server**:
@@ -124,7 +124,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 3. **Form dài không có mốc.** `providers/form.html` có nhiều fieldset nhưng nút submit + banner lỗi chỉ ở đáy/đỉnh: sửa sai 1 ô ở giữa phải cuộn 2 chiều. Cần lỗi tại chỗ (`aria-describedby` + `.error-text`) và nút Lưu kẹp trong fieldset cuối.
 4. **`/usage` không phân biệt "chưa có traffic" với "lọc không khớp".** Hai chuỗi khác nhau (`Chưa có request nào trong 14 ngày` / `Không có request nào khớp bộ lọc`) nhưng cùng một khối `.empty` không gợi ý hành động. Trạng thái "lọc không khớp" phải kèm nút **Xoá bộ lọc**.
 5. **Phân trang chỉ có tiến.** `usage/list.html` chỉ render "Trang tiếp" khi có `next_cursor`; không có "Trang trước", không có vị trí trong danh sách. Tra ngược thời gian phải nhập lại bộ lọc. Giữ cursor (không đổi backend) nhưng hiển thị `trang n` + nút Quay lại đầu.
-6. **Key reveal không copy được.** Secret ~70 ký tự nằm trong `<input readonly>` ⇒ bị cắt ngang, không thấy tail, không có nút copy, không có dạng `.env`. Đây là bước dễ sai nhất của luồng tạo key.
+6. **Key reveal không copy được.** Secret **62 ký tự** (`src/client_key.rs:7`: `sk-lr-` + 12 base32 + `_` + 43 base64url) nằm trong `<input readonly>` ⇒ trên màn hẹp bị cắt ngang, không thấy tail, không có nút copy, không có dạng `.env`. Đây là bước dễ sai nhất của luồng tạo key.
 7. **Bảng `keys` trả lời sai câu hỏi chính.** Câu hỏi là "key nào sắp chạm hạn mức" nhưng quota chỉ là số trần + phần trăm chữ. Cần thanh đo (native `<progress>`) để so sánh bằng mắt trong 1 giây — dữ liệu đã có sẵn (`used_percent`), không cần query mới.
 8. **`main` cap 1080px ngược nhu cầu.** `app.css:116`. Trang cần rộng (bảng) bị chặn ở 1080; trang không cần rộng (form) bị kéo 1080 rồi input lại `max-width: 520px` ⇒ nửa card trống. Cap phải theo loại nội dung.
 
@@ -157,9 +157,9 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 ├──────────────────────────────────────────────────────────────┤
 │ 1 client key sắp chạm hạn mức                                │   banner warn: 3px viền trái
 │                                                              │
-│ CHI PHÍ 14 NGÀY                                              │   .eyebrow 12px, --ink-3
-│ $3.421869                                                    │   .stat-value.primary 40px mono, KHÔNG màu
-│ 728 request · 2.1% lỗi                                       │   .stat-sub 13px
+│ CHI PHÍ 14 NGÀY                                              │   .eyebrow --fs-11, --ink-3
+│ $3.421869                                                    │   .stat-value.primary --fs-40 mono, KHÔNG màu
+│ 728 request · 2.1% lỗi                                       │   .stat-sub --fs-12
 ├────────────────────┬────────────────────┬────────────────────┤
 │ TOKEN              │ ĐANG GIỮ CHỖ       │ THIẾU USAGE        │   3 ô cùng baseline
 │ 4 512 907          │ 0.004100           │ 3                  │
@@ -758,25 +758,29 @@ THÊM MODEL ALIAS
 Cột thật: Nhãn · Key (công khai) · Kỳ / hạn mức · Đã dùng · Request · Rate limit · Hạn dùng · Lần dùng cuối · Trạng thái · (hành động).
 
 ```
-CLIENT KEY                                                      [+ Tạo client key]
-7 key · 6 còn hiệu lực · 1 sắp chạm hạn mức
+CLIENT KEY                                                                      [+ Tạo client key]
+7 key · 6 còn hiệu lực · 1 gần hạn mức · 1 vượt hạn mức
 
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│ KEY      │ KỲ / HẠN MỨC           │ ĐÃ DÙNG │ REQ   │ RATE LIMIT  │ HẠN DÙNG │ TT  │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│ laptop   │ tháng · ▓▓▓▓▓▓▓▓▓░ 92% │ 28 ngày │ 3 120 │ 60 req/phút │ 31/12    │ bật │
-│   · sk-…a91f · dùng 5 phút trước                                                    │
-│ n8n      │ tháng · ▓▓▓░░░░░░░ 31% │ 28 ngày │ 1 402 │ 60 req/phút │ 31/12    │ bật │
-│   · sk-…7c02 · dùng 2 giờ trước                                                     │
-│ test-old │ — không đặt hạn mức    │ —       │ 0     │ —           │ 20/11    │ đã  │
-│   · sk-…11de · không giới hạn · hết hạn 20/11 · đã thu hồi                          │
-└─────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ KEY          │ KỲ / HẠN MỨC          │ ĐÃ DÙNG          │ REQUEST │ RATE LIMIT     │ HẠN DÙNG              │ TRẠNG THÁI   │ HÀNH ĐỘNG        │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ laptop       │ Tháng · 10.000000 USD │ 41% · 4.104220   │ 318     │ 60 req/phút    │ 2027-03-01 00:00 UTC  │ hoạt động    │ Rotate · Thu hồi │
+│  · sk-lr-4f9a…a91f · dùng 5 phút trước                                                                                                       │
+│ n8n-prod     │ Tháng · 5.000000 USD  │ 84% · 4.204100   │ 204     │ 60 req/phút    │ 2027-03-01 00:00 UTC  │ gần hạn mức  │ Rotate · Thu hồi │
+│  · sk-lr-b71c…7c02 · dùng 2 giờ trước · cảnh báo ở 80%                                                                                       │
+│ ci-eval      │ Ngày · 1.000000 USD   │ 100% · 1.000000  │ 121     │ 30 req/phút    │ 2026-12-20 00:00 UTC  │ vượt hạn mức │ Rotate · Thu hồi │
+│  · sk-lr-2d5e…11de · dùng 18 giây trước                                                                                                      │
+│ scratch      │ Ngày · 0.500000 USD   │ 4% · 0.021240    │ 22      │ không giới hạn │ — · đã thu hồi        │ đã thu hồi   │ —                │
+│  · sk-lr-55aa…91f0 · dùng 9 ngày trước                                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- `HẠN MỨC` = `<progress>` + `92%` (dữ liệu `used_percent` / `quota_usd_micro` đã có sẵn ⇒ **không thêm query**). Ngưỡng: ≥ ngưỡng cảnh báo của key ⇒ `warn`; ≥90% ⇒ `danger`; không đặt hạn mức ⇒ `—` + chữ "không đặt hạn mức", không render thanh.
-- Gộp 2 cột cũ (`Key (công khai)`, `Lần dùng cuối`) vào `.cell-sub` dưới nhãn ⇒ 10 → 8 cột. `Rate limit` ở lại vì hay phải so sánh (`60 req/phút` là chuỗi test ở trang chi tiết).
-- `TRẠNG THÁI`: `bật` (ok) / `đã thu hồi` (neutral) / `hết hạn` (neutral). **Hết hạn không dùng `danger`** — nó là chuyện bình thường; `danger` để dành cho hành động thu hồi.
-- Thu hồi: giữ `onsubmit="return confirm()"` nếu CTO không duyệt Q2; nếu duyệt thì `<dialog class="confirm">`. Dù cách nào cũng phải nói rõ hậu quả: "Client đang dùng key này sẽ nhận 401 ngay."
+- `KỲ / HẠN MỨC` = `Period::label()` (`Ngày`/`Tháng`, `src/quota/mod.rs:48`) + `quota_display()` = `{micro_usd(limit)} USD` → **`5.000000 USD`**, không phải `5 USD` (`client_keys.rs:403` assert đúng 6 chữ số thập phân). `RATE LIMIT` = `rpm_display()` → **`60 req/phút`** (`client_keys.rs:404`) hoặc `không giới hạn`.
+- `DÙNG` = `<progress class="quota-bar">` + `%` + `used_display()` (cũng 6 chữ số). Dữ liệu `used_percent` / `used_micro_usd` **đã có sẵn** ⇒ **không thêm query**. Không đặt hạn mức ⇒ `—` + chữ "không giới hạn", **không render thanh**.
+- Màu thanh: dưới ngưỡng cảnh báo ⇒ mặc định; từ ngưỡng cảnh báo đến `< 100` ⇒ `.warn`; **`used_percent() >= 100` ⇒ `.danger`**.
+- Gộp 2 cột cũ (`Key (công khai)`, `Lần dùng cuối`) vào `.cell-sub` dưới nhãn ⇒ 10 → **8 cột**, đúng 8 `<th>` của prototype: KEY · KỲ / HẠN MỨC · ĐÃ DÙNG · REQUEST · RATE LIMIT · HẠN DÙNG · TRẠNG THÁI · (HÀNH ĐỘNG, `<span class="sr-only">`). `Rate limit` ở lại vì hay phải so sánh.
+- `TRẠNG THÁI` — **4 nhãn, đúng chữ đang render**: `hoạt động` (`.badge.ok`) / `gần hạn mức` (`.badge.warn`) / **`vượt hạn mức` (`.badge.danger`)** / `đã thu hồi`, `hết hạn` (`.badge` neutral). Ngưỡng tách `gần` và `vượt` là **`used_percent() >= 100`** — **CTO đã duyệt ở §12.1.1**. **`hết hạn` không dùng `danger`** — nó là chuyện bình thường; `danger` để dành cho key đã bị chặn thật hoặc hành động thu hồi.
+- Thu hồi/Rotate: **Q2 = B đã chốt — giữ nguyên `onsubmit="return confirm()"`, KHÔNG có `<dialog>`**. Nội dung confirm phải nói rõ hậu quả: "Client đang dùng key này sẽ nhận 401 ngay."
 - **Không** hiện plaintext hay hash — test `client_keys.rs:105-109` assert điều này; ô Key chỉ có `public_id()`.
 
 ### 6.8 `GET|POST /keys/{id}` — `keys/form.html`
@@ -818,9 +822,9 @@ TẠO CLIENT KEY
 
 ┌ .secret-once ─────────────────────────────────────────────────────────────┐
 │  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │ sk-8f2c1a…(70 ký tự)…b9de                                            │ │
+│  │ sk-lr-4f9a2c7e1b8d_…(62 ký tự)…4y                                    │ │
 │  └──────────────────────────────────────────────────────────────────────┘ │
-│  ↑ <input readonly> mono 14px, chọn được toàn bộ          [ Sao chép ]     │
+│  ↑ <input readonly> --fs-13, chọn được toàn bộ key                        │
 └───────────────────────────────────────────────────────────────────────────┘
 
 Dùng trong client:
@@ -837,8 +841,17 @@ Ghi chú này sẽ không hiện lại.  [ Tôi đã lưu key ]  ← nút chính
 Vậy "đẹp hơn" phải đạt **mà không** đổi phần tử:
 
 - `<input id="plaintext-key" … value="{{ plaintext }}" readonly>` giữ **nguyên** thứ tự `id` trước, `value` sau, cùng một tag. Chỉ được: đổi `class`, thêm attribute **sau** `value`, và bọc ngoài bằng `<div class="secret-once">`.
-- `.secret-once` giờ là **wrapper**: nền `--paper-2`, viền trái 3px `--warn`, padding `--sp-4`; bên trong `input` được style `border:0; background:transparent; font-family:var(--mono); font-size:var(--fs-13); width:100%; user-select:all`. Nhìn như một khối thông báo chứ không như form field, nhưng DOM vẫn là input.
-- Hiển thị đầu/cuối: input **hiện đủ** secret (không cắt bớt) — cắt bớt là mất key. Thay vào đó `.secret-once` có `overflow-wrap:anywhere` để key 70 ký tự tự xuống dòng thay vì cuộn ngang.
+- `.secret-once` giờ là **wrapper**: nền `--paper-2`, viền trái 3px `--warn`, **padding `--sp-3` (12px)** — đúng bằng `.secret-once` trong `prototype.css`, không phải `--sp-4` như bản trước của spec ghi; bên trong `input` được style `border:0; background:transparent; font-family:var(--mono); font-size:var(--fs-13); width:100%; user-select:all`. Nhìn như một khối thông báo chứ không như form field, nhưng DOM vẫn là input.
+- Hiển thị: input **hiện đủ** secret (không cắt bớt) — cắt bớt là mất key. Key là **62 ký tự** (`src/client_key.rs:7`).
+- **`<input>` KHÔNG xuống dòng — đừng viết spec như thể nó làm được.** `overflow-wrap:anywhere` và `word-break:break-all` (khai báo trong `prototype.css` cho cả `.secret-once` lẫn `input` bên trong) **không áp dụng cho form control**; đây là giới hạn của `<input>`, không phải lỗi CSS. Đo trong Chromium thật với key đúng 62 ký tự (text width 500px):
+
+  | Bề rộng | `clientWidth` của input | Chiều cao | Kết quả |
+  |---|---|---|---|
+  | 1440 / 1024 / 768 | 1282 / 964 / 708 | **19,5px** | hiện **trọn** key, không cuộn |
+  | 480 / 390 | 420 / 330 | **19,5px** | **cuộn ngang** trong ô, không xuống dòng |
+
+  Chiều cao đứng yên 19,5px ở mọi bề rộng là bằng chứng không có wrap. Hành vi này đủ dùng: `user-select: all` để Ctrl/Cmd+A chọn trọn key (đo được `selLen = 62`), rồi Ctrl/Cmd+C.
+- **QA: KHÔNG test "key tự xuống dòng".** `<input>` không làm được điều đó; test đó sẽ đỏ vô căn cứ và đổ lỗi sai cho Engineer. Thứ QA nên test: ở 390px input **cuộn được**, và `setSelectionRange(0, key.length)` chọn đủ 62 ký tự.
 - Nút "Sao chép": **CTO-Q2** đã chốt **B — không thêm JS**. Nên không có nút; thay bằng `.hint` "Bấm vào ô rồi Ctrl/Cmd+C". Một nút `disabled` còn tệ hơn không có nút.
 - `.code-block` chứa `.env` snippet: **không** chứa secret trong text của tài liệu/test, chỉ render từ biến template.
 - Tuyệt đối **không** đặt chuỗi `id="plaintext-key"` ở bất kỳ đâu khác trong trang (comment HTML, `<code>`, `aria-describedby`) — helper khớp chuỗi **đầu tiên** và sẽ đọc `value="` của tag khác. Prototype S09 có ghi chú tại chỗ đúng vì lý do này.
@@ -1245,14 +1258,14 @@ EOF
 | `7d3e` | 1 | providers.rs:66 |
 | `"alias,with,commas"` | 1 | dashboard_usage.rs:809 |
 | `"csv,quoted""key"` | 1 | dashboard_usage.rs:804 |
-### 9.7 Bốn chỗ tôi đề nghị đổi — **không** chỗ nào nằm trong 90 literal test, nhưng chỗ 4 cần CTO duyệt riêng
+### 9.7 Bốn chỗ tôi đề nghị đổi — **không** chỗ nào nằm trong 90 literal test; chỗ 4 **CTO đã duyệt** (§12.1.1)
 
 | Hiện tại | Đề nghị | Vì sao |
 |---|---|---|
 | `<span class="badge">tắt</span>` (badge trơn) | `.badge.neutral` | hiện trùng tông với badge bật — nhưng `>tắt<` phải còn (test) nên **giữ đúng chữ `tắt`** |
 | cột cuối không có `<th>` | `<th scope="col"><span class="sr-only">Hành động</span></th>` | screen reader đang đọc một cột không tên |
 | `banner info` cho flash "Đã lưu" | `banner ok` | xanh dương thông tin sai nghĩa cho một việc đã xong — **CTO-Q1**, phải sửa `src/admin/view.rs` |
-| `<span class="badge warn">gần hạn mức</span>` cho **mọi** key có warning, kể cả key đã chạm 100% | thêm `{% if k.used_percent() >= 100 %}` → `<span class="badge danger">vượt hạn mức</span>` | Đây là **thêm một trạng thái hiển thị**, không phải thêm tính năng: `used_percent()` đã có trong template context, **không query mới**, **không đổi `src/*.rs`**. Nhưng nó đổi hành vi nhìn thấy ⇒ **cần CTO duyệt riêng**; nếu CTO không duyệt thì bỏ badge `vượt hạn mức` trong prototype và dùng `gần hạn mức` cho cả hai — **đừng** tự thêm. Lý do đề nghị: key đã bị chặn (`429 quota_exceeded`, `src/proxy/mod.rs:311`) mà UI vẫn báo "gần" là nói dối. |
+| `<span class="badge warn">gần hạn mức</span>` cho **mọi** key có warning, kể cả key đã chạm 100% | thêm `{% if k.used_percent() >= 100 %}` → `<span class="badge danger">vượt hạn mức</span>` | Đây là **thêm một trạng thái hiển thị**, không phải thêm tính năng: `used_percent()` đã có trong template context, **không query mới**, **không đổi `src/*.rs`**. Nó đổi hành vi nhìn thấy nên tôi đã trình riêng ⇒ **CTO đã duyệt** ở vòng 2, xem §12.1.1 — Engineer cứ làm, không phải hỏi lại. Lý do đề nghị: key đã bị chặn (`429 quota_exceeded`, `src/proxy/mod.rs:311`) mà UI vẫn báo "gần" là nói dối. |
 
 ### 9.8 Điều KHÔNG có trong test nhưng vẫn phải giữ
 
@@ -1260,7 +1273,7 @@ EOF
 - `<progress class="quota-bar">` là phần tử mới, **không** thay `<div class="quota-fill">` bằng inline `style` (CSP + test style-free).
 - Mọi `<table>` mới **phải** có `<caption>`; mọi `<th>` phải có `scope`. Không test nào bắt, nhưng đây là tiêu chí nghiệm thu §11.
 - `thiếu usage` (badge warn cạnh `ok` khi `missing_usage`) — **đã grep toàn bộ `tests/*.rs`: không test nào assert chuỗi này.** Vẫn giữ, vì nó là từ duy nhất phân biệt "upstream trả `usage` với 0 token" và "upstream không trả `usage`". Brief CTO mục 3.3 nêu tên nó, nên đây là quyết định thiết kế, không phải hợp đồng test — và spec phải nói rõ điều đó thay vì im lặng.
-- `gần hạn mức` / `vượt hạn mức`: `gần hạn mức` là chuỗi đang render (`keys/list.html:54`) nhưng **cũng không test nào assert**; `vượt hạn mức` là badge **mới, chưa tồn tại** — xem §9.7 dòng 4, cần CTO duyệt riêng trước khi Engineer thêm.
+- `gần hạn mức` / `vượt hạn mức`: `gần hạn mức` là chuỗi đang render (`keys/list.html:54`) nhưng **cũng không test nào assert**; `vượt hạn mức` là badge **mới** — **CTO đã duyệt** (§12.1.1), Engineer thêm được ngay. Vẫn không test nào assert hai chuỗi này, nên QA phải tự thêm case (§12.1.1).
 - `data-result=` trên khối `.probe-result`: **không test nào assert** (xem §9.5). Giữ để debug, đừng coi là hợp đồng.
 
 ## 10. Việc Engineer phải làm (checklist theo tệp)
@@ -1343,20 +1356,28 @@ Bốn câu hỏi của bản trước đã được CTO trả lời trong lượ
 
 Hướng thiết kế **A "SỔ CÁI" được duyệt** — §3, §4, §5, §7, §8 giữ nguyên, không phải làm lại.
 
-### 12.1 Việc còn lại của Designer, và một câu hỏi mới cần CTO trả lời
+### 12.1 Việc còn lại
 
-**Việc của Designer: hết.** Bản này đã sửa xong BLOCKER-1, MAJOR-1…5 và toàn bộ MINOR; trả `in_review` để CTO chấm lại toàn bộ, không chỉ phần đã sửa.
+**Việc của Designer: hết.** BLOCKER-1, MAJOR-1…5, toàn bộ MINOR vòng 1 và 3 mục vòng 2 đã sửa. **Không còn câu hỏi mở.**
 
-**Nhưng có đúng một câu hỏi mới**, phát sinh khi soát lại `/keys` — không phải câu hỏi cũ mở lại:
+### 12.1.1 Q5 — CTO đã duyệt: **thêm trạng thái `vượt hạn mức`**
 
-> **Q5 (mới):** key đã chạm 100% hạn mức thì badge nên là `gần hạn mức` (giữ nguyên) hay `vượt hạn mức` (thêm trạng thái)?
->
-> Hiện tại `keys/list.html:54` render `.badge warn` / chữ `gần hạn mức` cho **mọi** key có `warning == true`, kể cả key đã bị chặn thật (`429 quota_exceeded`, `src/proxy/mod.rs:311`). Prototype đang vẽ `vượt hạn mức` + `.badge danger` cho key 100%.
->
-> **Giá:** 3 dòng template (`{% if k.used_percent() >= 100 %}`), không query mới, không đổi `src/*.rs`, không cổng test nào bị ảnh hưởng (`gần hạn mức` và `vượt hạn mức` đều **không** test nào assert — §9.8).
-> **Nếu CTO không duyệt:** Engineer dùng `gần hạn mức` cho cả hai trường hợp và **bỏ** badge `vượt hạn mức` khỏi prototype — mất 1 dòng trong §6.7, không ảnh hưởng phần còn lại.
->
-> Đây là câu hỏi **duy nhất** chặn; mọi việc khác đã đóng.
+CTO chốt ở vòng duyệt 2. Engineer làm đúng bảng sau:
+
+| `used_percent()` | Badge | Class |
+|---|---|---|
+| `>= 100` | `vượt hạn mức` | `.badge.danger` |
+| từ ngưỡng cảnh báo … `< 100` | `gần hạn mức` | `.badge.warn` |
+| dưới ngưỡng cảnh báo | `hoạt động` | `.badge.ok` |
+| `revoked` / `expired` | `đã thu hồi` / `hết hạn` | `.badge` (neutral) |
+
+Lý do CTO duyệt: `src/admin/keys.rs:234-243` gộp **hai** trạng thái khác nhau vào một cờ `warning` ("sắp chạm" và "đã chạm"); `src/quota/mod.rs:271` chặn thật khi `used >= limit` và `src/proxy/mod.rs:311` trả `429 quota_exceeded`. Dán nhãn "gần hạn mức" lên một key **đã chết** là sai nghĩa, không phải khác gu.
+
+Giá: 3 dòng template (`{% if k.used_percent() >= 100 %}`). **Không** query mới, **không** đổi `src/*.rs`. `git grep 'gần hạn mức\|vượt hạn mức' -- tests/` = **0 hit** → không phá test nào.
+
+**QA thêm 2 case** (HYP-350): key `used_percent = 100` phải ra `vượt hạn mức` + `.badge.danger`; key `used_percent = 85` phải ra `gần hạn mức` + `.badge.warn`.
+
+Prototype đã vẽ sẵn cả hai: dòng `ci-eval` (100%) dùng `vượt hạn mức`/`danger`, dòng `n8n-prod` (84%) dùng `gần hạn mức`/`warn`.
 
 ### 12.2 Ngoài phạm vi — không làm trong task này
 
