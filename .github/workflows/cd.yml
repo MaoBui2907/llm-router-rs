@@ -63,9 +63,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Resolve the image reference and tag set from git, then hand the decision
-      # to `scripts/ci/image-tags.sh` — the same script the CI job `workflows`
-      # tests, so what gets pushed is what was tested before the merge.
+      # Resolve the image reference and tag set. The decision lives in
+      # `scripts/ci/image-tags.sh` — the same script the CI job `workflows`
+      # tests — so what gets pushed is what was tested before the merge. The
+      # tag/`on main` resolution is in there too, on purpose: `git tag
+      # --points-at` alone does not list annotated tags on every git version,
+      # which is a bug that would only surface when a release tag was pushed.
       - name: resolve image tags
         id: tags
         env:
@@ -89,19 +92,10 @@ jobs:
           # head_branch` is deliberately not used to tell a branch push from a
           # tag push: its value for tag runs is not reliable enough to key a
           # moving tag on. It is logged only.
-          on_main=false
-          if [ "$head" = "$(git rev-parse "origin/${BASE_BRANCH}")" ]; then
-            on_main=true
-          fi
-          echo "head=$head on_main=$on_main run_branch=${RUN_BRANCH}"
+          echo "head=$head run_branch=${RUN_BRANCH}"
 
-          args=(--repo "$REPO" --sha "$SHA" --on-main "$on_main")
-          while IFS= read -r t; do
-            [ -n "$t" ] || continue
-            args+=(--tag "$t")
-          done < <(git tag --points-at "$SHA")
-
-          bash scripts/ci/image-tags.sh "${args[@]}" | tee tags.txt
+          bash scripts/ci/image-tags.sh \
+            --repo "$REPO" --sha "$SHA" --git-dir "$PWD" | tee tags.txt
 
           image="$(sed -n 's/^image=//p' tags.txt)"
           push="$(sed -n 's/^push=//p' tags.txt)"

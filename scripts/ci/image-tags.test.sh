@@ -7,9 +7,11 @@
 # exists on the default branch). They need bash and git only: no docker, no
 # network, no registry.
 #
-# Cases cover the tag scheme end to end, including the part the workflow owns:
-# how `--on-main` and the `--tag` list are derived from git, which is where a
-# semver tag pointing at a *different* commit must produce sha-* only.
+# Two halves:
+#   1. the tag scheme itself, through its explicit interface (--on-main/--tag);
+#   2. `--git-dir`, the mode `cd.yml` actually uses, against a throwaway
+#      repository: annotated tags, tags pointing at another commit, a missing
+#      origin/main. That is the half that cannot be exercised post-merge.
 #
 #   bash scripts/ci/image-tags.test.sh
 #   → "ok" lines + a summary, exit 0 when every case passed, exit 1 otherwise.
@@ -47,13 +49,13 @@ run_script() {
 
 # expect <description> <expected-exit> <expected-lines>
 #
-# Compared as a *set* of lines, not a fixed order: the tag list comes from
-# `git tag --points-at`, whose ordering is not guaranteed across git versions
-# (it cost one red CI run to learn that), and the order of tags on the image is
-# irrelevant to the registry. What must hold is exactly one image= line, exactly
-# one push= line, and the exact set of tag= lines.
+# Compared as a *set* of lines, not a fixed order: the tag list comes from git,
+# whose tag ordering is not guaranteed across versions, and the order of tags on
+# the image is irrelevant to a registry. What must hold is exactly one image=
+# line, exactly one push= line, and the exact set of tag= lines (so a duplicate
+# tag still fails).
 expect() {
-  local desc="$1" want_rc="$2" want_out="$3" got sorted_got sorted_want
+  local desc="$1" want_rc="$2" want_out="$3" sorted_got sorted_want
   if [ "$RC" -ne "$want_rc" ]; then
     fail "$desc: expected exit $want_rc, got $RC (stderr: ${ERR:-<empty>})"
     return
@@ -69,12 +71,11 @@ expect() {
   sorted_got="$(printf '%s\n' "$OUT" | LC_ALL=C sort)"
   sorted_want="$(printf '%s\n' "$want_out" | LC_ALL=C sort)"
   if [ "$sorted_got" != "$sorted_want" ]; then
-    got="$OUT"
     fail "$desc: lines mismatch
 --- expected (any order) ---
 $want_out
 --- actual ---
-$got"
+$OUT"
     return
   fi
   ok "$desc"
@@ -97,10 +98,10 @@ expect_rejected() {
     fail "$desc: expected a message on stderr"
     return
   fi
-  ok "$desc (exit 1: $ERR)"
+  ok "$desc (exit 1: $(printf '%s\n' "$ERR" | tail -n1))"
 }
 
-echo "== image-tags.sh =="
+echo "== tag scheme (--on-main / --tag) =="
 
 # --- 1. tip of main -------------------------------------------------------
 run_script --repo "$REPO_SLUG" --sha "$SHA_A" --on-main true
@@ -191,40 +192,36 @@ expect_rejected "repo without owner rejected" --repo "llm-router-rs" --sha "$SHA
 expect_rejected "repo with empty name rejected" --repo "MaoBui2907/" --sha "$SHA_A" --on-main true
 expect_rejected "on-main other than true/false rejected" --repo "$REPO_SLUG" --sha "$SHA_A" --on-main maybe
 expect_rejected "unknown flag rejected" --repo "$REPO_SLUG" --sha "$SHA_A" --on-main true --nope
+expect_rejected "neither --on-main nor --git-dir rejected" --repo "$REPO_SLUG" --sha "$SHA_A"
 
 echo
-echo "== cd.yml's git → image-tags.sh hand-off (same commands as the workflow) =="
+echo "== --git-dir: the facts git hands cd.yml, derived by the script =="
 
-# A throwaway repo so the "tag points at a *different* commit" case is real git,
-# not a fake: the workflow only passes tags that `git tag --points-at <sha>`
-# returns, and that filter is what has to drop a stale semver tag.
+# A throwaway repo so the ambiguous cases are real git, not a fake:
+#  - an *annotated* release tag (the usual form, and the one `git tag
+#    --points-at` does not report on every git version — this is exactly what
+#    went red once),
+#  - a semver tag that points at an *older* commit than the one being built.
 gitrepo="$tmp/repo"
 mkdir -p "$gitrepo"
 git -C "$gitrepo" init -q --initial-branch=main .
-git_commit() {
-  git -C "$gitrepo" -c user.name=ci -c user.email=ci@example.invalid \
-    commit -q --allow-empty -m "$1"
-}
+git_ci() { git -C "$gitrepo" -c user.name=ci -c user.email=ci@example.invalid "$@"; }
+git_commit() { git_ci commit -q --allow-empty -m "$1"; }
+
 git_commit "first"
 COMMIT_1="$(git -C "$gitrepo" rev-parse HEAD)"
-git -C "$gitrepo" tag v1.2.3
-git -C "$gitrepo" tag -a v3.4.5 -m "annotated release"
+git_ci tag v1.2.3
+git_ci tag -a v3.4.5 -m "annotated release"
 git_commit "second"
 COMMIT_2="$(git -C "$gitrepo" rev-parse HEAD)"
 
-# resolve <sha> <on-main>: exactly what cd.yml does in `resolve refs`.
-resolve() {
-  local sha="$1" on_main="$2" t args=()
-  args=(--repo "$REPO_SLUG" --sha "$sha" --on-main "$on_main")
-  while IFS= read -r t; do
-    [ -n "$t" ] || continue
-    args+=(--tag "$t")
-  done < <(git -C "$gitrepo" tag --points-at "$sha")
-  run_script "${args[@]}"
-}
+resolve_git() { run_script --repo "$REPO_SLUG" --sha "$1" --git-dir "$gitrepo"; }
+# cd.yml checks out the exact CI head SHA, so the built commit is always HEAD.
+checkout() { git -C "$gitrepo" checkout -q --detach "$1"; }
 
-resolve "$COMMIT_1" false
-expect "semver tags at this sha (incl. annotated) → sha-*, 1.2.3, 1.2, 3.4.5, 3.4" 0 "\
+checkout "$COMMIT_1"
+resolve_git "$COMMIT_1"
+expect "annotated + lightweight semver tags at this sha → sha-*, 1.2.3, 1.2, 3.4.5, 3.4" 0 "\
 image=$EXPECTED_IMAGE
 tag=sha-${COMMIT_1:0:12}
 tag=1.2.3
@@ -233,25 +230,54 @@ tag=3.4.5
 tag=3.4
 push=true"
 
-resolve "$COMMIT_2" false
-expect "newer commit with v1.2.3 pointing elsewhere → only sha-${COMMIT_2:0:12}" 0 "\
+checkout "$COMMIT_2"
+resolve_git "$COMMIT_2"
+expect "newer commit, semver tags point elsewhere → only sha-${COMMIT_2:0:12}, no push" 0 "\
 image=$EXPECTED_IMAGE
 tag=sha-${COMMIT_2:0:12}
 push=false"
 
-# Tip of main is decided by comparing HEAD with origin/main, not by a branch name.
+# Tip of main comes from origin/main in the repository, not from a branch label.
 git -C "$gitrepo" update-ref refs/remotes/origin/main "$COMMIT_2"
-on_main=false
-if [ "$(git -C "$gitrepo" rev-parse HEAD)" = "$(git -C "$gitrepo" rev-parse refs/remotes/origin/main)" ]; then
-  on_main=true
-fi
-resolve "$COMMIT_2" "$on_main"
+checkout "$COMMIT_2"
+resolve_git "$COMMIT_2"
 expect "HEAD == origin/main → main + latest tags" 0 "\
 image=$EXPECTED_IMAGE
 tag=sha-${COMMIT_2:0:12}
 tag=main
 tag=latest
 push=true"
+
+# Annotated tag created *after* the commit, on the tip of main.
+git_ci tag -a v4.5.6 -m "annotated release on main"
+resolve_git "$COMMIT_2"
+expect "annotated tag added later is seen → main, latest, 4.5.6, 4.5" 0 "\
+image=$EXPECTED_IMAGE
+tag=sha-${COMMIT_2:0:12}
+tag=main
+tag=latest
+tag=4.5.6
+tag=4.5
+push=true"
+
+# No origin/main ref at all (a fresh clone of a branch): never treated as main.
+git -C "$gitrepo" update-ref -d refs/remotes/origin/main
+resolve_git "$COMMIT_2"
+expect "no origin/main → commit is not main, still a release by its tag" 0 "\
+image=$EXPECTED_IMAGE
+tag=sha-${COMMIT_2:0:12}
+tag=4.5.6
+tag=4.5
+push=true"
+
+expect_rejected "--git-dir whose HEAD is not --sha rejected" \
+  --repo "$REPO_SLUG" --sha "$SHA_A" --git-dir "$gitrepo"
+expect_rejected "--git-dir together with --on-main rejected" \
+  --repo "$REPO_SLUG" --sha "$COMMIT_2" --git-dir "$gitrepo" --on-main true
+expect_rejected "--git-dir together with --tag rejected" \
+  --repo "$REPO_SLUG" --sha "$COMMIT_2" --git-dir "$gitrepo" --tag v4.5.6
+expect_rejected "--git-dir that is not a directory rejected" \
+  --repo "$REPO_SLUG" --sha "$COMMIT_2" --git-dir "$tmp/nope"
 
 # --- summary --------------------------------------------------------------
 echo

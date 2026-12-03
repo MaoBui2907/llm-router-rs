@@ -10,8 +10,9 @@
 #
 # The workflow computes the two git facts and passes them in:
 #   --on-main true|false    HEAD is exactly origin/main (tip of the main branch)
-#   --tag <name>            a tag that `git tag --points-at <sha>` says points at
-#                           this exact commit (repeatable)
+#   --tag <name>            a tag that points at this exact commit (repeatable)
+# or, in one step, it hands the repository over and this script derives both:
+#   --git-dir <path>        `git -C <path>` resolves HEAD, origin/main and tags
 # `workflow_run.head_branch` is deliberately *not* used to tell a branch push
 # from a tag push: its semantics for tag runs are not reliable enough.
 #
@@ -26,6 +27,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 usage: image-tags.sh --repo <owner/name> --sha <40-hex> --on-main true|false [--tag <name>]...
+     : image-tags.sh --repo <owner/name> --sha <40-hex> --git-dir <path>
 EOF
 }
 
@@ -37,6 +39,8 @@ die() {
 repo=""
 sha=""
 on_main=""
+on_main_set=false
+git_dir=""
 tags=()
 
 while [ "$#" -gt 0 ]; do
@@ -54,6 +58,12 @@ while [ "$#" -gt 0 ]; do
     --on-main)
       [ "$#" -ge 2 ] || { usage; die "--on-main needs a value"; }
       on_main="$2"
+      on_main_set=true
+      shift 2
+      ;;
+    --git-dir)
+      [ "$#" -ge 2 ] || { usage; die "--git-dir needs a value"; }
+      git_dir="$2"
       shift 2
       ;;
     --tag)
@@ -90,9 +100,59 @@ fi
 sha="$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')"
 
 case "$on_main" in
-  true|false) ;;
+  true|false|'') ;;
   *) die "--on-main must be 'true' or 'false', got: '$on_main'" ;;
 esac
+
+# --- git mode ---------------------------------------------------------------
+# Resolving the two facts from a repository lives here, not in the workflow: it
+# is the part with real edge cases (annotated tags, tags on other commits, a
+# missing origin/main), and in the workflow it could only be exercised after the
+# merge. `git tag --points-at` alone is not enough — it does not list annotated
+# tags on every git version, and a release tag is usually annotated — so every
+# tag ref is peeled as well.
+tags_pointing_at() {
+  local dir="$1" commit="$2" t
+  {
+    git -C "$dir" tag --points-at "$commit"
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      if [ "$(git -C "$dir" rev-list -n 1 "refs/tags/$t" 2>/dev/null)" = "$commit" ]; then
+        printf '%s\n' "$t"
+      fi
+    done < <(git -C "$dir" tag --list)
+  } | sort -u
+}
+
+if [ -n "$git_dir" ]; then
+  [ "$on_main_set" = false ] || die "--git-dir and --on-main are mutually exclusive"
+  [ "${#tags[@]}" -eq 0 ] || die "--git-dir and --tag are mutually exclusive"
+  command -v git >/dev/null 2>&1 || die "--git-dir needs git on PATH"
+  [ -d "$git_dir" ] || die "--git-dir is not a directory: '$git_dir'"
+
+  head_sha="$(git -C "$git_dir" rev-parse --verify HEAD 2>/dev/null)" \
+    || die "no HEAD in --git-dir '$git_dir'"
+  [ "$head_sha" = "$sha" ] \
+    || die "HEAD in '$git_dir' is $head_sha, not --sha $sha"
+
+  # "Tip of main" is a fact about the commit graph, not about a branch name.
+  on_main=false
+  if base_sha="$(git -C "$git_dir" rev-parse --verify --quiet origin/main)"; then
+    if [ "$head_sha" = "$base_sha" ]; then
+      on_main=true
+    fi
+  fi
+
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    tags+=("$t")
+  done < <(tags_pointing_at "$git_dir" "$sha")
+fi
+
+if [ -z "$git_dir" ] && [ "$on_main_set" = false ]; then
+  usage
+  die "one of --on-main or --git-dir is required"
+fi
 
 # --- image reference --------------------------------------------------------
 # OCI repository names are lowercase: GitHub's owner/name keep their case, so
