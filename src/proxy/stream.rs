@@ -1,0 +1,430 @@
+//! True SSE pass-through (`docs/spec.md §4.2`, `docs/api.md §1`).
+//!
+//! The body the client receives is the upstream body, byte for byte: every
+//! `Bytes` frame from `reqwest` is handed to `Body::from_stream` unchanged, in the
+//! same order, without buffering the response and without rewriting a single
+//! event. Nothing here can add, drop or reorder a byte — the only thing that
+//! reads the body is [`SseUsageTee`], which works on a copy of the line state.
+//!
+//! ## What is measured
+//!
+//! * `ttft_ms` — the first time a frame is handed to the HTTP layer for this
+//!   response, i.e. the first byte the client can see. `NULL` when the upstream
+//!   never produced a frame.
+//! * `latency_ms` — from request start to the end of the stream, computed when the
+//!   request is finalised.
+//!
+//! ## Finalising without blocking the stream
+//!
+//! The `usage_log` row and the quota settlement can only be written once the
+//! stream ends, but the response has already left the handler by then. The stream
+//! therefore reports its ending over a `oneshot` and a detached task does the
+//! database work:
+//!
+//! * `Completed` — the upstream closed the stream normally → `outcome='ok'`.
+//! * `UpstreamFailed` — a transport error mid-stream → `outcome='upstream_error'`,
+//!   and the client connection is cut (an error frame ends the body) so a partial
+//!   answer is never presented as a complete one.
+//! * `ClientClosed` — the body was dropped before the stream ended (the client
+//!   hung up) → `outcome='client_closed'` (`docs/spec.md §7.3`).
+//!
+//! A `usage` block already parsed before the ending is kept in every one of those
+//! cases: the router charges what it saw, and only reports
+//! `usage_source='missing'` when it never saw one (`docs/schema.md §7.2`).
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Instant;
+
+use axum::body::{Body, Bytes};
+use axum::http::StatusCode;
+use futures_core::Stream;
+use tokio::sync::oneshot;
+
+use crate::cost::{self, Prices, TokenUsage};
+use crate::proxy::usage::{Outcome, UsageRecord};
+use crate::quota::{self, Reservation};
+use crate::state::AppState;
+
+/// Longest SSE line the tee is willing to buffer while looking for its newline.
+///
+/// A `data:` line carries one event; real providers keep them well under this. A
+/// longer line is not a `usage` event, so the tee drops it and resynchronises on
+/// the next newline instead of growing without bound.
+const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// Read-only scan for the `usage` block of an SSE stream.
+///
+/// It never touches the bytes that are forwarded: [`SseUsageTee::feed`] sees the
+/// same slice the client gets and only remembers the last `usage` object it
+/// parsed. Providers send that object in the final `data:` event when the client
+/// asked for `stream_options.include_usage`; pass-through forbids adding the field
+/// ourselves (`docs/spec.md §7.4`).
+#[derive(Default)]
+pub struct SseUsageTee {
+    /// Bytes of the current, not yet terminated line.
+    line: Vec<u8>,
+    /// Set after an over-long line: skip its remainder up to the next newline.
+    skipping: bool,
+    usage: Option<TokenUsage>,
+}
+
+impl SseUsageTee {
+    /// Feed one forwarded frame. Does not modify it.
+    pub fn feed(&mut self, chunk: &[u8]) {
+        let mut rest = chunk;
+        while let Some(newline) = rest.iter().position(|byte| *byte == b'\n') {
+            let (head, tail) = rest.split_at(newline);
+            self.push_segment(head);
+            self.end_line();
+            rest = &tail[1..];
+        }
+        self.push_segment(rest);
+    }
+
+    /// The `usage` the upstream reported, if any event carried one.
+    pub fn usage(&self) -> Option<TokenUsage> {
+        self.usage
+    }
+
+    fn push_segment(&mut self, segment: &[u8]) {
+        if self.skipping || segment.is_empty() {
+            return;
+        }
+        if self.line.len() + segment.len() > MAX_LINE_BYTES {
+            self.skipping = true;
+            self.line.clear();
+            return;
+        }
+        self.line.extend_from_slice(segment);
+    }
+
+    fn end_line(&mut self) {
+        if self.skipping {
+            self.skipping = false;
+            self.line.clear();
+            return;
+        }
+        // `usage` and `line` are separate fields, so this borrows two disjoint
+        // halves of `self` — no clone of the line buffer.
+        parse_line(&mut self.usage, &self.line);
+        self.line.clear();
+    }
+}
+
+/// Interpret one SSE line. Only `data: {json}` can carry usage.
+fn parse_line(usage: &mut Option<TokenUsage>, line: &[u8]) {
+    let Some(payload) = line.strip_prefix(b"data:") else {
+        return;
+    };
+    let payload = trim_start(payload);
+    if payload == b"[DONE]" {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return;
+    };
+    // The last event that carries usage wins: OpenAI and DeepSeek both put it in
+    // the final event, and a provider that repeats it must not be double-charged.
+    if let Some(tokens) = cost::tokens_from_usage(&value) {
+        *usage = Some(tokens);
+    }
+}
+
+fn trim_start(mut bytes: &[u8]) -> &[u8] {
+    while let [first, rest @ ..] = bytes {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+/// How a stream ended. Sent from the body to [`finalize`].
+enum StreamEnd {
+    Completed {
+        ttft_ms: Option<i64>,
+        usage: Option<TokenUsage>,
+    },
+    UpstreamFailed {
+        ttft_ms: Option<i64>,
+        usage: Option<TokenUsage>,
+    },
+    ClientClosed {
+        ttft_ms: Option<i64>,
+        usage: Option<TokenUsage>,
+    },
+}
+
+/// Everything the finaliser needs, captured before the response is returned.
+pub struct StreamContext {
+    pub request_id: String,
+    /// Request start, unix ms — the `usage_log.ts` of this request.
+    pub ts: i64,
+    pub started: Instant,
+    /// Status the client receives (the upstream's).
+    pub status: StatusCode,
+    pub client_key_id: i64,
+    pub key_label: String,
+    pub warn_ratio_pct: i64,
+    pub quota_limit: Option<i64>,
+    pub alias_id: i64,
+    pub alias: String,
+    pub provider_id: i64,
+    pub provider_name: String,
+    pub upstream_model: String,
+    pub prices: Prices,
+    pub reservation: Reservation,
+    pub upstream_request_id: Option<String>,
+}
+
+/// Build the streaming response body for an upstream SSE response.
+///
+/// Spawns the finaliser before returning, so a client that disconnects a
+/// millisecond later still gets a `usage_log` row (`AC-5`).
+pub fn body(state: AppState, upstream: reqwest::Response, ctx: StreamContext) -> Body {
+    let started = ctx.started;
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(finalize(state, ctx, rx));
+
+    let stream = SsePassThrough {
+        inner: Box::pin(upstream.bytes_stream()),
+        tee: SseUsageTee::default(),
+        started,
+        ttft_ms: None,
+        signal: Some(tx),
+    };
+    Body::from_stream(stream)
+}
+
+/// The `Stream` handed to axum: forward verbatim, tee on the side.
+struct SsePassThrough {
+    inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send + 'static>>,
+    tee: SseUsageTee,
+    started: Instant,
+    ttft_ms: Option<i64>,
+    /// `None` once the ending has been reported; `Drop` only speaks while it is
+    /// `Some`, so a normal ending and a disconnection cannot both be reported.
+    signal: Option<oneshot::Sender<StreamEnd>>,
+}
+
+impl SsePassThrough {
+    fn send(&mut self, end: StreamEnd) {
+        if let Some(tx) = self.signal.take() {
+            let _ = tx.send(end);
+        }
+    }
+
+    fn snapshot(&self) -> (Option<i64>, Option<TokenUsage>) {
+        (self.ttft_ms, self.tee.usage())
+    }
+}
+
+impl Stream for SsePassThrough {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        match this.inner.as_mut().poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(chunk))) => {
+                if this.ttft_ms.is_none() {
+                    // The frame is about to be handed to the connection: this is
+                    // the first byte the client can see.
+                    this.ttft_ms = Some(elapsed_ms(this.started));
+                }
+                this.tee.feed(&chunk);
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                let (ttft_ms, usage) = this.snapshot();
+                this.send(StreamEnd::UpstreamFailed { ttft_ms, usage });
+                // Cut the connection rather than ending the body cleanly: a clean
+                // end would tell an SSE client the answer is complete.
+                Poll::Ready(Some(Err(axum::Error::new(error))))
+            }
+            Poll::Ready(None) => {
+                let (ttft_ms, usage) = this.snapshot();
+                this.send(StreamEnd::Completed { ttft_ms, usage });
+                Poll::Ready(None)
+            }
+        }
+    }
+}
+
+impl Drop for SsePassThrough {
+    fn drop(&mut self) {
+        if self.signal.is_none() {
+            return;
+        }
+        let (ttft_ms, usage) = self.snapshot();
+        self.send(StreamEnd::ClientClosed { ttft_ms, usage });
+        tracing::debug!("client closed the SSE connection before the upstream finished");
+    }
+}
+
+/// Settle the quota and write the `usage_log` row of a finished stream.
+///
+/// Detached: the response has already been handed to the client, and the writer
+/// batches the row (`docs/spec.md §7.3`). Every failure is logged, never
+/// propagated — there is nobody left to answer.
+async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<StreamEnd>) {
+    let end = match rx.await {
+        Ok(end) => end,
+        // The body was dropped without reporting — treat it exactly like a client
+        // that hung up, which is the only way to reach that state.
+        Err(_) => StreamEnd::ClientClosed {
+            ttft_ms: None,
+            usage: None,
+        },
+    };
+
+    let (outcome, ttft_ms, tokens, error_code) = match end {
+        StreamEnd::Completed { ttft_ms, usage } => (Outcome::Ok, ttft_ms, usage, None),
+        StreamEnd::UpstreamFailed { ttft_ms, usage } => (
+            Outcome::UpstreamError,
+            ttft_ms,
+            usage,
+            Some("upstream_unavailable".to_string()),
+        ),
+        StreamEnd::ClientClosed { ttft_ms, usage } => (Outcome::ClientClosed, ttft_ms, usage, None),
+    };
+
+    let charge = match tokens {
+        Some(tokens) => cost::compute(&ctx.prices, &tokens),
+        None => cost::Cost::ZERO,
+    };
+    if charge.cached_clamped {
+        tracing::warn!(
+            request_id = %ctx.request_id,
+            cached = tokens.map(|t| t.cached).unwrap_or(0),
+            prompt = tokens.map(|t| t.prompt).unwrap_or(0),
+            "upstream reported cached_tokens > prompt_tokens — clamped"
+        );
+    }
+
+    let usage = quota::settle::Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
+    if let Err(error) = quota::settle(
+        &state.pool,
+        &ctx.reservation,
+        usage,
+        ctx.warn_ratio_pct,
+        state.now(),
+    )
+    .await
+    {
+        tracing::error!(request_id = %ctx.request_id, error = %error, "cannot settle the quota window of a stream");
+    }
+
+    let latency_ms = elapsed_ms(ctx.started);
+    tracing::info!(
+        request_id = %ctx.request_id,
+        client_key_id = ctx.client_key_id,
+        alias = %ctx.alias,
+        provider = %ctx.provider_name,
+        upstream_model = %ctx.upstream_model,
+        status = ctx.status.as_u16(),
+        stream = true,
+        outcome = outcome.as_str(),
+        cost_micro_usd = charge.micro_usd,
+        total_tokens = usage.total_tokens,
+        ttft_ms = ttft_ms.unwrap_or(-1),
+        latency_ms,
+        "proxied stream"
+    );
+
+    state
+        .usage_writer
+        .record(UsageRecord {
+            request_id: ctx.request_id,
+            ts: ctx.ts,
+            client_key_id: Some(ctx.client_key_id),
+            key_label: Some(ctx.key_label),
+            model_alias_id: Some(ctx.alias_id),
+            alias: Some(ctx.alias),
+            provider_id: Some(ctx.provider_id),
+            provider_name: Some(ctx.provider_name),
+            upstream_model: Some(ctx.upstream_model),
+            status_code: i64::from(ctx.status.as_u16()),
+            outcome,
+            stream: true,
+            tokens,
+            prices: Some(ctx.prices),
+            cost_micro_usd: charge.micro_usd,
+            latency_ms,
+            ttft_ms,
+            error_code,
+            upstream_request_id: ctx.upstream_request_id,
+            created_at: state.now(),
+        })
+        .await;
+}
+
+fn elapsed_ms(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_split_across_frames_is_found() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n");
+        // The final event is deliberately cut in the middle of the JSON.
+        tee.feed(b"data: {\"choices\":[],\"usa");
+        assert!(tee.usage().is_none());
+        tee.feed(b"ge\":{\"prompt_tokens\":11,\"completion_tokens\":7,");
+        tee.feed(b"\"prompt_tokens_details\":{\"cached_tokens\":3}}}\n\n");
+        tee.feed(b"data: [DONE]\n\n");
+        let usage = tee.usage().expect("usage parsed across frames");
+        assert_eq!((usage.prompt, usage.completion, usage.cached), (11, 7, 3));
+    }
+
+    #[test]
+    fn deepseek_cache_key_and_crlf_are_understood() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"event: message\r\ndata: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"prompt_cache_hit_tokens\":4}}\r\n\r\n");
+        let usage = tee.usage().expect("deepseek usage");
+        assert_eq!((usage.prompt, usage.completion, usage.cached), (9, 2, 4));
+    }
+
+    #[test]
+    fn a_stream_without_usage_reports_none() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+        tee.feed(b"data: [DONE]\n\n");
+        assert!(tee.usage().is_none(), "no usage must never be invented");
+    }
+
+    #[test]
+    fn non_data_lines_and_bad_json_are_ignored() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b": keep-alive comment\n");
+        tee.feed(b"event: ping\ndata: not-json\n");
+        tee.feed(b"data:{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n");
+        assert!(tee.usage().is_some(), "the compact `data:{{` form is valid SSE");
+    }
+
+    #[test]
+    fn the_last_usage_event_wins() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n");
+        tee.feed(b"data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":6}}\n\n");
+        let usage = tee.usage().unwrap();
+        assert_eq!((usage.prompt, usage.completion), (5, 6));
+    }
+
+    #[test]
+    fn an_over_long_line_is_skipped_and_the_tee_resynchronises() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(&vec![b'x'; MAX_LINE_BYTES + 10]);
+        tee.feed(b"\n");
+        tee.feed(b"data: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\n");
+        let usage = tee.usage().expect("tee resumes after a skipped line");
+        assert_eq!((usage.prompt, usage.completion), (2, 3));
+    }
+}
