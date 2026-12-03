@@ -72,6 +72,11 @@ async fn run(config: Config) -> anyhow::Result<()> {
 
     let state = AppState::bootstrap(config).await?;
 
+    // One-time owner seed, only while `admin_user` is empty (`§6.3`). A bootstrap
+    // password shorter than the minimum is a boot failure: a weak owner password
+    // guards every upstream key, so it must not be accepted with a warning.
+    llm_router::admin::bootstrap_owner(&state).await?;
+
     if bootstrap_email.is_some() {
         // Never log the value, only the fact that it is set (spec §5).
         tracing::warn!(

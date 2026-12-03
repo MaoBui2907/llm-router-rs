@@ -96,12 +96,15 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// The router. For T1 it serves only the two operational endpoints; T2–T6 mount
-/// `admin::router()` and `proxy::router()` alongside.
+/// The application router: operational endpoints plus the admin dashboard.
+///
+/// T2 mounts `admin::router()`; T4/T5 add `proxy::router()` alongside, sharing the
+/// same [`AppState`].
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .merge(crate::admin::router(state.clone()))
         .with_state(state)
 }
 
