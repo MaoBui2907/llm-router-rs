@@ -452,6 +452,10 @@ impl KeyFields {
         self.rpm_limit = rpm.to_string();
         self
     }
+    pub fn warn(mut self, pct: i64) -> Self {
+        self.warn_ratio_pct = pct.to_string();
+        self
+    }
     pub fn expires(mut self, value: &str) -> Self {
         self.expires_at = value.to_string();
         self

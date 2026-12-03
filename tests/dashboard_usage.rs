@@ -1475,3 +1475,77 @@ async fn chat_upstream() -> wiremock::MockServer {
         .await;
     server
 }
+
+// ---------------------------------------------------------------------------
+// HYP-341 MINOR-3 — the dashboard carries the quota warning banner
+// (`docs/spec.md §4.1` step 2), using the data it already reads.
+// ---------------------------------------------------------------------------
+
+/// Insert the current month's `quota_window` row for `key_id`.
+async fn set_month_usage(harness: &Harness, key_id: i64, used_micro_usd: i64) {
+    let (start, end) = Period::Month.bounds(NOW);
+    sqlx::query(
+        "INSERT INTO quota_window (client_key_id, period_kind, period_start, period_end, \
+             used_micro_usd, pending_micro_usd, used_tokens, used_requests, updated_at) \
+         VALUES (?1, 'month', ?2, ?3, ?4, 0, 0, 1, ?5) \
+         ON CONFLICT(client_key_id, period_kind, period_start) \
+         DO UPDATE SET used_micro_usd = excluded.used_micro_usd, updated_at = excluded.updated_at",
+    )
+    .bind(key_id)
+    .bind(start)
+    .bind(end)
+    .bind(used_micro_usd)
+    .bind(NOW)
+    .execute(&harness.state.pool)
+    .await
+    .expect("quota_window row inserts");
+}
+
+#[tokio::test]
+async fn the_dashboard_warns_when_a_key_crosses_its_effective_warn_ratio() {
+    let (harness, mut browser) = signed_in().await;
+    let (_, key_id) = harness
+        .create_key(
+            &mut browser,
+            &KeyFields::default()
+                .label("quota")
+                .quota(1_000_000)
+                .warn(80),
+        )
+        .await;
+
+    // No quota window yet → nothing to warn about.
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        !page.body.contains("data-quota-banner"),
+        "no key has spent anything yet"
+    );
+
+    // 60 % of the limit with a per-key threshold of 80 % and a global default of
+    // 80 % → still below the effective threshold.
+    set_month_usage(&harness, key_id, 600_000).await;
+    let page = browser.get("/").await;
+    assert!(
+        !page.body.contains("data-quota-banner"),
+        "60 % is below the effective 80 % threshold"
+    );
+
+    // The global default is the *lower* half of the effective threshold: 55 %
+    // makes 60 % a warning even though the key itself says 80 %.
+    llm_router::db::put_setting(&harness.state.pool, "warn_ratio_default", "55", NOW)
+        .await
+        .expect("the setting is writable");
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("data-quota-banner"),
+        "60 % of the limit is at/over the effective 55 % threshold: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("1 client key"),
+        "the banner counts the keys over the threshold: {}",
+        page.body
+    );
+}

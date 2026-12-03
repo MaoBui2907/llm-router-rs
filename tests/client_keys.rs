@@ -411,3 +411,44 @@ async fn the_key_list_shows_usage_and_state() {
         "the day period is selected"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-341 MINOR-4 — a POST without `warn_ratio_pct` stores the operator's
+// current `warn_ratio_default`, not a hardcoded 80.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_key_created_without_a_warn_ratio_uses_the_saved_default() {
+    let harness = Harness::start().await;
+    llm_router::db::put_setting(&harness.state.pool, "warn_ratio_default", "55", 1_000)
+        .await
+        .expect("the setting is writable");
+    let mut browser = harness.admin().await;
+
+    let csrf = browser.csrf("/keys/new").await;
+    let reply = browser
+        .post_form(
+            "/keys",
+            &[
+                ("label", "api-client"),
+                ("quota_period", "month"),
+                ("quota_limit", "1000000"),
+                ("rpm_limit", ""),
+                ("expires_at", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let warn_ratio_pct: i64 = sqlx::query_scalar(
+        "SELECT warn_ratio_pct FROM client_key WHERE label = 'api-client' ORDER BY id DESC",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .expect("the key row exists");
+    assert_eq!(
+        warn_ratio_pct, 55,
+        "the form leaves the field out, so the saved default must be used"
+    );
+}

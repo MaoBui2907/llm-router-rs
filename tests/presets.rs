@@ -11,7 +11,7 @@ use common::*;
 
 /// What the probe must put on the wire, built from the fixture key at runtime so
 /// no literal secret ever appears in the test file.
-const UPSTREAM_KEY_HEADER: &str = concat!("Bearer sk-upstream-FIXTURE-9f2c1b4a7d3e");
+const UPSTREAM_KEY_HEADER: &str = "Bearer sk-upstream-FIXTURE-9f2c1b4a7d3e";
 
 /// GET a page as the logged-in admin.
 async fn page(browser: &mut Browser, path: &str) -> Reply {
@@ -690,4 +690,52 @@ fn model_hints_drop_models_without_chat_completions() {
         llm_router::admin::providers::suggestable_models(&serde_json::json!({"data": "nope"}))
             .is_empty()
     );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-341 MINOR-1 — `?preset=custom` is a blank form, not DeepSeek
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_custom_preset_renders_a_blank_form() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let reply = page(&mut browser, "/providers/new?preset=custom").await;
+    assert!(
+        reply.body.contains("value=\"custom\" selected"),
+        "the dropdown shows the escape hatch as selected: {}",
+        reply.body
+    );
+    for field in ["name", "display_name", "base_url"] {
+        assert_eq!(
+            input_value(&reply.body, field),
+            "",
+            "`custom` means an empty form, but {field} was pre-filled"
+        );
+    }
+    // No preset note / model hints may leak from a preset.
+    assert!(
+        !reply.body.contains("deepseek-chat") && !reply.body.contains("deepseek-flash"),
+        "a blank form must not suggest another preset's models: {}",
+        reply.body
+    );
+
+    // The blank form still saves (a provider outside the preset list is legal).
+    let csrf = browser.csrf("/providers/new?preset=custom").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "blank-form"),
+                ("display_name", "Blank form"),
+                ("base_url", "https://blank.example.org/v1"),
+                ("api_key", UPSTREAM_KEY),
+                ("extra_headers", ""),
+                ("preset", "custom"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
 }

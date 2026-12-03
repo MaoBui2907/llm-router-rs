@@ -929,3 +929,254 @@ async fn an_unreachable_upstream_is_logged_as_an_upstream_error() {
         "routing is known"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-341 MAJOR-1 — an upstream 4xx is an *upstream* error, not a client error
+// (`docs/api.md §3`: status/body forwarded verbatim, `outcome='upstream_error'`,
+// `error_code` = upstream `error.code`).
+// ---------------------------------------------------------------------------
+
+/// A wiremock upstream that answers every chat completion with `status` and an
+/// OpenAI-shaped error body carrying `code`.
+async fn upstream_error(status: u16, code: &str) -> (MockServer, String) {
+    let server = MockServer::start().await;
+    let body = serde_json::json!({
+        "error": {
+            "message": format!("upstream refused the request with {status}"),
+            "type": "invalid_request_error",
+            "code": code,
+        }
+    })
+    .to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(status).set_body_raw(body.clone(), "application/json"))
+        .mount(&server)
+        .await;
+    (server, body)
+}
+
+#[tokio::test]
+async fn an_upstream_4xx_is_logged_as_an_upstream_error_and_is_filterable() {
+    let (server, upstream_body) = upstream_error(400, "mock_bad_request").await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(
+        reply.body, upstream_body,
+        "docs/api.md §3: the upstream error body is forwarded verbatim"
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status_code, 400);
+    assert_eq!(
+        rows[0].outcome, "upstream_error",
+        "an upstream 4xx is not a router-side client error"
+    );
+    assert_eq!(
+        rows[0].error_code.as_deref(),
+        Some("mock_bad_request"),
+        "error_code is the upstream's own error.code"
+    );
+
+    // The operator can find it through the /usage filter.
+    let page = browser.get("/usage?outcome=upstream_error").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains(&rows[0].request_id),
+        "the row must appear under outcome=upstream_error"
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_4xx_to_a_stream_request_is_also_an_upstream_error() {
+    let (server, upstream_body) = upstream_error(400, "mock_stream_bad_request").await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let stream_body =
+        r#"{"model":"ds-flash","messages":[{"role":"user","content":"ping"}],"stream":true}"#;
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", stream_body, Some(&key))
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(
+        reply.body, upstream_body,
+        "a `stream: true` request whose upstream answers JSON takes the buffered path"
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status_code, 400);
+    assert_eq!(rows[0].stream, 1, "the request asked for a stream");
+    assert_eq!(rows[0].outcome, "upstream_error");
+    assert_eq!(
+        rows[0].error_code.as_deref(),
+        Some("mock_stream_bad_request")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-341 MAJOR-2 — hop-by-hop headers: `proxy-*` and every name listed in
+// `Connection` stay on the hop that produced them (RFC 7230 §6.1).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn proxy_and_connection_listed_headers_never_reach_the_upstream() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let auth = format!("Bearer {key}");
+    let reply = harness
+        .client()
+        .post_raw(
+            "/v1/chat/completions",
+            chat_body("ds-flash").into_bytes(),
+            &[
+                ("content-type", "application/json"),
+                ("authorization", &auth),
+                ("x-keep-me", "this-one-is-forwarded"),
+                ("proxy-connection", "keep-alive"),
+                ("proxy-authorization", "Basic Zml4dHVyZQ=="),
+                ("x-secret-hop", "leak-me"),
+                ("connection", "keep-alive, X-Secret-Hop"),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let request = received(&server)
+        .await
+        .pop()
+        .expect("the upstream received the request");
+    for name in ["proxy-connection", "proxy-authorization", "x-secret-hop"] {
+        assert!(
+            request.headers.get(name).is_none(),
+            "RFC 7230 §6.1: `{name}` is hop-by-hop and must not be forwarded"
+        );
+    }
+    assert_eq!(
+        request
+            .headers
+            .get("x-keep-me")
+            .and_then(|value| value.to_str().ok()),
+        Some("this-one-is-forwarded"),
+        "a normal client header is still forwarded"
+    );
+}
+
+#[tokio::test]
+async fn proxy_and_connection_listed_response_headers_never_reach_the_client() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-upstream-trace", "keep-this")
+                .insert_header("proxy-connection", "keep-alive")
+                .insert_header("proxy-authenticate", "Basic realm=upstream")
+                .insert_header("x-secret-hop", "leak-me")
+                .insert_header("connection", "keep-alive, X-Secret-Hop")
+                .set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .mount(&server)
+        .await;
+
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    for name in ["proxy-connection", "proxy-authenticate", "x-secret-hop"] {
+        assert!(
+            reply.header(name).is_none(),
+            "RFC 7230 §6.1: the upstream's `{name}` must not reach the client"
+        );
+    }
+    assert_eq!(
+        reply.header("x-upstream-trace"),
+        Some("keep-this"),
+        "a normal upstream response header is still forwarded"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-341 MINOR-5 — unimplemented endpoints answer a documented JSON 404, and
+// are never admitted (no `usage_log` row).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn unimplemented_endpoints_answer_a_json_404_without_an_usage_row() {
+    let harness = Harness::start().await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    for path in [
+        "/v1/embeddings",
+        "/v1/responses",
+        "/v1/completions",
+        "/v2/chat/completions",
+    ] {
+        let reply = harness
+            .client()
+            .post_json(path, r#"{"model":"ds-flash"}"#, Some(&key))
+            .await;
+        assert_eq!(reply.status, 404, "{path}: {}", reply.body);
+        let body: serde_json::Value =
+            serde_json::from_str(&reply.body).unwrap_or_else(|_| panic!("{path}: not JSON"));
+        let error = &body["error"];
+        assert_eq!(
+            error["code"], "endpoint_not_supported",
+            "{path}: the documented error code"
+        );
+        assert_eq!(error["type"], "invalid_request_error", "{path}");
+        assert!(
+            error["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{path}: a human-readable message"
+        );
+        assert!(
+            error["request_id"]
+                .as_str()
+                .is_some_and(|id| id.len() == 36),
+            "{path}: request_id must be a uuid"
+        );
+        assert_eq!(
+            reply.header("x-request-id"),
+            error["request_id"].as_str(),
+            "{path}: the header and body carry the same id"
+        );
+    }
+
+    assert!(
+        harness.usage_rows().await.is_empty(),
+        "an unadmitted endpoint must not write usage_log rows"
+    );
+}
