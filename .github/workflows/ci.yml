@@ -6,6 +6,11 @@ name: CI
 on:
   push:
     branches: ["**"]
+    # `branches` does not match a tag push, so without `tags` a release tag would
+    # run no CI at all — and `.github/workflows/cd.yml` (triggered by this
+    # workflow finishing) could never fire for it, making semver image tags
+    # impossible to produce.
+    tags: ["v*"]
   pull_request:
 
 env:
@@ -119,6 +124,46 @@ jobs:
       - name: down
         if: always()
         run: docker compose down -v || true
+
+  # The only pre-merge evidence for `cd.yml`: that workflow is triggered by
+  # `workflow_run`, which only fires for a workflow present on the default
+  # branch, so its YAML, its compose contract and its tag scheme are verified
+  # here instead of being discovered broken after the merge.
+  workflows:
+    name: workflows (actionlint + compose config + image tags)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned image tag, not `latest`: the linter that gates the tree is a fixed
+      # version. Run as a container because the runner needs no install step.
+      - name: actionlint
+        run: >
+          docker run --rm
+          -v "$PWD:/repo" -w /repo
+          rhysd/actionlint:1.7.12
+          -color .github/workflows/*.yml
+
+      # Compose resolves `image:` from the environment (the GHCR pull path) while
+      # keeping `build: .` (the AC-4 `docker compose up --build` path).
+      - name: docker compose config
+        run: |
+          set -euo pipefail
+          # `env_file: .env` is committed as `.env.example` only.
+          cp .env.example .env
+          docker compose -f docker-compose.yml config -q
+          # `build: .` must survive: the CI `compose` job builds locally.
+          grep -qE '^[[:space:]]*build:[[:space:]]*\.$' docker-compose.yml
+          image_line="$(ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:sha-abc123456789 \
+            docker compose -f docker-compose.yml config | grep -E '^[[:space:]]*image:')"
+          echo "$image_line"
+          printf '%s\n' "$image_line" \
+            | grep -qE 'image:[[:space:]]+ghcr\.io/maobui2907/llm-router-rs:sha-abc123456789$'
+
+      # The container tag scheme from `scripts/ci/image-tags.sh`, including how
+      # `cd.yml` derives `--on-main` and `--tag` from git.
+      - name: image-tags.sh tests
+        run: bash scripts/ci/image-tags.test.sh
 
   secret-scan:
     name: secret scan
