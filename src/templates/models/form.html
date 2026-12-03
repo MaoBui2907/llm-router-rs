@@ -73,19 +73,24 @@
     <div class="grid-3">
       <div class="field">
         <label for="price_in">Input (uncached) <span class="req" aria-hidden="true">*</span></label>
-        <input id="price_in" name="price_in" type="number" min="0" step="1" value="{{ price_in }}" required>
-        <span class="hint">Bắt buộc. Ví dụ DeepSeek chat: <code>200000</code> = 0,20 USD / 1M token.</span>
+        <input id="price_in" name="price_in" type="number" min="0" step="1" value="{{ price_in }}" required
+               aria-describedby="price-in-hint">
+        <span class="input-suffix"><span>≈</span><output>{{ self.price_in_usd() }}</output><span>· 1 USD = 1.000.000 micro-USD</span></span>
+        <span class="hint" id="price-in-hint">Ví dụ DeepSeek chat: <code>200000</code> = 0,20 USD / 1M token.</span>
       </div>
       <div class="field">
         <label for="price_cached_in">Input cached <span class="opt">(tuỳ chọn)</span></label>
         <input id="price_cached_in" name="price_cached_in" type="number" min="0" step="1"
-               value="{{ price_cached_in }}">
-        <span class="hint">Để trống = tính theo giá input. <code>0</code> = cached miễn phí.</span>
+               value="{{ price_cached_in }}" aria-describedby="price-cached-hint">
+        <span class="input-suffix"><span>≈</span><output>{{ self.price_cached_usd() }}</output></span>
+        <span class="hint" id="price-cached-hint">Để trống = tính theo giá input. <code>0</code> = cached miễn phí.</span>
       </div>
       <div class="field">
         <label for="price_out">Output <span class="req" aria-hidden="true">*</span></label>
-        <input id="price_out" name="price_out" type="number" min="0" step="1" value="{{ price_out }}" required>
-        <span class="hint">Bắt buộc. Tối đa <code>1.000.000.000</code> (= 1.000 USD / 1M token).</span>
+        <input id="price_out" name="price_out" type="number" min="0" step="1" value="{{ price_out }}" required
+               aria-describedby="price-out-hint">
+        <span class="input-suffix"><span>≈</span><output>{{ self.price_out_usd() }}</output><span>· 1 USD = 1.000.000 micro-USD</span></span>
+        <span class="hint" id="price-out-hint">Tối đa <code>1.000.000.000</code> (= 1.000 USD / 1M token).</span>
       </div>
     </div>
     <div class="field">

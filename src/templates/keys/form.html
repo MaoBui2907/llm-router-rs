@@ -61,8 +61,13 @@
       <div class="field">
         <label for="quota_limit">Hạn mức (micro-USD, để trống = không giới hạn)</label>
         <input id="quota_limit" name="quota_limit" type="number" min="0" max="{{ max_quota }}"
-               value="{{ quota_limit }}" placeholder="5000000">
-        <span class="hint">1 USD = 1.000.000 micro-USD. Ví dụ <code>5000000</code> = 5 USD / kỳ. Vượt hạn mức → <code>429 quota_exceeded</code>.</span>
+               value="{{ quota_limit }}" placeholder="5000000" aria-describedby="quota-limit-hint">
+        {% if self.quota_limit_over() %}
+          <span class="input-suffix is-warn"><span>≈</span><output>{{ self.quota_limit_usd() }}</output><span>· trên mức tối đa</span></span>
+        {% else %}
+          <span class="input-suffix"><span>≈</span><output>{{ self.quota_limit_usd() }}</output><span>· 1 USD = 1.000.000 micro-USD</span></span>
+        {% endif %}
+        <span class="hint" id="quota-limit-hint">Ví dụ <code>5000000</code> = 5 USD / kỳ. Vượt hạn mức → <code>429 quota_exceeded</code>.</span>
       </div>
     </div>
 

@@ -24,6 +24,7 @@
     <p class="empty-action"><a class="button" href="/keys/new">Tạo key đầu tiên</a></p>
   </div>
 {% else %}
+<p class="summary">{{ self.summary_line() }}</p>
 <div class="table-wrap">
   <table class="table-sticky-first table-sub-wrap">
     <caption>{{ keys.len() }} client key · số đã dùng là của kỳ hiện tại (micro-USD)</caption>
@@ -68,7 +69,9 @@
         <td class="mono">{{ k.row.expires_display() }}</td>
         <td>
           {% if k.status == "active" %}
-            {% if k.warning %}
+            {% if k.used_percent() >= 100 %}
+              <span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>vượt hạn mức</span>
+            {% else if k.warning %}
               <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>gần hạn mức</span>
             {% else %}
               <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>hoạt động</span>

@@ -134,6 +134,10 @@ struct ErrorTemplate {
     status: u16,
     title: &'static str,
     message: String,
+    /// The brand line only. The error page is standalone (CTO-Q4 = A): it may
+    /// render before any session or DB read succeeds, so it falls back to the
+    /// compiled default instead of reading `setting.site_name`.
+    site_name: &'static str,
 }
 
 impl IntoResponse for AdminError {
@@ -152,6 +156,7 @@ impl IntoResponse for AdminError {
             status: status.as_u16(),
             title,
             message: self.public_message(),
+            site_name: crate::settings::DEFAULT_SITE_NAME,
         };
         match body.render() {
             Ok(html) => (status, Html(html)).into_response(),
