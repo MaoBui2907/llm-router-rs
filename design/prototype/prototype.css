@@ -22,7 +22,7 @@
   /* Ink (light) */
   --ink: #14161a;           /* 15.99:1 on canvas · 18.11:1 on paper */
   --ink-2: #3a3f47;         /*  9.35:1 on canvas · 10.60:1 on paper */
-  --ink-3: #575d66;         /*  5.27:1 on canvas ·  6.64:1 on paper */
+  --ink-3: #575d66;         /*  5.86:1 on canvas ·  6.64:1 on paper */
   --ink-invert: #ffffff;
 
   /* Surfaces */
@@ -40,7 +40,7 @@
   --accent-ink: #ffffff;    /* 18.11:1 */
   --accent-hover: #2c3138;
   --link: #43309e;          /*  9.74:1 on paper · 8.60:1 on canvas */
-  --link-hover: #3f2a93;    /* 10.69:1 on paper */
+  --link-hover: #3f2a93;    /* 10.69:1 on paper (measured) */
   --focus: #5b3eb8;         /*  7.43:1 on paper · 6.56:1 on canvas */
 
   /* State */
@@ -57,15 +57,15 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo,
     Consolas, "Liberation Mono", monospace;
 
-  --fs-11: 11px;   /* eyebrow, table head, badge */
-  --fs-12: 12px;   /* meta, footnote */
-  --fs-13: 13px;   /* dense cell, hint */
-  --fs-14: 14px;   /* control, table cell (default) */
-  --fs-15: 15px;   /* body prose */
-  --fs-17: 17px;   /* card title / section title */
-  --fs-20: 20px;   /* page sub-title */
-  --fs-26: 26px;   /* page title (h1) */
-  --fs-40: 40px;   /* primary metric readout */
+  /* Eight steps, each one used. Anything not on this list is a bug. */
+  --fs-11: 11px;   /* eyebrow, th-unit, badge */
+  --fs-12: 12px;   /* caption, footnote, meta, hint */
+  --fs-13: 13px;   /* label, button, dense cell, mono in tables */
+  --fs-14: 14px;   /* body default, table cell, lede */
+  --fs-15: 15px;   /* prose block (empty state, banner body) */
+  --fs-17: 17px;   /* h2 / card title */
+  --fs-24: 24px;   /* h1 — page title on every screen */
+  --fs-40: 40px;   /* primary metric readout — dashboard only */
 
   /* Space (4px base) */
   --sp-1: 4px;
@@ -90,6 +90,7 @@
 
   /* Measure */
   --container: 1400px;
+  --container-form: 760px;  /* one-column forms: no reason to stretch to 1400px */
   --gutter: var(--sp-6);
 }
 
@@ -145,7 +146,7 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: var(--fs-15);
+  font-size: var(--fs-14);
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
@@ -161,7 +162,7 @@ figure {
 }
 
 h1 {
-  font-size: var(--fs-26);
+  font-size: var(--fs-24);
   font-weight: 650;
   line-height: 1.15;
   letter-spacing: -0.015em;
@@ -175,7 +176,7 @@ h2 {
 }
 
 h3 {
-  font-size: var(--fs-15);
+  font-size: var(--fs-14);
   font-weight: 650;
   line-height: 1.35;
 }
@@ -197,7 +198,7 @@ code,
 kbd,
 samp {
   font-family: var(--mono);
-  font-size: 0.88em;
+  font-size: inherit;
   font-feature-settings: "tnum" 1;
 }
 
@@ -211,7 +212,7 @@ b {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
-  font-size: 0.93em;
+  font-size: inherit;
   letter-spacing: -0.01em;
 }
 
@@ -305,6 +306,11 @@ b {
   max-width: var(--container);
   margin: 0 auto;
   padding: var(--sp-8) var(--gutter) var(--sp-14);
+}
+
+/* Form screens: the reading column, not the table column. */
+.container.form-screen {
+  max-width: var(--container-form);
 }
 
 .topbar {
@@ -558,7 +564,7 @@ main {
   margin-top: var(--sp-2);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-26);
+  font-size: var(--fs-24);
   font-weight: 600;
   line-height: 1.05;
   letter-spacing: -0.02em;
@@ -619,17 +625,22 @@ caption {
   background: var(--paper-2);
 }
 
+/* Header row is LIGHTER than the data, on purpose (docs/ui.md §4.3): 12px,
+   weight 600, --ink-2, no uppercase, no letter-spacing. The old UI made `th`
+   11px/700/uppercase/--ink-3 and then the rows shouted; here the numbers are
+   the loudest thing on the screen and the labels step back without vanishing.
+   Contrast: --ink-2 on --paper-2 = 9.87:1, so "lighter" never means "faint". */
 thead th {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--paper-2);
   text-align: left;
-  font-size: var(--fs-11);
-  font-weight: 650;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--ink-3);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink-2);
   padding: var(--sp-2) var(--sp-3);
   border-bottom: var(--hair) solid var(--rule-strong);
   white-space: nowrap;
@@ -641,9 +652,9 @@ thead th .th-unit {
   display: block;
   margin-top: 1px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-11);
   font-weight: 500;
-  letter-spacing: 0.04em;
+  letter-spacing: normal;
   text-transform: none;
   color: var(--ink-3);
 }
@@ -703,6 +714,27 @@ td.wrap-any {
   word-break: break-word;
 }
 
+/* Action cell: the buttons of a row sit together on the right, and wrap down
+   instead of widening the table. */
+.cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+
+.cell-actions form {
+  display: inline-flex;
+  margin: 0;
+}
+
+/* Totals row of a small summary table (dashboard top-5 keys). */
+.table-total td {
+  background: var(--paper-2);
+  font-weight: 600;
+  border-top: var(--hair) solid var(--rule-strong);
+}
+
 td.num,
 th.num {
   text-align: right;
@@ -713,7 +745,6 @@ th.num {
 td.mono,
 th.mono {
   font-family: var(--mono);
-  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -788,7 +819,7 @@ tfoot td {
   border: var(--hair) solid var(--rule-strong);
   border-radius: var(--radius);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink-3);
@@ -932,8 +963,32 @@ fieldset {
 }
 
 .field .hint code {
-  font-size: 11.5px;
+  font-size: inherit;
   color: var(--ink-2);
+}
+
+/* Read-only echo of a converted value (micro-USD → USD). Sits right under the
+   input it explains, so the operator never has to do the 1000× in their head. */
+.input-suffix {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+}
+
+.input-suffix output,
+.input-suffix strong {
+  font-family: var(--mono);
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.input-suffix.is-warn output,
+.input-suffix.is-warn strong {
+  color: var(--warn);
 }
 
 .opt {
@@ -979,7 +1034,7 @@ input[type="date"] {
 
 textarea {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   line-height: 1.5;
   resize: vertical;
 }
@@ -1046,7 +1101,7 @@ input[aria-invalid="true"] {
   margin-top: 2px;
   border: var(--hair) solid var(--danger);
   border-radius: 50%;
-  font-size: 9px;
+  font-size: var(--fs-11);
   font-weight: 700;
   line-height: 1;
 }
@@ -1272,9 +1327,9 @@ button.is-loading::before,
   gap: var(--sp-3);
   padding: var(--sp-4);
   margin-bottom: var(--sp-4);
-  background: var(--paper);
-  border: var(--hair) solid var(--rule);
-  border-radius: var(--radius);
+  background: var(--paper-2);
+  border-top: var(--hair) solid var(--rule);
+  border-bottom: var(--hair) solid var(--rule);
 }
 
 .filters-head {
@@ -1324,6 +1379,7 @@ button.is-loading::before,
   min-height: 32px;
 }
 
+.filters .filter-actions,
 .filters .filters-actions {
   display: flex;
   align-items: center;
@@ -1332,6 +1388,7 @@ button.is-loading::before,
   border-top: var(--hair) solid var(--rule);
 }
 
+.filters .filter-actions .applied,
 .filters .filters-actions .applied {
   margin-right: auto;
   color: var(--ink-3);
@@ -1512,6 +1569,11 @@ progress.quota-bar.danger::-moz-progress-bar {
 
 /* ---------------------------------------------------------------- key reveal */
 
+/* The one-time secret. Wrapper shape is load-bearing: the real `<input>` has to
+   keep `id="plaintext-key"` followed immediately by `value="..."`, because
+   `tests/common/mod.rs::input_value_by_id` reads exactly that pair (55 call
+   sites via `create_key()`). So the box is the wrapper, the input inside it only
+   loses its own chrome — never its `id`/`value` attributes. */
 .secret-once {
   display: block;
   width: 100%;
@@ -1530,6 +1592,30 @@ progress.quota-bar.danger::-moz-progress-bar {
   overflow-wrap: anywhere;
 }
 
+/* The input inside the box: same surface, full width, selectable in one go. */
+.secret-once input {
+  display: block;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  word-break: break-all;
+  user-select: all;
+}
+
+.secret-once input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .secret-once:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -1543,7 +1629,7 @@ progress.quota-bar.danger::-moz-progress-bar {
   border-radius: var(--radius);
   overflow-x: auto;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   line-height: 1.6;
   color: var(--ink);
   white-space: pre;
@@ -1580,6 +1666,40 @@ progress.quota-bar.danger::-moz-progress-bar {
   color: var(--ink-3);
   font-size: var(--fs-12);
   line-height: 1.5;
+}
+
+/* htmx target of the provider Test button (`#probe-{id}`). It lives under the
+   row, full width, because the answer can be a long sentence ("không lấy được
+   danh sách model · …") that used to blow the action cell up to three lines. */
+.probe-result {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--paper-2);
+  border: var(--hair) solid var(--rule);
+  border-left: 3px solid var(--rule-strong);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.probe-result.is-ok {
+  border-left-color: var(--ok);
+  background: var(--ok-tint);
+  color: var(--ink);
+}
+
+.probe-result.is-warn {
+  border-left-color: var(--warn);
+  background: var(--warn-tint);
+  color: var(--ink);
+}
+
+.probe-result.is-error {
+  border-left-color: var(--danger);
+  background: var(--danger-tint);
+  color: var(--ink);
 }
 
 .hint {
@@ -1772,7 +1892,7 @@ dialog.confirm::backdrop {
   }
 
   .stat-value.primary {
-    font-size: var(--fs-26);
+    font-size: var(--fs-24);
   }
 
   .table-scroll {
@@ -1793,6 +1913,7 @@ dialog.confirm::backdrop {
     z-index: 3;
   }
 
+  .filters .filter-actions,
   .filters .filters-actions {
     flex-wrap: wrap;
   }
@@ -1812,7 +1933,7 @@ dialog.confirm::backdrop {
 /* ≤ 480px (phone): everything is one column, labels stack, actions full width. */
 @media (max-width: 480px) {
   :root {
-    --fs-26: 22px;
+    --fs-24: 21px;
     --fs-40: 30px;
   }
 
@@ -1832,12 +1953,15 @@ dialog.confirm::backdrop {
     grid-template-columns: 1fr;
   }
 
+  .filters .filter-actions button,
+  .filters .filter-actions .button,
   .filters .filters-actions button,
   .filters .filters-actions .button {
     flex: 1 1 auto;
   }
 
-  .filters .filters-actions .applied {
+  .filters .filter-actions .applied,
+.filters .filters-actions .applied {
     flex-basis: 100%;
     margin-right: 0;
   }
@@ -1996,7 +2120,7 @@ dialog.confirm::backdrop {
   display: block;
   margin-bottom: var(--sp-2);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink-3);

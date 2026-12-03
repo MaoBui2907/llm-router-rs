@@ -53,7 +53,7 @@ Ba lỗi này giải thích phần lớn cảm giác "xấu" mà không cần t�
 |---|---|---|
 | Phân cấp thị giác | 1/4 | `h1` và giá trị số liệu gần cùng cỡ; mọi `.card` cùng trọng lượng; tiêu đề bảng nặng hơn dữ liệu |
 | Mật độ & bố cục | 1/4 | `main` cap 1080px trong khi bảng cần 1400px; `.dl` cột cứng 180px bị ép trong card 3 cột |
-| Màu & trạng thái | 1/4 | 20 token nhưng 19 mã màu hard-code ngoài `:root`; mỗi trạng thái một tông khác nhau, không có nghĩa hệ thống |
+| Màu & trạng thái | 1/4 | 19 token nhưng **23 literal màu** ngoài `:root` (21 hex = 14 giá trị, + 2 `rgba`); mỗi trạng thái một tông khác nhau, không có nghĩa hệ thống |
 | Trạng thái tương tác | 1/4 | Không có hover rõ, focus vô hình, không có `disabled`, loading chỉ có chữ trong `button` |
 | Tiếp cận (a11y) | 1/4 | 2 cặp màu fail 4.5:1, viền control 1,29:1 (fail 3:1 của WCAG 1.4.11), form không có `aria-invalid`/`aria-describedby` |
 | **Tổng** | **5/20** | Chữa được, không phải viết lại kiến trúc: HTML đã đúng ngữ nghĩa (`table`/`th`/`label`), CSS chỉ ~600 dòng, không framework |
@@ -91,20 +91,31 @@ Ba lỗi này giải thích phần lớn cảm giác "xấu" mà không cần t�
 | 9 | Badge 5 nghĩa dùng chung một tông | **Đúng** | `badge ok` / `badge` / `badge danger` / `badge warn` + `.tag` dùng lẫn cho trạng thái vận hành và nhãn mô tả (vd `SSE`) |
 | 10 | `.dl` cột cứng 180px | **Đúng, và tệ hơn** | `app.css:477-479`. Ở `main` 1080px, card `.grid-3` rộng ~336px ⇒ cột value còn **~96px**: giá trị `$3.421869 USD` xuống 3 dòng giữa số |
 | 11 | 5 media query không phủ hết | **Đúng** | 768/480 lo phần lớn; khoảng 769–1024 (laptop 13" scale 125%) không có điều chỉnh nào |
-| 12 | 20 token nhưng 19 mã màu hard-code | **Đúng** | `#fff`, `#c7cedb`, `#9aa3b2`, `#fafbfd`, `#f0dcb4`, `#f0c9c9`, `#ccd9f2`, `#bfe0cc`, `#b42318`, `#8a5a00`, `#7d1a1a`, `#6b4600`, `#1f3a70`, `#145532`, `rgba(255,255,255,.14/.08)` |
+| 12 | 20 token nhưng 19 mã màu hard-code | **Đúng hướng, sai số** — đo lại: **19 token**, **23 literal** ngoài `:root` = 21 lần hex (14 giá trị) + 2 lần `rgba(255,255,255,…)` | `#fff`, `#c7cedb`, `#9aa3b2`, `#fafbfd`, `#f0dcb4`, `#f0c9c9`, `#ccd9f2`, `#bfe0cc`, `#b42318`, `#8a5a00`, `#7d1a1a`, `#6b4600`, `#1f3a70`, `#145532`, `rgba(255,255,255,.14/.08)` |
 
 **Một đính chính về số cột** (không đổi kết luận, nhưng phải đúng số để Engineer không gộp nhầm): số `<th>` CTO nêu đều **cao hơn đúng 1** — vì `grep -c '<th'` khớp cả `<thead>`. Số thật (đã đếm `<th scope>` trong template):
 
 | Trang | CTO nêu | Thật | Sau khi thiết kế lại |
 |---|---|---|---|
-| `/usage` | 13 | **12** | 11 (gộp Status vào cột Kết quả) |
-| `/keys` | 11 | **10** | 8 (gộp Key công khai + Lần dùng cuối vào ô nhãn) |
-| `/models` | 10 | **9** | 8 (Context xuống `.cell-sub`, bỏ cột trống cuối) |
-| `/providers` | 9 | **8** | 7 (gộp Header phụ vào `Key upstream`, gộp slug vào tên) |
-| `/sessions` | 8 | **7** | 7 (gộp tài khoản+role+"phiên này"; UA xuống `.cell-sub` trong cột "Thiết bị") |
-| `/` (3 bảng cộng lại) | 18 | **15** | 15 — **không giảm**: vấn đề của dashboard không phải số cột mà là không có điểm neo thị giác |
+| `/usage` | 13 | **12** | **11** — gộp Status (200/502) vào cột Kết quả vì hai cột luôn đọc cùng nhau; số cột còn lại giữ nguyên |
+| `/keys` | 11 | **10** | **8** — gộp `key_id` + lần dùng cuối vào ô nhãn (`.cell-sub`); thêm thanh quota vào cột Hạn mức (đã có `used_percent`, không query mới) |
+| `/models` | 10 | **9** | **9 — KHÔNG giảm.** Định làm 8 bằng cách đẩy Context xuống `.cell-sub`, nhưng CTO đúng: `models/list.html:28` đang render Context và đẩy xuống là mất thông tin. Chỉ thay `<th>` cuối (trống) bằng `Hành động` (`sr-only`) |
+| `/providers` | 9 | **8** | **7** — gộp "Header phụ" vào ô `Key upstream`; slug xuống `.cell-sub` dưới tên hiển thị |
+| `/sessions` | 8 | **7** | **7** — gộp tài khoản + role + "phiên này"; UA xuống `.cell-sub` trong cột "Thiết bị" |
+| `/` (3 bảng cộng lại) | 18 | **15** | **15 — không giảm.** Vấn đề của dashboard không phải số cột mà là không có điểm neo thị giác |
 
-Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với người vận hành, 11 cột usage là hợp lý. Vấn đề là cột nào cũng được đối xử như nhau — nên thứ tự bên dưới giữ gần đủ cột, chỉ gộp những cặp luôn đọc cùng nhau.
+Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với người vận hành, 11 cột usage là hợp lý. Vấn đề là cột nào cũng được đối xử như nhau — nên chỉ gộp những cặp **luôn đọc cùng nhau**, và không bao giờ bỏ một cột đang mang dữ liệu (bài học từ MAJOR-3: Context của model alias).
+
+Đối chiếu prototype (đếm `<th scope>` bằng script, không đếm bằng mắt):
+
+| Trang | Template thật | Prototype | Khớp? |
+|---|---|---|---|
+| `/usage` | 12 | 11 | ✅ |
+| `/models` | 9 | 9 | ✅ (Context giữ nguyên) |
+| `/providers` | 8 | 7 | ✅ |
+| `/keys` | 10 | 8 | ✅ |
+| `/sessions` | 7 | 7 | ✅ |
+| `/` | 15 | 15 | ✅ |
 
 ### 2.5 Phát hiện mới (ngoài 12 điểm)
 
@@ -190,13 +201,15 @@ Quan trọng hơn: A **giữ được** phần đã đúng của code hiện t�
 | Nút chính màu đen (không "thương hiệu") | Tương phản 18:1, không cần bảng màu thứ hai để duy trì |
 | Bảng vẫn nhiều cột | Gộp 3 cặp luôn đọc cùng nhau, giữ phần còn lại; mật độ là yêu cầu, không phải lỗi |
 
-**Màu của hướng A không hoàn toàn đơn sắc**: link tím `#43309e` (9,74:1) + focus `#5b3eb8` (7,43:1) là **màu chức năng**, không phải trang trí; và 3 tông trạng thái. Tổng 6 màu có nghĩa — thay cho 20 token + 19 mã hard-code hiện tại.
+**Màu của hướng A không hoàn toàn đơn sắc**: link tím `#43309e` (9,74:1) + focus `#5b3eb8` (7,43:1) là **màu chức năng**, không phải trang trí; và 3 tông trạng thái. Tổng 6 màu có nghĩa — thay cho 19 token + 23 literal màu của hiện tại.
 
 ---
 
 ## 4. Design system — token
 
-Toàn bộ nằm trong `:root` của `design/prototype/prototype.css`, sẽ chuyển vào đầu `src/static/app.css`. **Không mã màu nào được viết ngoài `:root`** (trừ `#fff` trong `dialog::backdrop` và 2 pseudo-element của `progress` — có ghi chú tại chỗ).
+Toàn bộ nằm trong `:root` của `design/prototype/prototype.css`, sẽ chuyển vào đầu `src/static/app.css`. **Không mã màu nào được viết ngoài `:root`**, với đúng 2 ngoại lệ có ghi chú tại chỗ: `dialog::backdrop` (`rgb(0 0 0 / 45%)`) và nút `.danger-solid:hover` (`#7d1919` — chỉ tồn tại vì không có token hover cho danger; nếu Engineer muốn sạch tuyệt đối thì thêm `--danger-hover`).
+
+Đếm lại bằng `python3` trên `prototype.css`, ngoài 2 khối `:root`: **7 hit** hex — 3 hit là `.proto-nav` (thanh chuyển màn của chính prototype, **bị xoá** khi gộp vào `app.css`), 4 hit còn lại là `#ffffff` (2 lần trong `.danger-solid`) và `#7d1919` (hover). Sau khi bỏ `.proto-nav` thì `app.css` chỉ còn **4 mã màu ngoài `:root`** — không phải "19 hard-code" như bản spec trước nói về file hiện tại.
 
 ### 4.1 Màu — light
 
@@ -208,16 +221,30 @@ Toàn bộ nằm trong `:root` của `design/prototype/prototype.css`, sẽ chuy
 | `--hover` | `#ecece5` | hover hàng/nút phụ | — |
 | `--ink` | `#14161a` | chữ chính, số liệu | **18,11:1** trên paper · 15,99:1 trên canvas |
 | `--ink-2` | `#3a3f47` | chữ phụ, nhãn | 10,60:1 · 9,35:1 |
-| `--ink-3` | `#575d66` | mô tả, đơn vị, `hint` | 6,64:1 · 5,27:1 |
+| `--ink-3` | `#575d66` | mô tả, đơn vị, `hint` | 6,64:1 trên paper · 5,86:1 trên canvas |
 | `--rule` | `#d7d7cd` | đường kẻ trang trí (không mang nghĩa) | 1,45:1 — chỉ dùng cho viền khối |
-| `--rule-strong` | `#8a8c83` | **viền control** (input, nút phụ, checkbox) | **3,41:1** ✅ WCAG 1.4.11 |
+| `--rule-strong` | `#8a8c83` | **viền control** (input, nút phụ, checkbox) | **3,41:1** trên paper · 3,01:1 trên canvas ✅ WCAG 1.4.11 |
 | `--accent` | `#14161a` | nền nút chính (= mực) | chữ trắng trên nó 18,11:1 |
+| `--accent-ink` | `#ffffff` | chữ trên nền nút chính | 18,11:1 |
+| `--accent-hover` | `#2c3138` | nền nút chính khi hover | 13,10:1 với `--accent-ink` |
+| `--ink-invert` | `#ffffff` | alias đọc được của `--accent-ink` cho nền tối | — |
 | `--link` | `#43309e` | link trong nội dung | **9,74:1** · 8,60:1 trên canvas |
-| `--link-hover` | `#3f2a93` | hover link | 11,30:1 |
+| `--link-hover` | `#3f2a93` | hover link | 10,69:1 |
 | `--focus` | `#5b3eb8` | vòng focus 2px | **7,43:1** · 6,56:1 trên canvas |
 | `--ok` / `--ok-tint` | `#1c6b45` / `#e4f0e7` | trạng thái tốt | **5,53:1** |
 | `--warn` / `--warn-tint` | `#7a4e00` / `#f7ebd5` | cảnh báo, quota gần chạm | **6,10:1** |
 | `--danger` / `--danger-tint` | `#9e2020` / `#f8e7e7` | lỗi, thu hồi | **6,55:1** |
+
+Trong `.danger-solid:hover` có một mã hard-code `#7d1919` (đậm hơn `--danger`) — nếu muốn 0 ngoại lệ thì thêm `--danger-hover`; tôi giữ nó vì `.danger-solid` là nút phá huỷ duy nhất trên toàn app.
+
+Bốn token phi-màu còn lại trong `:root`, đừng bỏ sót khi port:
+
+| Token | Giá trị | Dùng cho |
+|---|---|---|
+| `--hair` | `1px` | độ dày mọi đường kẻ — để đổi sang 2px ở `prefers-contrast: more` chỉ sửa một chỗ |
+| `--sans` | `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif` | font thân bài (thêm `"Noto Sans"` so với hiện tại — máy Linux/Android không có Segoe UI) |
+| `--mono` | `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace` | số, mã, key |
+| `--radius-pill` | `999px` | chỉ `.badge`/`.tag` |
 
 Đã bỏ hẳn: `--ink-faint`, `--accent-soft`, `--line`, `--line-soft`, `--surface`. Lý do: chúng tồn tại để làm "nhạt" — mà chính cái nhạt đó fail a11y và là nguồn gốc của cảm giác bợt.
 
@@ -247,31 +274,90 @@ Quy ước **bắt buộc**:
 
 Thêm `color-scheme: light dark` trên `:root` để control gốc (checkbox, select popup, scrollbar) theo đúng chế độ.
 
-Đo bằng: DevTools → Rendering → `prefers-color-scheme: dark`, hoặc `browser_emulate_media`. Đã kiểm: nền `#16181c`, chữ `#e8e8e2`, banner warn `#33270e`/`#e8b44a` — đúng như bảng.
+### 4.2.1 Đo lại toàn bộ tương phản bằng script (đừng tin bảng)
+
+Bảng trên là **kết quả của script dưới đây**, không phải số chép tay. Chạy lại sau mỗi lần đổi màu — bản trước của spec có 2 số sai chép tay, và đó là lý do CTO bác.
+
+```bash
+python3 - <<'EOF'
+import re
+css=open('design/prototype/prototype.css',encoding='utf-8').read()
+roots=[m.start() for m in re.finditer(r':root\s*\{', css)]
+def read_root(i):
+    a=roots[i]; b=css.index('}',a); d={}
+    for m in re.finditer(r'(--[a-z0-9-]+):\s*([^;]+);', css[a:b]): d[m.group(1)]=m.group(2).strip()
+    return d
+light, dark = read_root(0), read_root(1)
+def h2r(h):
+    h=h.strip()[1:]; h=''.join(c*2 for c in h) if len(h)==3 else h
+    return tuple(int(h[i:i+2],16) for i in (0,2,4))
+def lum(c):
+    f=lambda x: x/12.92 if x<=0.03928 else ((x+0.055)/1.055)**2.4
+    r,g,b=[f(v/255) for v in c]; return .2126*r+.7152*g+.0722*b
+def cr(a,b):
+    la,lb=lum(h2r(a)),lum(h2r(b)); hi,lo=max(la,lb),min(la,lb); return (hi+.05)/(lo+.05)
+PAIRS=[('--ink','--paper'),('--ink','--canvas'),('--ink-2','--paper'),('--ink-2','--canvas'),
+ ('--ink-3','--paper'),('--ink-3','--canvas'),('--link','--paper'),('--link','--canvas'),
+ ('--link-hover','--paper'),('--focus','--paper'),('--focus','--canvas'),
+ ('--rule-strong','--paper'),('--rule-strong','--canvas'),('--ok','--ok-tint'),
+ ('--warn','--warn-tint'),('--danger','--danger-tint'),('--accent-ink','--accent'),
+ ('--accent-ink','--accent-hover'),('--ok','--paper'),('--warn','--paper'),
+ ('--danger','--paper'),('--ok','--canvas'),('--warn','--canvas'),('--danger','--canvas'),
+ ('--ink','--paper-2'),('--ink-2','--paper-2'),('--ink-3','--paper-2')]
+for name,src in (('LIGHT',light),('DARK',dark)):
+    for fg,bg in PAIRS:
+        v=cr(src[fg],src[bg])
+        thr=3.0 if ('focus' in fg or 'rule-strong' in fg) else 4.5
+        print(f"{'OK ' if v>=thr else 'FAIL'} {name:5s} {fg:15s} on {bg:12s} {v:6.2f}:1 (>{thr})")
+EOF
+```
+
+Kết quả lần đo này: **54/54 cặp đạt** (27 cặp × 2 chế độ). Cặp thấp nhất là `--rule-strong` trên `--canvas` = 3,01:1 — vừa đủ ngưỡng 3:1 của WCAG 1.4.11 cho ranh giới control, và đó là lý do `--rule-strong` là **giá trị tối thiểu**, không được làm nhạt hơn.
+
+Đo dark mode thật trong trình duyệt: DevTools → Rendering → `prefers-color-scheme: dark`. Đã xác nhận `--canvas` = `rgb(22, 24, 28)` = `#16181c`, `--ink` = `rgb(232, 232, 226)` = `#e8e8e2`, `--paper` = `rgb(29, 32, 37)` = `#1d2025`, banner warn = `#33270e` / `#e8b44a`.
 
 ### 4.3 Typography
 
 | Token | Cỡ / line-height | Nơi dùng |
 |---|---|---|
-| `--fs-11` | 11px / 1.4 | đơn vị trong `th` (`.th-unit`), `sr-only` không tính |
-| `--fs-12` | 12px / 1.45 | nhãn in hoa `.eyebrow`, badge, `caption`, `hint` nhỏ |
-| `--fs-13` | 13px / 1.5 | chữ phụ trong ô, `dt`, mã `mono` trong bảng |
-| `--fs-14` | 14px / 1.55 | **thân bài mặc định**, ô bảng, input, nút |
-| `--fs-16` | 16px / 1.5 | nhãn field (`label`), `.lede` |
-| `--fs-20` | 20px / 1.3 | `h2` khối, tên trang phụ |
-| `--fs-24` | 24px / 1.25 | `h1` trang (`/providers`…) |
+| `--fs-11` | 11px / 1.4 | `.eyebrow`, `.th-unit`, `badge`, `legend` fieldset |
+| `--fs-12` | 12px / 1.45 | `caption`, `.footnote`, `.hint`, `.cell-sub`, `.input-suffix`, nút `.tiny` |
+| `--fs-13` | 13px / 1.5 | `label`, `button`, ô bảng dense, `.mono` trong bảng |
+| `--fs-14` | 14px / 1.55 | **thân bài mặc định**, ô bảng, `.lede`, `h3` |
+| `--fs-15` | 15px / 1.55 | khối văn xuôi: `.banner-body`, `.empty-text` |
+| `--fs-17` | 17px / 1.3 | `h2` / tiêu đề card |
+| `--fs-24` | 24px / 1.15 | `h1` — **mọi** trang, kể cả dashboard |
 | `--fs-40` | 40px / 1.05 | **duy nhất** số liệu chính của dashboard |
+
+**Tám bậc, không hơn.** Bản trước của spec có `--fs-16` và `--fs-20` mà prototype không định nghĩa, lại thiếu `--fs-15`/`--fs-17` mà prototype dùng — Engineer đọc spec sẽ gõ token không tồn tại (CTO MAJOR-1). Đã sửa: danh sách trên **khớp đúng** 8 dòng `--fs-*` trong `prototype.css`, và `h1` dùng `--fs-24` ở mọi màn (trước đây spec nói `--fs-24` còn CSS ghi `--fs-26`).
 
 - Font: `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif` (giữ nguyên hiện tại — không tải font ngoài, không build step).
 - Mono: `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace`; áp kèm `font-variant-numeric: tabular-nums`.
 - `h1` không in hoa, weight 600, không letter-spacing. `th` **không** in hoa: 12px, weight 600, `color: --ink-2` (10,60:1), không letter-spacing. Đây là đảo ngược có chủ đích so với hiện tại — tiêu đề bảng phải nhẹ hơn dữ liệu để dữ liệu là thứ nổi.
 - Mọi con số: class `.num` (canh phải) + `.mono`. `.num` một mình cũng phải bật `tabular-nums` để nếu quên `.mono` vẫn thẳng cột.
+- Dưới 768px có **đúng hai** override cỡ chữ, không hơn: `--fs-24: 21px` (h1) và `--fs-40: 30px` (số liệu dashboard). Tất cả bậc còn lại giữ nguyên — thu nhỏ toàn bộ thang là cách nhanh nhất để chữ 11px thành không đọc được.
+- Đếm thật trong `prototype.css`: 8 dòng `--fs-*`, dùng lần lượt **16 / 22 / 14 / 8 / 1 / 2 / 3 / 1** lần (tổng 67 chỗ). Không bậc nào chết.
+- **Không còn `font-size` viết tay nào.** Lần soát này tìm ra 9 chỗ viết số tuyệt đối (`10px`, `10.5px`, `12.5px`, `9px`) và 2 chỗ scale bằng `em` (`.mono` 0.93em, `code` 0.88em) — tất cả đã bỏ: `th-unit`/`.tag` → `--fs-11`, `textarea`/`.code-block` → `--fs-13`, `td.mono` bỏ hẳn override, `.mono`/`code`/`kbd`/`samp` → `inherit`. Còn lại **5 chỗ `font-size: inherit`** (đó là reset, không phải bậc mới). Chạy `grep -n 'font-size:' design/prototype/prototype.css | grep -v 'var(--fs'` phải chỉ ra đúng 5 dòng `inherit` — nếu ra số khác là đã có người thêm bậc thứ 9.
 
 ### 4.4 Spacing
 
-`--s-1 4px`, `--s-2 8px`, `--s-3 12px`, `--s-4 16px`, `--s-5 20px`, `--s-6 24px`, `--s-8 32px`, `--s-10 40px`, `--s-14 56px`; `--gutter 24px`, `--container 1400px`, `--container-form 760px`.
+| Token | Giá trị | Dùng cho |
+|---|---|---|
+| `--sp-1` | 4px | khoảng giữa nhãn và input, gap trong `.cell-actions` |
+| `--sp-2` | 8px | gap giữa các nút, padding ô dense |
+| `--sp-3` | 12px | padding ô bảng thường, gap `.field` |
+| `--sp-4` | 16px | padding card, gap giữa field trong fieldset |
+| `--sp-5` | 20px | padding trong `.card` |
+| `--sp-6` | 24px | `--gutter` (lề ngang trang) |
+| `--sp-8` | 32px | nhịp dọc giữa các `section` |
+| `--sp-10` | 40px | khoảng trước footer/khối cuối |
+| `--sp-14` | 56px | padding đáy `main` |
 
-Nhịp dọc giữa các khối trang: `--s-8` (32px). Trong khối: `--s-4`. Không có giá trị lẻ ngoài thang.
+Đo: `--gutter: var(--sp-6)` = 24px, `--container: 1400px`, `--container-form: 760px` (dùng cho `.container.form-screen`, 4 màn form).
+
+Nhịp dọc giữa các khối trang: `--sp-8` (32px). Trong khối: `--sp-4`. Không có giá trị lẻ ngoài thang.
+
+**Tên token là `--sp-N`, không phải `--s-N`.** Bản trước của spec ghi `--s-N` trong khi CSS dùng `--sp-N` 139 lần — Engineer copy từ spec sẽ ra biến không tồn tại (CTO MAJOR-1). Đã đổi spec theo code, vì code mới là thứ đã được kiểm bằng trình duyệt.
 
 ### 4.5 Hình khối, viền, chuyển động
 
@@ -313,10 +399,13 @@ Nhịp dọc giữa các khối trang: `--s-8` (32px). Trong khối: `--s-4`. Kh
 | Bảng | `.table-wrap` > `.table-scroll` > `table.table-dense` | thường / dense (14px→13px hàng) / head sticky / hàng lỗi `.row-error` / ô chính `.cell-primary` + `.cell-sub` / cuộn ngang có `role="region"` + `tabindex="0"` + `aria-label` | focus hàng (nếu có link) |
 | Badge trạng thái | `.badge` + `.ok`/`.warn`/`.danger`/`.accent`/`.neutral` | 5 nghĩa, mỗi cái có **chữ** + `.badge-dot` (trang trí, `aria-hidden`) | — |
 | Nhãn mô tả | `.tag` | thường | **Không dùng `.badge` cho nhãn mô tả** (vd `SSE`) — đây là chỗ hiện tại trộn lẫn |
+| Ô hành động | `.cell-actions` | 1 nút / 2–3 nút / hẹp (wrap xuống dòng) | `display:flex; justify-content:flex-end; flex-wrap:wrap; gap:--sp-2` — **không** dùng `.actions` trong `<td>` (`.actions` dùng cho header trang) |
+| Tổng bảng | `tr.table-total` trong `<tfoot>` | có / không | chữ `--ink` weight 600 + viền trên `--rule-strong`; `<th scope="row">` cho ô đầu |
+| Kết quả probe | `.probe-result` + `.is-ok`/`.is-warn`/`.is-error` | 4 kết quả (Ok / Unauthorized / Unreachable / Timeout) / rỗng | khối dưới hàng provider, id `probe-{id}`, `role="status"`, là `hx-target`. Giữ `data-result="…"` trên phần tử gốc **nhưng đừng vì thế mà tưởng có test bắt nó**: không test nào assert `data-result` (đã grep — CTO MAJOR-4). Giữ để không mất dữ liệu debug; thứ **có** test là `data-model-count=` (`presets.rs:557`) và chuỗi `không lấy được danh sách model` (`presets.rs:597`) |
 | Banner | `.banner` + `.ok`/`.info`/`.warn`/`.error` + `role="status"`/`role="alert"` | 4 mức; luôn có icon chữ `!`/`i`/`✓` **và** tiêu đề ngắn | không tự ẩn |
-| Field | `.field`, `.field.invalid`, `.error-text`, `.hint`, `.input-suffix` | thường / focus / invalid (`aria-invalid="true"` + `aria-describedby`) / disabled / readonly | viền invalid = `--danger` + chữ lỗi, không chỉ đổi màu viền |
+| Field | `.field`, `.field.invalid`, `.error-text`, `.hint`, `.input-suffix` (+`.is-warn`) | thường / focus / invalid (`aria-invalid="true"` + `aria-describedby`) / disabled / readonly | viền invalid = `--danger` + chữ lỗi, không chỉ đổi màu viền. `.input-suffix` là dòng echo **chỉ đọc** dưới input số: `<span>≈</span><output>5.000000 USD</output><span>· 1 USD = 1.000.000 micro-USD</span>` — server render, không JS |
 | Nút | `.button` + `.secondary`/`.danger`/`.danger-solid`/`.tiny`/`.link`/`.is-loading` | thường / hover / active / focus / disabled / loading (chữ "Đang lưu…" + `aria-busy`) | min-height 34px, padding ngang 14px |
-| Bộ lọc | `.filters`, `.filter-grid`, `.filter-actions` | thường / đang lọc (đếm `n bộ lọc`) / nút Xoá bộ lọc | khối `--paper-2` + viền trên/dưới, tách hẳn khỏi bảng |
+| Bộ lọc | `.filters`, `.filter-grid`, `.filter-actions` | thường / đang lọc (đếm `n bộ lọc`) / nút Xoá bộ lọc | khối `--paper-2` + viền trên/dưới, tách hẳn khỏi bảng. Tên class là `.filter-actions` (số ít) — prototype cũ ghi `.filters-actions`, đã sửa; CSS giữ alias để không vỡ nếu ai đó đã gõ |
 | Tóm tắt kết quả | `.summary` | có/không | "412 request · tổng $0,4129" trên đầu bảng |
 | Quota | `.quota`, `progress.quota-bar`, `.quota-meta` | <70% (mực) / 70–89% (warn) / ≥90% (danger) / không giới hạn (không render bar, hiện `—`) | `<progress value max>` + `aria-label`; số % luôn kèm chữ |
 | Empty | `.empty` (+ `.empty-steps`) | 2 loại: **chưa có dữ liệu** (kèm 3 bước gợi ý) / **lọc không khớp** (kèm nút Xoá bộ lọc) | — |
@@ -324,7 +413,8 @@ Nhịp dọc giữa các khối trang: `--s-8` (32px). Trong khối: `--s-4`. Kh
 | Secret một lần | `.secret-once`, `.code-block` | hiện / (không có trạng thái ẩn — bản ghi không lưu plaintext) | chỉ đọc, chọn được, có nút Copy (xem CTO-Q2) |
 | Danh sách định nghĩa | `.dl` | 1 cột (mặc định) / 2 cột khi container rộng | `dt` nhãn trên, `dd` giá trị dưới — **không dùng cột cứng** |
 | Dialog xác nhận | `dialog.confirm` | đóng / mở / focus trap | CTO-Q2 |
-| Gradient-free code | `.code-block` | thường | `pre` + `overflow-x: auto` |
+| Khối code | `.code-block` | thường | `pre` + `overflow-x: auto` |
+| Form hẹp | `.container.form-screen` | — | `max-width: var(--container-form)` = 760px; áp cho 4 màn form (provider, model, key, settings) |
 
 ### 5.2 HTML chuẩn cho từng component
 
@@ -443,12 +533,12 @@ Hai chuỗi in đậm ở trên **là chuỗi test bám vào** — không đư�
 
 ## 6. Từng màn
 
-Quy ước chung cho cả 13 màn:
+Quy ước chung cho cả 15 màn (13 màn thật + S15 inventory + trạng thái rỗng của S05/S11):
 
 - `<main id="main">` — đích của `.skip-link`.
 - Mọi trang (trừ `login`) có `.topbar` + `.page-head`. `login` và `error` dùng layout riêng nhưng **vẫn có brand** (xem §6.13).
-- `h1` = một dòng, không in hoa, `--fs-24` (trang thường) hoặc `--fs-20` (dashboard, vì dashboard có số liệu 40px phải nổi hơn tiêu đề).
-- Không trang nào có quá **1** vùng `--container` (1400px). Form giới hạn bằng `--container-form` (760px) **bên trong** khung đó.
+- `h1` = một dòng, không in hoa, `--fs-24` trên **mọi** màn kể cả dashboard. Số liệu 40px vẫn nổi hơn tiêu đề vì nó nằm trong `.stat-value.primary` và được đặt trên cùng — không cần hạ `h1` xuống.
+- Không trang nào có quá **1** vùng `--container` (1400px). Bốn màn form (`provider-form`, `model-form`, `key-form`, `settings`) dùng `.container.form-screen` ⇒ `max-width: var(--container-form)` = 760px, đúng độ rộng đọc của một cột form.
 
 ### 6.1 `GET /login` — `login.html`
 
@@ -554,7 +644,8 @@ PROVIDER                                                      [+ Thêm provider]
 
 - `TRẠNG THÁI`: chỉ 2 giá trị `bật` (`badge ok`) / `tắt` (`badge neutral`). Badge `không dùng key` chuyển thành **chữ phụ trong cột tên** (`.cell-sub`) — nó là mô tả, không phải trạng thái. Đây là sửa lỗi "5 badge cùng tông".
 - Nút Test giữ nguyên `hx-post` / `hx-vals` / `hx-target` / `hx-swap`; vùng kết quả `#probe-{{ p.id }}` chuyển vào **dưới hàng**, full-width, style `.probe-result` — kết quả dài (`không lấy được danh sách model · …`) hiện đang nhét trong ô bảng làm hàng cao 3 dòng.
-- Badge nguy hiểm của probe giữ `data-result` (test `presets.rs:557` assert `data-model-count`, `:597` assert chuỗi lỗi).
+- Badge nguy hiểm của probe: `presets.rs:557` assert `data-model-count=`, `:597` assert chuỗi `không lấy được danh sách model`. **`data-result` không test nào bắt** — giữ lại vì tiện debug, nhưng không được coi là hợp đồng.
+- `thiếu usage`: đã grep toàn bộ `tests/*.rs` — **không test nào assert** chuỗi này trên `/usage`. Nhưng nó vẫn phải giữ: nó là từ duy nhất phân biệt "upstream báo 0 token" với "upstream không trả `usage`" — bỏ chữ là mất nghĩa, không phải mất test. (CTO MAJOR-4 nêu đúng chỗ này: spec im lặng bỏ trong khi brief có nêu tên.)
 - Base URL: hiện đủ, `word-break` cho domain dài; hành động gom vào 1 ô bên phải, dùng `.button.tiny` — **bỏ** `confirm()` ở đây (xem 6.4).
 
 ### 6.4 `GET|POST /providers/{id}` — `providers/form.html`
@@ -597,15 +688,17 @@ Thay đổi:
 ### 6.5 `GET /models` — `models/list.html`
 Trường thật: Alias · Provider · Model upstream · Input / 1M · Cached / 1M · Output / 1M · Context · Trạng thái.
 
+**Định dạng số ở bảng này là bất thường — đừng "cải thiện" nó.** `view::price_per_mtok` (`src/admin/view.rs:190`) trả `0.2` / `0.55` / `0.8` — **không** `$`, **không** dấu phẩy thập phân, **không** thin space; và `context_display()` (`src/admin/models.rs:89`) là `to_string()` thuần nên ra `65536`, không phải `65 536`. Test bám đúng chuỗi thô đó: `tests/models.rs:120-125` assert `contains("0.2")`, `contains("0.02")`, `contains("0.8")`, `contains("65536")`. Viết `$0,20` hay `65 536` là **đỏ test ngay**. Nếu muốn đẹp hơn thì thêm đơn vị ở `<th>` (`.th-unit` "USD/1M" và "token") — **không** đổi nội dung ô.
+
 ```
 MODEL ALIAS                                                          [+ Thêm model alias]
 9 alias · 7 đang phục vụ · 2 tắt
 
 ┌ bảng ──────────────────────────────────────────────────────────────────────────────────┐
-│ ALIAS        PROVIDER   MODEL UPSTREAM   INPUT/1M  CACHED/1M  OUTPUT/1M  CONTEXT  TT   │
-│ ds-flash     deepseek   deepseek-chat    $0,20     —          $0,80      65 536   phục │
-│ · ····················································                      vụ  [Sửa]│
-│ ds-pro       deepseek   deepseek-v4-pro  $0,55     $0,055     $2,19      64 000   phục │
+│ ALIAS        PROVIDER   MODEL UPSTREAM   Input/1M  Cached/1M  Output/1M  Context  TT   │
+│ ds-flash     deepseek   deepseek-chat    0.2       — (bằng     0.8       65536    phục │
+│ · ···········································giá input)                    vụ   │
+│ ds-pro       deepseek   deepseek-v4-pro  0.55      0.14       2.19      64000    phục │
 │                                                                                  vụ   │
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -613,6 +706,7 @@ MODEL ALIAS                                                          [+ Thêm mo
 - Nhãn cột có `.th-unit` (`/1M token`, `USD`) ở dòng phụ 11px — hết cảnh `Input / 1M` chen trong 1 dòng.
 - Trạng thái: `phục vụ` (`.badge.ok`) / `tắt` (`.badge.neutral`). Chuỗi `phục vụ` **là chuỗi test** — không đổi thành `bật`.
 - Bỏ `hint` lặp dưới từng ô giá (đã có `.th-unit`).
+- Ô Cached **không** được rút gọn thành `—`: giá trị thật là `— (bằng giá input)` (`src/admin/models.rs:75`), và `0 (miễn phí)` khi giá cached = 0 (`:76`). Cả hai là chuỗi test (`tests/models.rs:166,170`). Nếu thấy dài, cho phép xuống 2 dòng trong ô — **không** đổi chữ.
 
 **Trạng thái rỗng** — màn đầu tiên của người vừa cài, hiện là ngõ cụt một câu:
 
@@ -658,7 +752,7 @@ THÊM MODEL ALIAS
 - Dòng **"≈ USD"** là echo chỉ đọc (không phải input) ⇒ hết lỗi gõ sai bậc 1.000×. Cần helper format trong `src/admin/view.rs` (trong phạm vi cho phép).
 - `#model-suggestions` là **target htmx** — id này phải giữ (nút ở `models/form.html:54` gọi `/providers/{id}/models`). Nút này đang có `onclick` dài → xem CTO-Q2.
 - `.model-hints` (do `providers.rs:1264-1272` sinh) được style thành **vùng cuộn riêng** `max-height: 180px; overflow-y: auto`: danh sách model DeepSeek dài, hiện đẩy nút Lưu xuống rất xa.
-- Giữ nguyên chữ lỗi `input vượt mức tối đa … micro-USD / 1M token (1.000 USD).` (test `models` bám `vượt mức tối đa`) và hai chuỗi `— (bằng giá input)`, `0 (miễn phí)` ở bảng list.
+- Giữ nguyên chữ lỗi `{field} vượt mức tối đa {MAX} micro-USD / 1M token (1.000 USD).` — sinh ở `src/admin/models.rs:213` và `:238`. Assert thật nằm ở **`tests/quota.rs:600`**, không phải `tests/models.rs` (bản trước của spec dẫn sai — CTO MAJOR-4). Giữ cả hai chuỗi `— (bằng giá input)`, `0 (miễn phí)` ở bảng list (`tests/models.rs:166,170`).
 
 ### 6.7 `GET /keys` — `keys/list.html`
 Cột thật: Nhãn · Key (công khai) · Kỳ / hạn mức · Đã dùng · Request · Rate limit · Hạn dùng · Lần dùng cuối · Trạng thái · (hành động).
@@ -723,8 +817,10 @@ TẠO CLIENT KEY
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌ .secret-once ─────────────────────────────────────────────────────────────┐
-│  sk-8f2c1a…(70 ký tự)…b9de            [ Sao chép ]                        │
-│  ↑ mono 14px, break-all, chọn được toàn bộ, KHÔNG nằm trong <input>        │
+│  ┌──────────────────────────────────────────────────────────────────────┐ │
+│  │ sk-8f2c1a…(70 ký tự)…b9de                                            │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+│  ↑ <input readonly> mono 14px, chọn được toàn bộ          [ Sao chép ]     │
 └───────────────────────────────────────────────────────────────────────────┘
 
 Dùng trong client:
@@ -736,10 +832,16 @@ Dùng trong client:
 Ghi chú này sẽ không hiện lại.  [ Tôi đã lưu key ]  ← nút chính, về /keys
 ```
 
-- Secret chuyển từ `<input readonly>` sang `<code class="secret-once">` ⇒ thấy được đầu/cuối, chọn được, `word-break: break-all`.
-- Nút "Sao chép" cần JS 4 dòng (`navigator.clipboard.writeText`) — CTO-Q2. Nếu không có JS: giữ `.code-block` + hướng dẫn "chọn và Ctrl+C" (vẫn tốt hơn input hiện tại).
+**Secret PHẢI vẫn là `<input readonly>`.** Bản trước của spec đề nghị đổi sang `<code class="secret-once">` — đó là lỗi nặng nhất của bản trước (CTO MAJOR-1): `tests/common/mod.rs:711::input_value_by_id` là tìm-chuỗi `id="plaintext-key"` → `value="…"`, không phải HTML parser. `<code>` không có attribute `value` ⇒ helper trả `None` ⇒ `.expect("the reveal page carries the plaintext exactly once")` panic trong `create_key()`, và `create_key()` được gọi ở **55 chỗ** trên 6 file test. Đổi như bản trước là hỏng 55 test, không phải 1. Hợp đồng đầy đủ ở §9.1.
+
+Vậy "đẹp hơn" phải đạt **mà không** đổi phần tử:
+
+- `<input id="plaintext-key" … value="{{ plaintext }}" readonly>` giữ **nguyên** thứ tự `id` trước, `value` sau, cùng một tag. Chỉ được: đổi `class`, thêm attribute **sau** `value`, và bọc ngoài bằng `<div class="secret-once">`.
+- `.secret-once` giờ là **wrapper**: nền `--paper-2`, viền trái 3px `--warn`, padding `--sp-4`; bên trong `input` được style `border:0; background:transparent; font-family:var(--mono); font-size:var(--fs-13); width:100%; user-select:all`. Nhìn như một khối thông báo chứ không như form field, nhưng DOM vẫn là input.
+- Hiển thị đầu/cuối: input **hiện đủ** secret (không cắt bớt) — cắt bớt là mất key. Thay vào đó `.secret-once` có `overflow-wrap:anywhere` để key 70 ký tự tự xuống dòng thay vì cuộn ngang.
+- Nút "Sao chép": **CTO-Q2** đã chốt **B — không thêm JS**. Nên không có nút; thay bằng `.hint` "Bấm vào ô rồi Ctrl/Cmd+C". Một nút `disabled` còn tệ hơn không có nút.
 - `.code-block` chứa `.env` snippet: **không** chứa secret trong text của tài liệu/test, chỉ render từ biến template.
-- Id `plaintext-key` phải giữ (test `client_keys.rs:196`).
+- Tuyệt đối **không** đặt chuỗi `id="plaintext-key"` ở bất kỳ đâu khác trong trang (comment HTML, `<code>`, `aria-describedby`) — helper khớp chuỗi **đầu tiên** và sẽ đọc `value="` của tag khác. Prototype S09 có ghi chú tại chỗ đúng vì lý do này.
 
 ### 6.10 `GET /usage` — `usage/list.html`
 
@@ -848,12 +950,21 @@ PHIÊN ĐĂNG NHẬP
 │ Không có quyền vào trang này        ← h1 20px                             │
 │ Tài khoản mao@local cần quyền owner.                                      │
 │                                                                           │
-│ [ Về tổng quan ]  [ Đăng xuất ]                                           │
+│ [ Về tổng quan ]                  ← GET, không cần CSRF                │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Extend `base.html`** (đúng điểm 7 của CTO) HOẶC giữ standalone nhưng thêm: `<meta name="referrer" content="same-origin">`, brand, link về `/`. Khuyến nghị: extend `base.html` với `nav = Nav::None` để topbar render không có `aria-current` — chỉ 1 template, không sửa Rust.
-- Ràng buộc: `base.html` đọc `base.csrf` trong form logout ⇒ `ErrorTemplate` phải có session. Nếu lỗi xảy ra khi **chưa** có session (401), `/logout` không dùng được ⇒ phương án an toàn hơn: standalone + brand + link về `/`, không cần CSRF. **Chọn phương án này** để không đụng Rust.
+**Chốt: standalone, không extend `base.html`** (CTO-Q4 = A).
+
+Lý do loại phương án extend: `base.html` render form logout và đọc `base.csrf`; `ErrorTemplate` vì thế sẽ cần một session hợp lệ để render trang lỗi. Chính trường hợp hay gặp nhất — 401 khi chưa đăng nhập, hoặc session hết hạn — lại là lúc **không có** CSRF, nên render trang lỗi có thể panic/500. Một trang lỗi không được phép hỏng vì lỗi.
+
+Vậy `error.html` giữ standalone, và thêm đúng 3 thứ:
+
+1. `<meta name="referrer" content="same-origin">` trong `<head>` (hiện thiếu).
+2. Brand `llm-router · admin` — 12px, `--ink-3`, góc trên trái. Người dùng phải biết mình vẫn đang ở đúng app.
+3. Một link `<a href="/">Về tổng quan</a>` dạng `.button link` — **không** phải `<form>` POST, vì `/` là GET và không cần CSRF.
+
+Không cần `[ Đăng xuất ]` trên trang lỗi: nếu session còn thì topbar đã có; nếu session mất thì bấm cũng chỉ ra 401 lần nữa.
 
 ### 6.14 `S15` — component inventory (chỉ trong prototype)
 
@@ -877,7 +988,14 @@ Breakpoint: **1200 / 1024 / 768 / 480**. Hiện tại chỉ có 768/480 ⇒ kho�
 | `.quota-bar` | 160px | 160px | 120px | 100% | 100% |
 | Nút trong bảng | inline | inline | inline | xuống dòng (`.cell-actions`) | full-width, xếp dọc |
 
-Đã kiểm bằng trình duyệt ở 1440 / 768 / 390: **`document.body.scrollWidth == innerWidth` ở cả 3** (không có cuộn ngang cấp trang); bảng lớn hơn khung thì cuộn **bên trong** `.table-scroll` (768px: khung 734, nội dung 1011).
+**Mức bằng chứng — đọc kỹ trước khi trích dẫn:** đây là số **đo bằng DevTools/console trong trình duyệt thật** (Playwright trên Chromium), không phải ảnh chụp và không phải log cam kết trong CI. Nếu QA muốn tái lập, chạy đoạn script ở §8.6 — cùng script đã sinh ra các số dưới đây.
+
+| Viewport | `body.scrollWidth` | `innerWidth` | Phần tử tràn ra ngoài `overflow-x` | Bảng usage: khung / nội dung |
+|---|---|---|---|---|
+| 1440 | 1440 | 1440 | 0 | 1 không cuộn |
+| 1024 | 1024 | 1024 | 0 | 1 không cuộn |
+| 768 | 768 | 768 | 0 | 734 / 1011 → cuộn trong `.table-scroll` |
+| 390 | 390 | 390 | 0 | 356 / 1011 → cuộn trong `.table-scroll` |
 
 Quy tắc: **không bao giờ** để trang cuộn ngang. Nếu nội dung rộng hơn, phần tử đó phải nằm trong `overflow-x: auto` có `role="region"` + `tabindex="0"` + `aria-label` để bàn phím cuộn được.
 
@@ -906,7 +1024,9 @@ Quy tắc: **không bao giờ** để trang cuộn ngang. Nếu nội dung rộn
 | 15 | `prefers-contrast: more` | nên có | không ❌ | đường kẻ đậm hơn ✅ |
 | 16 | Zoom 200% không mất nội dung (1.4.4) | bắt buộc | 768px: không tràn trang ✅ | giữ (đã kiểm 390px) |
 
-Cách kiểm nhanh cho Engineer/QA:
+### 8.1 Kiểm bằng script, không bằng mắt
+
+`table:not(:has(caption))` dùng `:has()` — cần Chrome 105+/Safari 15.4+/Firefox 121+; trên trình duyệt cũ hơn thì đếm tay bằng `querySelectorAll('table')` so với `querySelectorAll('table caption')`.
 
 ```js
 // dán vào console trên từng trang
@@ -918,73 +1038,223 @@ Cách kiểm nhanh cho Engineer/QA:
 document.querySelectorAll('table:not(:has(caption))').length   // phải = 0
 ```
 
-Tab qua toàn trang: mọi phần tử focus được phải có vòng `2px` nhìn thấy (đã kiểm trên prototype: nav link, nút topbar, nút trang, nút nguy hiểm nhỏ, link trong bảng — cả 5 đều `2px solid #5b3eb8`).
+Đo vòng focus (mức bằng chứng: DevTools console trên prototype, 5 loại phần tử):
+
+```js
+['.topbar nav a','.topbar button.link','.page-head .button','.tiny.danger','table a'].map(s => {
+  const el = document.querySelector(s); el.focus();
+  const cs = getComputedStyle(el);
+  return [s, cs.outlineWidth, cs.outlineStyle, cs.outlineColor, cs.outlineOffset, el.matches(':focus-visible')];
+});
+// cả 5 dòng phải là: 2px solid rgb(91, 62, 184) 2px true
+```
+
+`.tiny.danger` và `table a` có `:focus-visible` = `true` khi gọi `.focus()` bằng script — trong dùng thật nó chỉ hiện với bàn phím. Đó là hành vi đúng, không phải lỗi.
 
 ---
 
 ## 9. Hợp đồng — những gì KHÔNG được đổi
 
-Đây là danh sách test hiện có bám vào markup/copy. Mọi mục dưới đây **phải còn nguyên sau khi làm lại giao diện**. Danh sách này là đầu vào cho `cargo test` của Engineer, không phải gợi ý.
+**Phần này sinh bằng máy, không chép tay.** Tập dưới đây là *toàn bộ* literal mà các test admin so bằng `.contains(...)` trên HTML trả về. Chạy lại để kiểm:
 
-### 9.1 Class / attribute / id
+```bash
+python3 - <<'EOF'
+import re,glob,os
+ADMIN={'admin_auth.rs','admin_boot.rs','client_keys.rs','dashboard_usage.rs',
+       'models.rs','presets.rs','providers.rs','providers_scope.rs'}
+pat=re.compile(r'(\w*(?:body|html|page))\s*\.contains\(\s*r?#?"((?:[^"\\]|\\.)*)"')
+for f in sorted(glob.glob('tests/*.rs')):
+    if os.path.basename(f) not in ADMIN: continue
+    for n,line in enumerate(open(f,encoding='utf-8').read().split('\n'),1):
+        for m in pat.finditer(line):
+            print(f'{os.path.basename(f)}:{n}', repr(m.group(2)))
+EOF
+```
 
-| Chuỗi | Ở đâu | Ghi chú |
+Script in ra **107 dòng**, ứng với **90 literal khác nhau** sau khi bỏ trùng. §9.2–§9.6 dưới đây là đúng 90 literal đó — đã kiểm bằng cách chạy script rồi so từng literal với spec: **0 thiếu**.
+
+CTO bác bản trước là đúng: bản đó chép tay và **sai/thiếu 5 mục** — thiếu assert dạng số (`4<U+202F>500`, `1<U+202F>000`), thiếu `65536`, thiếu `>tắt<`, thiếu `5.000000 USD` / `60 req/phút`, và ghi sai chỗ dùng `plaintext-key` (không phải `client_keys.rs:196` — đó là assert *âm* "không có key nào được tạo", chỗ thật là `tests/common/mod.rs:711`).
+
+**Quy tắc:** nếu một literal trong bảng này không còn xuất hiện **nguyên văn** trong HTML, test tương ứng fail. Không có ngoại lệ "chỉ đổi CSS".
+
+### 9.1 `input_value_by_id` — hợp đồng nguy hiểm nhất (CTO MAJOR-1)
+
+`tests/common/mod.rs:711`:
+
+```rust
+pub fn input_value_by_id(html: &str, id: &str) -> Option<String> {
+    let marker = format!("id=\"{id}\"");
+    let start = html.find(&marker)?;      // (1) tìm chuỗi id="…" ĐẦU TIÊN
+    let rest = &html[start..];
+    let value_at = rest.find("value=\"")? + "value=\"".len();  // (2) rồi lấy value=" ĐẦU TIÊN phía sau
+    let rest = &rest[value_at..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+```
+
+Đây **không** phải HTML parser. Nó là tìm-chuỗi. Hệ quả, cả 4 điều đều bắt buộc:
+
+| # | Bắt buộc | Vì sao |
 |---|---|---|
-| `--accent` trong `app.css` | `tests/admin_auth.rs:384` | tên token phải tồn tại; giá trị đổi được |
-| `.banner.error` (class `banner error`) | `tests/client_keys.rs:193` | giữ 2 class này, đúng thứ tự |
-| `id="plaintext-key"` | `client_keys.rs:196` | |
-| `data-quota-banner` | `dashboard_usage.rs:1521,1530,1542` | thuộc tính trên banner quota |
-| `data-request-id="…"` | `dashboard_usage.rs` | trên `<tr>` của usage |
-| `data-model-count="2"`, `data-result` | `presets.rs:557,597` | **sinh từ `providers.rs`** |
-| `hx-post` / `hx-vals` / `hx-target` / `hx-swap` + `#probe-{id}` | `presets.rs` | nút Test provider |
-| `<option value="day" selected>` | `client_keys.rs:410` | **khớp nguyên chuỗi**: không thêm attr vào `<option>`, đúng 1 space trước `selected` |
-| `<option value="{slug}" selected>` | `presets.rs:139`, `:706` | cùng quy tắc |
-| `<select name="preset">` + `<option …>Label</option>` | `presets.rs` parse regex | không đổi cấu trúc select |
+| 1 | Phần tử mang id **phải là `<input>`** có attribute `value="…"` | helper chỉ biết đọc attribute `value=`; `<span>`, `<code>`, `<textarea>` nội dung text đều trả `None` → `.expect()` panic |
+| 2 | `value="` phải nằm **sau** `id="…"` trên cùng một tag | nếu đặt `value` trước `id`, helper lấy value của **input kế tiếp** trong trang |
+| 3 | **Không** được có `value="` nào chen giữa `id="plaintext-key"` và value thật | — |
+| 4 | **Không** được viết `id="plaintext-key"` trong comment/`<code>`/`aria-describedby` phía trước | helper khớp chuỗi **đầu tiên**, kể cả trong comment HTML, rồi đọc `value="` của một tag khác |
 
-### 9.2 Chuỗi hiển thị (copy)
+Blast radius: `create_key()` (`tests/common/mod.rs:497`) dùng helper này, và `create_key()` được gọi ở **55 chỗ** trên 6 file test (`dashboard_usage.rs` 17, `proxy.rs` 21, `quota.rs` 8, `client_keys.rs` 5, `streaming.rs` 2, `usage_query_budget.rs` 2). Đổi `keys/reveal.html` sang `div`/`span`/`code`, hoặc thêm một comment có chứa `id="plaintext-key"` phía trên, là **hỏng 55 test** — không phải 1.
 
-| Chuỗi | Test |
-|---|---|
-| `Tổng quan` | `admin_auth.rs` |
-| `Email hoặc mật khẩu không đúng` | `admin_auth.rs:127` |
-| `tạm khoá` | `admin_auth.rs:182` |
-| `3.000000`, `1.234567` (6 chữ số thập phân) | `dashboard_usage.rs` |
-| `4 500`, `1 000` (**thin space** U+202F, không phải space thường) | `dashboard_usage.rs` |
-| `900 ms` (số + space + `ms`) | `dashboard_usage.rs` |
-| `request upstream không trả usage` | `dashboard_usage.rs` |
-| `Chưa có request nào trong 14 ngày` | `dashboard_usage.rs` |
-| `Không có request nào khớp bộ lọc` | `dashboard_usage.rs` |
-| `>ok<` | `dashboard_usage.rs` |
-| `phiên này` | `dashboard_usage.rs` |
-| `Router nội bộ` | `dashboard_usage.rs` |
-| `Client key còn hiệu lực` | `dashboard_usage.rs` |
-| `1 client key` (trong banner quota) | `dashboard_usage.rs:1547` |
-| `Số ngày lưu usage`, `1–100` (en dash) | `dashboard_usage.rs` |
-| `Tên mới` | `dashboard_usage.rs` |
-| `5.000000 USD`, `60 req/phút` | `client_keys.rs:403,404` |
-| `đã bị thu hồi` | `client_keys.rs:254` |
-| `n8n` | `client_keys.rs` |
-| `deepseek-flash`, `deepseek-v4-pro`, `deepseek-chat`, `usage-a` | `presets.rs`, `models.rs` |
-| `auth_kind='none'` / `không dùng key` | `presets.rs` |
-| `provider trả /models công khai`, `key chỉ được kiểm khi gọi chat`, `401/403`, `không phản hồi kịp`, `không lấy được danh sách model` | `presets.rs` |
-| `— (bằng giá input)`, `0 (miễn phí)` | `models.rs` |
-| `đã tồn tại` | `models.rs` |
-| `vượt mức tối đa` (chữ thường) | `models.rs` |
-| `phục vụ` | `models.rs` |
-| `key_revoked`, `key_expired`, `unauthorized` | `client_keys.rs` |
-| **không** được chứa `sk-upstream-`, `Bearer ` | `dashboard_usage.rs:1407` (trang `/usage`) |
+Markup đúng, y nguyên như hiện tại (`src/templates/keys/reveal.html:22`):
 
-### 9.3 Nếu buộc phải đổi copy
+```html
+<label for="plaintext-key">Authorization: Bearer</label>
+<input id="plaintext-key" class="mono" type="text" value="{{ plaintext }}" readonly
+       autocomplete="off" spellcheck="false" aria-describedby="reveal-hint">
+```
 
-Chỉ 3 chỗ tôi đề nghị đổi, và đều **không** nằm trong danh sách trên:
+Được phép: đổi `class`, thêm attribute **sau** `value`, bọc input trong `<div class="secret-once">`. Không được phép: đổi thứ tự hai attribute, đổi thẻ, thêm bất kỳ chuỗi `id="plaintext-key"` nào khác trong trang.
+
+Kiểm bằng script, đừng kiểm bằng mắt:
+
+```bash
+python3 - <<'EOF'
+import re
+html=open('src/templates/keys/reveal.html',encoding='utf-8').read()
+marker='id="plaintext-key"'
+print('occurrences:', html.count(marker))          # phải == 1
+i=html.find(marker); nxt=html[i:].find('value="')  # phải tìm thấy
+print('next value= offset:', nxt, '→', html[i+nxt:i+nxt+60])
+EOF
+```
+
+### 9.2 Trạng thái & mã lỗi — chữ thường, không dấu, đúng từng byte
+
+| Literal (đúng từng byte) | Số assert | Nơi assert |
+|---|---|---|
+| `>ok<` | 1 | dashboard_usage.rs:328 |
+| `>tắt<` | 1 | models.rs:261 |
+| `tắt` | 1 | models.rs:261 |
+| `key_revoked` | 1 | client_keys.rs:247 |
+| `key_expired` | 1 | client_keys.rs:343 |
+| `unauthorized` | 2 | client_keys.rs:369, client_keys.rs:381 |
+| `provider đang tắt` | 1 | models.rs:279 |
+| `phục vụ` | 1 | models.rs:126 |
+| `đã bị thu hồi` | 1 | client_keys.rs:254 |
+| `đã tồn tại` | 1 | models.rs:211 |
+| `alias đang hoạt động` | 1 | providers.rs:211 |
+| `kết nối OK` | 1 | providers.rs:291 |
+| `mâu thuẫn` | 1 | providers_scope.rs:193 |
+| `không phản hồi kịp` | 1 | presets.rs:517 |
+| `không lấy được danh sách model` | 1 | presets.rs:597 |
+| `không dùng key` | 1 | presets.rs:146 |
+| `auth_kind='none'` | 1 | presets.rs:146 |
+| `401/403` | 1 | presets.rs:445 |
+| `provider trả /models công khai` | 2 | presets.rs:347, presets.rs:404 |
+| `key chỉ được kiểm khi gọi chat` | 2 | presets.rs:352, presets.rs:468 |
+| `archive` | 1 | models.rs:385 |
+
+### 9.3 Số & định dạng — dấu phân cách là **U+202F NARROW NO-BREAK SPACE**, không phải space
+
+| Literal (đúng từng byte) | Số assert | Nơi assert |
+|---|---|---|
+| `4 500` | 1 | dashboard_usage.rs:233 |
+| `1 000` | 1 | dashboard_usage.rs:323 |
+| `1.234567` | 1 | dashboard_usage.rs:324 |
+| `3.000000` | 1 | dashboard_usage.rs:228 |
+| `900 ms` | 1 | dashboard_usage.rs:325 |
+| `65536` | 1 | models.rs:125 |
+| `0.2` | 1 | models.rs:120 |
+| `0.02` | 1 | models.rs:123 |
+| `0.8` | 1 | models.rs:124 |
+| `1–100` | 1 | dashboard_usage.rs:1048 |
+
+### 9.4 Chuỗi copy bắt buộc
+
+| Literal (đúng từng byte) | Số assert | Nơi assert |
+|---|---|---|
+| `Tổng quan` | 2 | admin_auth.rs:86, admin_boot.rs:187 |
+| `Email hoặc mật khẩu không đúng` | 2 | admin_auth.rs:127, admin_auth.rs:131 |
+| `tạm khoá` | 1 | admin_auth.rs:182 |
+| `Provider` | 1 | dashboard_usage.rs:287 |
+| `Router nội bộ` | 2 | dashboard_usage.rs:904, dashboard_usage.rs:913 |
+| `Client key còn hiệu lực` | 1 | dashboard_usage.rs:288 |
+| `1 client key` | 1 | dashboard_usage.rs:1547 |
+| `Số ngày lưu usage` | 1 | dashboard_usage.rs:1053 |
+| `Tên mới` | 1 | dashboard_usage.rs:1058 |
+| `phiên này` | 1 | dashboard_usage.rs:1107 |
+| `request upstream không trả usage` | 1 | dashboard_usage.rs:238 |
+| `Chưa có request nào trong 14 ngày` | 1 | dashboard_usage.rs:283 |
+| `Không có request nào khớp bộ lọc` | 1 | dashboard_usage.rs:441 |
+| `— (bằng giá input)` | 1 | models.rs:166 |
+| `0 (miễn phí)` | 1 | models.rs:170 |
+| `Giá output` | 1 | models.rs:325 |
+| `5.000000 USD` | 1 | client_keys.rs:403 |
+| `60 req/phút` | 1 | client_keys.rs:404 |
+| `htmx` | 1 | admin_auth.rs:388 |
+
+### 9.5 Attribute / id / class — cấu trúc markup
+
+| Literal (đúng từng byte) | Số assert | Nơi assert |
+|---|---|---|
+| `--accent` | 1 | admin_auth.rs:384 |
+| `plaintext-key` (assert **âm**: trang lỗi không được có) | 1 | client_keys.rs:196 — dùng thật thì xem §9.1 |
+| `data-quota-banner` | 3 | dashboard_usage.rs:1521, dashboard_usage.rs:1530, dashboard_usage.rs:1542 |
+| `data-model-count=` | 1 | presets.rs:557 |
+| `banner error` | 1 | client_keys.rs:193 |
+| `<option value="day" selected>` | 1 | client_keys.rs:410 |
+| `value="custom" selected` | 1 | presets.rs:706 |
+| `value="5000000"` | 1 | client_keys.rs:407 |
+| `value="60"` | 1 | client_keys.rs:408 |
+| `value="65"` | 1 | dashboard_usage.rs:908 |
+| `value="30"` | 1 | dashboard_usage.rs:909 |
+| `name="remove_key"` | 3 | providers_scope.rs:138, providers_scope.rs:174, providers_scope.rs:86 |
+| `sk-upstream-` | 1 | dashboard_usage.rs:1407 |
+| `Bearer ` | 1 | dashboard_usage.rs:1411 |
+| `<img src=x` | 1 | presets.rs:632 |
+| `&lt;img` | 1 | presets.rs:636 |
+| `…7d3e` | 1 | providers_scope.rs:172 |
+| `v1:` | 2 | providers.rs:70, providers_scope.rs:412 |
+| `$argon2id$` | 2 | admin_boot.rs:190, providers.rs:544 |
+| `FIXTURE` | 2 | providers.rs:535, providers.rs:68 |
+| `ROUTER_MASTER_KEY` | 1 | providers.rs:537 |
+| `ROUTER_ALLOW_INSECURE_UPSTREAM` | 1 | providers.rs:710 |
+| `127.0.0.1` | 1 | providers.rs:385 |
+| `HTTP-Referer` | 1 | providers_scope.rs:410 |
+
+### 9.6 Dữ liệu fixture — chỉ để hiểu test, KHÔNG phải copy UI
+
+| Literal (đúng từng byte) | Số assert | Nơi assert |
+|---|---|---|
+| `n8n` | 1 | client_keys.rs:402 |
+| `laptop` | 1 | client_keys.rs:117 |
+| `deepseek` | 1 | providers.rs:255 |
+| `deepseek-chat` | 3 | dashboard_usage.rs:326, models.rs:118, presets.rs:719 |
+| `deepseek-flash` | 2 | presets.rs:719, presets.rs:83 |
+| `deepseek-v4-pro` | 1 | presets.rs:83 |
+| `ds-flash` | 2 | models.rs:117, models.rs:469 |
+| `usage-a` | 1 | dashboard_usage.rs:327 |
+| `gpt-5.4` | 1 | presets.rs:562 |
+| `mystery-model` | 1 | presets.rs:562 |
+| `claude-opus-5` | 1 | presets.rs:567 |
+| `ollama` | 1 | providers_scope.rs:81 |
+| `my-own-gateway` | 1 | presets.rs:197 |
+| `7d3e` | 1 | providers.rs:66 |
+| `"alias,with,commas"` | 1 | dashboard_usage.rs:809 |
+| `"csv,quoted""key"` | 1 | dashboard_usage.rs:804 |
+### 9.7 Bốn chỗ tôi đề nghị đổi — **không** chỗ nào nằm trong 90 literal test, nhưng chỗ 4 cần CTO duyệt riêng
 
 | Hiện tại | Đề nghị | Vì sao |
 |---|---|---|
-| `badge` trơn cho `tắt`, `đã thu hồi`, `hết hạn` | `.badge.neutral` | hiện trùng tông với `bật` |
-| `Phụ` / cột trống ở cuối bảng | `Hành động` (`sr-only` cho `<th>`) | cột hành động không có tên cho screen reader |
-| `banner info` cho flash thành công | `banner ok` | "Đã lưu" màu xanh dương thông tin là sai nghĩa — **cần CTO-Q1** vì phải sửa `src/admin/view.rs` + call site |
+| `<span class="badge">tắt</span>` (badge trơn) | `.badge.neutral` | hiện trùng tông với badge bật — nhưng `>tắt<` phải còn (test) nên **giữ đúng chữ `tắt`** |
+| cột cuối không có `<th>` | `<th scope="col"><span class="sr-only">Hành động</span></th>` | screen reader đang đọc một cột không tên |
+| `banner info` cho flash "Đã lưu" | `banner ok` | xanh dương thông tin sai nghĩa cho một việc đã xong — **CTO-Q1**, phải sửa `src/admin/view.rs` |
+| `<span class="badge warn">gần hạn mức</span>` cho **mọi** key có warning, kể cả key đã chạm 100% | thêm `{% if k.used_percent() >= 100 %}` → `<span class="badge danger">vượt hạn mức</span>` | Đây là **thêm một trạng thái hiển thị**, không phải thêm tính năng: `used_percent()` đã có trong template context, **không query mới**, **không đổi `src/*.rs`**. Nhưng nó đổi hành vi nhìn thấy ⇒ **cần CTO duyệt riêng**; nếu CTO không duyệt thì bỏ badge `vượt hạn mức` trong prototype và dùng `gần hạn mức` cho cả hai — **đừng** tự thêm. Lý do đề nghị: key đã bị chặn (`429 quota_exceeded`, `src/proxy/mod.rs:311`) mà UI vẫn báo "gần" là nói dối. |
 
----
+### 9.8 Điều KHÔNG có trong test nhưng vẫn phải giữ
+
+- `/usage` **không** được chứa `Bearer ` hay `sk-upstream-` (`dashboard_usage.rs:1407,1411`) — đã có trong §9.5, nhắc lại vì đây là ràng buộc bảo mật chứ không phải thẩm mỹ: đổi layout không được làm lộ cột.
+- `<progress class="quota-bar">` là phần tử mới, **không** thay `<div class="quota-fill">` bằng inline `style` (CSP + test style-free).
+- Mọi `<table>` mới **phải** có `<caption>`; mọi `<th>` phải có `scope`. Không test nào bắt, nhưng đây là tiêu chí nghiệm thu §11.
 
 ## 10. Việc Engineer phải làm (checklist theo tệp)
 
@@ -992,7 +1262,7 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 
 **Bước 1 — token (không đổi markup)**
 - [ ] `src/static/app.css`: thay khối `:root` bằng bảng §4.1; thêm `@media (prefers-color-scheme: dark)` §4.2; `color-scheme: light dark`.
-- [ ] Xoá 19 mã màu hard-code ngoài `:root` (danh sách ở §2.4 dòng 12), thay bằng token.
+- [ ] Xoá **23 literal màu** ngoài `:root` (21 hex + 2 `rgba`, danh sách đầy đủ ở §2.4 dòng 12), thay bằng token. Kiểm lại sau khi xong: `grep -o '#[0-9a-fA-F]\{3,8\}' src/static/app.css` — mọi hit phải nằm trong khối `:root` (trừ 2 `:root` light/dark).
 - [ ] Giữ nguyên tên `--accent` (test).
 - [ ] `cargo test` → phải xanh trước khi sang bước 2 (CSS chỉ bị test ở 1 assert).
 
@@ -1002,27 +1272,39 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 - [ ] `.badge.*` + `.tag`, `.banner.*`, `.button.*`, `.field.*`, `.stat-strip`, `.quota` + `progress.quota-bar`, `.empty`/`.empty-steps`, `.pager`, `.dl` (1 cột), `.summary`, `.filters`.
 - [ ] Media query 1200/1024/768/480 theo §7 + `prefers-reduced-motion` + `prefers-contrast`.
 
+**Bước 1.5 — ĐỌC KỸ tệp test trước khi sửa bất kỳ template nào**
+
+Đây là bước CTO nói bản trước thiếu (AC-6). Không có bước này thì Engineer sửa template xong sẽ thấy 55 test đỏ mà không hiểu vì sao.
+
+- [ ] Đọc `tests/common/mod.rs:711-719` — `input_value_by_id()` là **tìm-chuỗi**, không phải HTML parser. Hợp đồng đầy đủ ở §9.1.
+- [ ] Đọc `tests/common/mod.rs:490-508` — `create_key()` gọi helper đó. `grep -rc '\.create_key(' tests/*.rs` = **55** trên 6 tệp; đây là blast radius.
+- [ ] Nếu (và chỉ nếu) phải đổi `keys/reveal.html`: chạy probe ở §9.1 **trước** và **sau** khi sửa, in ra `occurrences: 1` và `next value= offset: <số dương>`.
+- [ ] Ghi vào PR: "đã kiểm hợp đồng `plaintext-key`, probe trả 1/offset dương".
+
 **Bước 3 — template (markup)**
 - [ ] `base.html`: `main id="main"`, `.skip-link`, topbar mới, `role` cho banner flash.
 - [ ] `login.html`, `error.html` (§6.1, §6.13 — error thêm brand + referrer + link về `/`).
 - [ ] `dashboard.html` (§6.2).
 - [ ] `providers/list.html`, `providers/form.html` (§6.3, §6.4) — **giữ hx-***.
 - [ ] `models/list.html`, `models/form.html` (§6.5, §6.6) — thêm trạng thái rỗng 3 bước.
-- [ ] `keys/list.html`, `keys/form.html`, `keys/reveal.html` (§6.7–6.9) — **giữ `<option value="day" selected>`**.
+- [ ] `keys/list.html`, `keys/form.html`, `keys/reveal.html` (§6.7–6.9) — **giữ `<option value="day" selected>`** đúng nguyên chuỗi (một space, không attribute thêm).
+- [ ] `keys/reveal.html`: giữ `<input id="plaintext-key" … value="{{ plaintext }}" readonly>` **nguyên thứ tự attribute**; chỉ đổi `class` + bọc `<div class="secret-once">`. Xem §9.1 — đây là thứ dễ phá nhất trong toàn bộ task.
 - [ ] `usage/list.html` (§6.10) — gộp Status vào Kết quả, 2 trạng thái rỗng, sticky head, pager.
 - [ ] `settings/form.html`, `sessions/list.html` (§6.11, §6.12).
 - [ ] `macros.html`: `badge_bat_tat` dùng `.badge.ok`/`.badge.neutral`.
 
 **Bước 4 — Rust (chỉ khi CTO duyệt, xem §12)**
 - [ ] `src/admin/providers.rs:1256-1278`: class `button tiny secondary` cho model hints; giữ `data-model`, `type="button"`.
-- [ ] `src/admin/view.rs`: helper echo USD (`micro → $x,xx`) cho §6.6; helper `used_percent` → class ngưỡng cho §6.7 (nếu chưa có).
+- [ ] `src/admin/view.rs`: helper echo micro-USD → USD cho `.input-suffix` §6.6/§6.8; helper `used_percent` → class ngưỡng cho §6.7 (nếu chưa có).
+- [ ] `src/admin/view.rs`: `flash_from()` trả `(level, text)` — **CTO-Q1 đã duyệt A**. Sửa ~15 dòng + 5 call site, làm thành **commit riêng** để dễ revert.
+- [ ] **Không** thêm JS mới (CTO-Q2 = B): giữ `confirm()` trong `models/list.html`, `providers/list.html`; giữ `onclick=` sinh từ `providers.rs:1274`. Nghĩa là §6.3/§6.4/§6.9 trong spec mô tả `dialog.confirm` và nút Copy là **đích đến sau này**, không phải việc của task này — Engineer làm phần còn lại, giữ nguyên hành vi JS hiện tại.
 - [ ] KHÔNG đụng route, KHÔNG thêm query (bảng usage có budget query — `tests/usage_query_budget.rs`).
 
 **Bước 5 — kiểm**
 - [ ] `cargo test` (toàn bộ) xanh.
 - [ ] `cargo clippy -- -D warnings`, `cargo fmt --check`.
 - [ ] 3 độ rộng 390/768/1440: script §8 trả 0, `table:not(:has(caption))` trả 0.
-- [ ] Tab qua 13 màn: mọi focus có vòng 2px.
+- [ ] Tab qua 15 màn prototype: mọi focus có vòng 2px.
 - [ ] Ảnh chụp 5 màn chính (dashboard, usage, keys, provider form, reveal) đính vào PR — **không** có key/quota thật.
 
 ---
@@ -1041,28 +1323,50 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 
 ---
 
-## 12. Cần CTO quyết (4 câu)
+## 12. CTO đã chốt (không còn câu hỏi mở)
 
-| # | Câu hỏi | Phương án A (khuyến nghị) | Phương án B | Chênh lệch |
-|---|---|---|---|---|
-| **Q1** | Flash thành công hiện render `banner info` (xanh dương = "thông tin"), trong khi nó là "Đã lưu". Prototype dùng `banner ok`. Sửa được không? | Đổi `flash_from()` trả `(level, text)`; `base.html` đọc level. ~15 dòng, chạm `src/admin/view.rs` + 5 tệp handler (`providers.rs`, `models.rs`, `keys.rs`, `settings.rs`, `usage.rs`) | Giữ `banner info` | A đúng nghĩa nhưng **vượt phạm vi "chỉ template + view.rs"**. B zero-risk nhưng để lại lỗi nghĩa. **Nếu B: prototype S03/S04 coi như sai, Engineer dùng `.banner info`** |
-| **Q2** | Cho phép JS nhỏ (~14 dòng, không framework, không CDN) để: `<dialog>` xác nhận thu hồi (thay `onsubmit="confirm()"`), nút Copy ở màn reveal, điền model-hints? | Cho phép, 1 tệp `static/app.js` mới (hoặc inline trong `base.html`), vẫn 0 build step | Không JS: giữ `confirm()`, dùng `.code-block` để chọn tay, giữ `onclick` ở model hints | Không có A: 6 chỗ `confirm()` vẫn là inline handler (điểm 8 của CTO chỉ sửa được một nửa), màn reveal vẫn khó copy. Không có B: vẫn còn JS inline, nhưng **không phải viết thêm gì** |
-| **Q3** | Gộp toàn bộ vào `src/static/app.css` (1 file, ~1300 dòng) hay thêm file mới? | Gộp 1 file. Whitelist static chỉ phục vụ `app.css` + `htmx.min.js`, thêm file phải sửa Rust | Thêm `app2.css` + sửa whitelist | A: diff lớn nhưng 0 rủi ro serve. B: diff nhỏ, 1 chỗ đụng logic static — cần test riêng |
-| **Q4** | `error.html` extend `base.html` (cần session để có CSRF cho form logout) hay standalone có brand? | Standalone + brand + `referrer` + link về `/` (0 dòng Rust) | Extend `base.html`, `ErrorTemplate` phải mang session/csrf | A an toàn cho lỗi 401 (chưa có session). B đẹp hơn nhưng có thể panic/500 khi render lỗi 401 |
+Bốn câu hỏi của bản trước đã được CTO trả lời trong lượt duyệt FAIL. Spec và prototype đã sửa theo **đúng** các quyết định dưới đây; Engineer không cần hỏi lại.
 
-Ngoài 4 câu trên, tôi **không** đề xuất thêm: không màn hình mới, không tính năng mới, không đổi route, không đổi schema.
+| # | Quyết định | Hệ quả cho Engineer |
+|---|---|---|
+| **Q1** | **A** — `flash_from()` trả `(level, text)` | Sửa `src/admin/view.rs` + 5 call site, **commit riêng**. Flash "Đã lưu" render `.banner ok`. Lỗi vẫn `.banner error` (`client_keys.rs:193`). |
+| **Q2** | **B** — **không** thêm JS mới | Giữ `confirm()` và `onclick=` hiện tại. **Không** làm `dialog.confirm`, **không** làm nút Copy ở màn reveal. Prototype đã sửa: không còn nút `disabled`, chỉ còn `.hint` hướng dẫn Ctrl/Cmd+C. |
+| **Q3** | **A** — gộp 1 tệp `src/static/app.css` | Không thêm file CSS, không đụng whitelist `src/admin/mod.rs:628`. |
+| **Q4** | **A** — `error.html` standalone + brand + referrer + link về `/` | Xem §6.13. Không extend `base.html`. |
 
----
+Hướng thiết kế **A "SỔ CÁI" được duyệt** — §3, §4, §5, §7, §8 giữ nguyên, không phải làm lại.
+
+### 12.1 Việc còn lại của Designer sau khi CTO chốt
+
+Không còn. Bản này đã sửa xong BLOCKER-1, MAJOR-1…5 và các MINOR; trả `in_review` để CTO chấm lại toàn bộ.
+
+### 12.2 Ngoài phạm vi — không làm trong task này
+
+- `dialog.confirm` thay `confirm()` (Q2 = B).
+- Nút Copy dùng `navigator.clipboard` (Q2 = B) — cần JS + có thể cần cả `app.js` + whitelist.
+- Dark mode **mặc định** (vẫn theo `prefers-color-scheme`, không thêm nút chuyển tay) — cần lưu preference, tức là JS/cookie.
+- Sửa `error.html` thành trang có topbar đầy đủ (Q4 = A).
+- Bất kỳ query mới nào cho dashboard (§6.2 đã cắt 3 thứ để không phát sinh query).
 
 ## 13. Bàn giao
 
 | Mục | Ở đâu |
 |---|---|
 | Spec này | `docs/ui.md` |
-| Prototype (15 khối màn) | `design/prototype/index.html` |
-| Design system (CSS đầy đủ) | `design/prototype/prototype.css` |
-| Danh sách chỗ phải sửa | §10 |
-| Danh sách không được đổi | §9 |
-| 4 câu cần quyết | §12 |
+| Prototype (15 khối `[data-screen]`) | `design/prototype/index.html` |
+| Design system (CSS đầy đủ, 50 token) | `design/prototype/prototype.css` |
+| Việc phải làm, theo tệp | §10 |
+| Hợp đồng không được đổi (90 literal) | §9 |
+| Quyết định đã chốt | §12 |
 
-Sau khi CTO duyệt §3 (hướng) + trả lời Q1–Q4, Designer chốt spec (sửa lại phần nào bị Q1/Q2 ảnh hưởng), rồi mới chuyển Engineer. Nếu CTO chọn hướng B (§3.2), §4–§8 phải làm lại bảng màu và kiểm lại 12 cặp tương phản — phần §9, §10 vẫn giữ nguyên.
+**Trạng thái:** hướng A "SỔ CÁI" đã được CTO duyệt; BLOCKER-1 + MAJOR-1…5 + MINOR đã sửa trong bản này; trả `in_review` để CTO chấm lại toàn bộ (không chỉ phần đã sửa).
+
+**Thứ tự đọc cho Engineer:** §9.1 (hợp đồng `plaintext-key`) → §10 bước 1.5 → §4 (token) → §5 (component) → §6 (màn của mình) → §10 checklist.
+
+**Ba thứ dễ phá nhất, đọc trước khi gõ dòng nào:**
+
+1. `keys/reveal.html` — `id="plaintext-key"` phải là `<input>` và `value=` phải đứng ngay sau `id=`. Sai ⇒ 55 test đỏ. (§9.1)
+2. `<option value="day" selected>` — nguyên chuỗi, một space. (§9.5)
+3. `" ms"` nằm **trong** ô latency, không phải trong `<th>` — `view.rs:398` render `format!("{} ms", …)`. (§9.3)
+
+**Nếu QA phát hiện lệch thiết kế:** xác định trước đó là lỗi triển khai hay spec sai, rồi báo lại Designer. Đừng tự sửa spec tại chỗ.
