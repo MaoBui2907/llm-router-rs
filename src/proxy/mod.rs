@@ -133,6 +133,13 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
         Err(error) => return auth_error_rejection(request_id, error),
     };
 
+    // The effective warning threshold is the *smaller* of this key's own
+    // `warn_ratio_pct` and the global `warn_ratio_default` from `/settings`, read
+    // here so a saved setting governs the very next request (T6 AC-4). Warning is
+    // advisory — it only sets `x-quota-warning` — so warning earlier is safe.
+    let warn_ratio_pct =
+        crate::settings::effective_warn_ratio(&state.pool, key.warn_ratio_pct).await;
+
     // --- 2. rate limit -----------------------------------------------------
     let decision = match key.rpm_limit {
         Some(rpm) => {
@@ -300,7 +307,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
                         quota_headers(
                             limit,
                             used,
-                            used * 100 >= limit.saturating_mul(key.warn_ratio_pct),
+                            used * 100 >= limit.saturating_mul(warn_ratio_pct),
                         ),
                     ),
                     optional_rate_limit_headers(decision),
@@ -374,7 +381,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
                     status: upstream_status,
                     client_key_id: key.id,
                     key_label: key.label.clone(),
-                    warn_ratio_pct: key.warn_ratio_pct,
+                    warn_ratio_pct,
                     quota_limit: key.quota_limit(),
                     alias_id: route.alias_id,
                     alias: route.alias.clone(),
@@ -411,7 +418,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
         &state.pool,
         &reservation,
         usage,
-        key.warn_ratio_pct,
+        warn_ratio_pct,
         state.now(),
     )
     .await
@@ -452,7 +459,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     )
     .await;
 
-    let warning = window.is_warning(key.quota_limit(), key.warn_ratio_pct);
+    let warning = window.is_warning(key.quota_limit(), warn_ratio_pct);
     tracing::info!(
         request_id = %request_id,
         client_key_id = key.id,

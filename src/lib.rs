@@ -41,6 +41,12 @@
 //! `ttft_ms`, tees the stream read-only to pick up the `usage` block and settles
 //! the quota + `usage_log` row when the stream ends, when the upstream breaks or
 //! when the client hangs up (`outcome='client_closed'`).
+//!
+//! T6 (HYP-310) closes the operator loop: `admin::dashboard` (the 14-day rollup
+//! from `v_usage_daily`), `admin::usage` (`/usage` with filters and a streamed CSV
+//! export), `admin::settings` (`/settings` + `/sessions`), `settings` (the global
+//! knobs read live from the `setting` table) and `maintenance` (expired-session
+//! sweep + the daily `usage_log` retention job).
 
 pub mod admin;
 pub mod client_key;
@@ -49,9 +55,11 @@ pub mod config;
 pub mod cost;
 pub mod crypto;
 pub mod db;
+pub mod maintenance;
 pub mod proxy;
 pub mod quota;
 pub mod ratelimit;
+pub mod settings;
 pub mod state;
 
 pub use config::{Config, ConfigError, MasterKey};

@@ -419,7 +419,10 @@ struct FormTemplate {
 }
 
 impl FormTemplate {
-    fn new_page(base: Base) -> Self {
+    /// `warn_ratio_pct` prefills from the global `warn_ratio_default`
+    /// (`/settings`), so the form starts at the operator's threshold instead of a
+    /// hardcoded 80.
+    fn new_page(base: Base, warn_ratio_pct: i64) -> Self {
         Self {
             base,
             is_new: true,
@@ -427,7 +430,7 @@ impl FormTemplate {
             label: String::new(),
             quota_period: Period::default().as_str().to_string(),
             quota_limit: String::new(),
-            warn_ratio_pct: "80".to_string(),
+            warn_ratio_pct: warn_ratio_pct.to_string(),
             rpm_limit: String::new(),
             expires_at: String::new(),
             public_id: String::new(),
@@ -592,7 +595,8 @@ async fn new_form(
     Extension(session): Extension<AdminSession>,
 ) -> Result<Response, AdminError> {
     let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
-    Ok(Html(FormTemplate::new_page(base).render()?).into_response())
+    let warn_ratio_pct = crate::settings::warn_ratio_pct(&state.pool).await;
+    Ok(Html(FormTemplate::new_page(base, warn_ratio_pct).render()?).into_response())
 }
 
 async fn edit_form(
@@ -617,7 +621,8 @@ async fn create(
         Ok(input) => input,
         Err(message) => {
             let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
-            let mut template = FormTemplate::new_page(base);
+            let warn_ratio_pct = crate::settings::warn_ratio_pct(&state.pool).await;
+            let mut template = FormTemplate::new_page(base, warn_ratio_pct);
             template.label = form.label;
             template.quota_period = form.quota_period;
             template.quota_limit = form.quota_limit;

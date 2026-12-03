@@ -15,9 +15,13 @@
 //! upstream keys are reduced to their last four characters at query time
 //! (`ProviderRow::masked_key`), and the master key never leaves `AppState`.
 
+pub mod dashboard;
 pub mod keys;
 pub mod models;
 pub mod providers;
+pub mod sessions;
+pub mod settings;
+pub mod usage;
 pub mod view;
 
 use std::sync::Arc;
@@ -178,7 +182,7 @@ fn redirect(location: &str, cookies: Vec<String>) -> Response {
 
 /// Build one `Set-Cookie` value (no cookie crate: three attributes are all we
 /// need, and the header must be exactly what `docs/spec.md §6.3` specifies).
-fn cookie(name: &str, value: &str, max_age_secs: Option<i64>, secure: bool) -> String {
+pub(crate) fn cookie(name: &str, value: &str, max_age_secs: Option<i64>, secure: bool) -> String {
     let mut out = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax");
     if let Some(max_age) = max_age_secs {
         out.push_str(&format!("; Max-Age={max_age}"));
@@ -212,6 +216,7 @@ struct SessionRow {
     admin_user_id: i64,
     csrf_token: String,
     expires_at: i64,
+    last_seen_at: i64,
     email: String,
     role: String,
     disabled_at: Option<i64>,
@@ -230,8 +235,8 @@ async fn require_admin(State(state): State<AppState>, mut req: Request, next: Ne
     let now = now_ms();
 
     let row = sqlx::query_as::<_, SessionRow>(
-        "SELECT s.token_hash, s.admin_user_id, s.csrf_token, s.expires_at, u.email, u.role, \
-                u.disabled_at \
+        "SELECT s.token_hash, s.admin_user_id, s.csrf_token, s.expires_at, s.last_seen_at, \
+                u.email, u.role, u.disabled_at \
            FROM admin_session s JOIN admin_user u ON u.id = s.admin_user_id \
           WHERE s.token_hash = ?1 AND s.expires_at > ?2",
     )
@@ -271,18 +276,23 @@ async fn require_admin(State(state): State<AppState>, mut req: Request, next: Ne
         return redirect("/login", Vec::new());
     }
 
-    // Sliding `last_seen_at`: at most one write per minute per session.
-    if let Err(err) = sqlx::query(
-        "UPDATE admin_session SET last_seen_at = ?2 \
-          WHERE token_hash = ?1 AND last_seen_at < ?3",
-    )
-    .bind(&token_hash)
-    .bind(now)
-    .bind(now - LAST_SEEN_REFRESH_MS)
-    .execute(&state.pool)
-    .await
-    {
-        tracing::warn!(error = %err, "cannot refresh admin_session.last_seen_at");
+    // Sliding `last_seen_at`: at most one write per minute per session. The
+    // throttle is checked here as well as in SQL so a request that does not need
+    // the write does not issue the statement at all — the dashboard pages are
+    // built to a fixed statement budget (`tests/usage_query_budget.rs`).
+    if now.saturating_sub(row.last_seen_at) >= LAST_SEEN_REFRESH_MS {
+        if let Err(err) = sqlx::query(
+            "UPDATE admin_session SET last_seen_at = ?2 \
+              WHERE token_hash = ?1 AND last_seen_at < ?3",
+        )
+        .bind(&token_hash)
+        .bind(now)
+        .bind(now - LAST_SEEN_REFRESH_MS)
+        .execute(&state.pool)
+        .await
+        {
+            tracing::warn!(error = %err, "cannot refresh admin_session.last_seen_at");
+        }
     }
 
     req.extensions_mut().insert(AdminSession {
@@ -305,11 +315,14 @@ async fn require_admin(State(state): State<AppState>, mut req: Request, next: Ne
 /// the state (see `state::router`).
 pub fn router(state: AppState) -> Router<AppState> {
     let protected = Router::new()
-        .route("/", get(dashboard))
         .route("/logout", post(logout))
+        .merge(dashboard::routes())
         .merge(providers::routes())
         .merge(models::routes())
         .merge(keys::routes())
+        .merge(usage::routes())
+        .merge(settings::routes())
+        .merge(sessions::routes())
         .route_layer(middleware::from_fn_with_state(state, require_admin));
 
     Router::new()
@@ -602,51 +615,6 @@ async fn logout(
             cookie(CSRF_COOKIE, "", Some(0), state.config.cookie_secure),
         ],
     ))
-}
-
-// ---------------------------------------------------------------------------
-// Dashboard (shell for T6)
-// ---------------------------------------------------------------------------
-
-#[derive(Template)]
-#[template(path = "dashboard.html")]
-struct DashboardTemplate {
-    base: Base,
-    providers_live: i64,
-    providers_enabled: i64,
-    aliases_live: i64,
-}
-
-/// `GET /` — a small overview. The usage/cost dashboard is T6; T2 only needs a
-/// landing page that proves the session works and links to the CRUD pages.
-async fn dashboard(
-    State(state): State<AppState>,
-    Extension(session): Extension<AdminSession>,
-    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Result<Response, AdminError> {
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Dashboard,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
-
-    let counts = sqlx::query_as::<_, (i64, i64, i64)>(
-        "SELECT (SELECT COUNT(*) FROM provider WHERE archived_at IS NULL), \
-                (SELECT COUNT(*) FROM provider WHERE archived_at IS NULL AND enabled = 1), \
-                (SELECT COUNT(*) FROM model_alias WHERE archived_at IS NULL)",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    let body = DashboardTemplate {
-        base,
-        providers_live: counts.0,
-        providers_enabled: counts.1,
-        aliases_live: counts.2,
-    };
-    Ok(Html(body.render()?).into_response())
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Cài đặt{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Cài đặt</h1>
+    <p class="lede">
+      Ba giá trị toàn cục lưu trong bảng <code>setting</code>. Lưu là áp dụng ngay cho request kế tiếp —
+      không cần restart, không cần sửa file cấu hình.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/sessions">Phiên đăng nhập</a>
+  </div>
+</div>
+
+<form class="stack card" method="post" action="/settings">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+  <div class="field">
+    <label for="site_name">Tên hiển thị (site name)</label>
+    <input id="site_name" name="site_name" type="text" value="{{ site_name }}" required
+           maxlength="60" autocomplete="off">
+    {% if !site_name_error.is_empty() %}
+      <span class="error-text" role="alert">{{ site_name_error }}</span>
+    {% else %}
+      <span class="hint">Hiện ở tiêu đề tab và thanh trên của dashboard.</span>
+    {% endif %}
+  </div>
+
+  <div class="grid-2">
+    <div class="field">
+      <label for="warn_ratio_default">Ngưỡng cảnh báo quota mặc định (%)</label>
+      <input id="warn_ratio_default" name="warn_ratio_default" type="number" value="{{ warn_ratio_pct }}"
+             min="1" max="100" step="1" required>
+      {% if !warn_ratio_error.is_empty() %}
+        <span class="error-text" role="alert">{{ warn_ratio_error }}</span>
+      {% else %}
+        <span class="hint">
+          Mặc định {{ warn_ratio_default_value }}%. Dùng cho key không đặt ngưỡng riêng; key đặt riêng thì
+          lấy ngưỡng <strong>nhỏ hơn</strong> giữa hai giá trị. Vượt ngưỡng thì response có header
+          <code>x-quota-warning</code>, request vẫn được phục vụ.
+        </span>
+      {% endif %}
+    </div>
+
+    <div class="field">
+      <label for="usage_retention_days">Giữ usage log bao nhiêu ngày</label>
+      <input id="usage_retention_days" name="usage_retention_days" type="number"
+             value="{{ usage_retention_days }}" min="1" max="3650" step="1" required>
+      {% if !retention_error.is_empty() %}
+        <span class="error-text" role="alert">{{ retention_error }}</span>
+      {% else %}
+        <span class="hint">
+          Mặc định {{ retention_default_value }} ngày. Job dọn dữ liệu chạy trong tiến trình, mỗi ngày một lần,
+          xoá theo lô và không đụng tới <code>quota_window</code> — bộ đếm quota của kỳ đã chốt giữ nguyên.
+        </span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="actions">
+    <button type="submit">Lưu cài đặt</button>
+    <a class="button secondary" href="/settings">Hoàn tác</a>
+  </div>
+</form>
+
+<h2>Job nền</h2>
+<div class="card">
+  <div class="dl">
+    <dt>Dọn phiên admin hết hạn</dt>
+    <dd>Mỗi 15 phút, xoá <code>admin_session</code> đã quá <code>expires_at</code>.</dd>
+    <dt>Dọn usage log</dt>
+    <dd>Một lần mỗi ngày (UTC), xoá <code>usage_log</code> cũ hơn số ngày ở trên, mỗi câu 5.000 dòng.</dd>
+    <dt>Không cần cron</dt>
+    <dd>Cả hai chạy trong chính tiến trình router; container chỉ có một tiến trình.</dd>
+  </div>
+</div>
+{% endblock %}

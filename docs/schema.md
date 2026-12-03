@@ -224,11 +224,13 @@ Khoá–giá trị đơn giản, sửa từ UI (`/settings`).
 
 | Cột | Kiểu | Ghi chú |
 |---|---|---|
-| `key` | TEXT PK (`WITHOUT ROWID`) | whitelist trong code: `site_name`, `warn_ratio_default`, `usage_retention_days`, `bootstrap_completed` |
+| `key` | TEXT PK (`WITHOUT ROWID`) | whitelist trong code: `site_name`, `warn_ratio_default`, `usage_retention_days`, `bootstrap_completed`, `usage_retention_last_day` |
 | `value` | TEXT | lưu dạng text, parse theo whitelist (không JSON tuỳ ý → tránh bề mặt lỗi) |
 | `updated_at`, `updated_by` | INTEGER / FK | audit |
 
 Seed: xem cuối `migrations/0001_init.sql`.
+
+`usage_retention_last_day` là **dấu nội bộ của job dọn** (`YYYY-MM-DD` UTC của lần purge gần nhất), không hiện trên UI: nhờ nó mà retention chạy tối đa **một lần mỗi ngày UTC**, restart hay nhiều tick liên tiếp cũng không purge lặp. `/settings` xoá khoá này sau khi lưu `usage_retention_days` để giá trị mới áp dụng ngay trong ngày.
 
 ## 9. View `v_usage_daily`
 

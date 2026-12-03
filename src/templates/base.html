@@ -16,6 +16,9 @@
       <a href="/providers" {% if base.nav == "providers" %}aria-current="page"{% endif %}>Provider</a>
       <a href="/models" {% if base.nav == "models" %}aria-current="page"{% endif %}>Model alias</a>
       <a href="/keys" {% if base.nav == "keys" %}aria-current="page"{% endif %}>Client key</a>
+      <a href="/usage" {% if base.nav == "usage" %}aria-current="page"{% endif %}>Usage</a>
+      <a href="/settings" {% if base.nav == "settings" %}aria-current="page"{% endif %}>Cài đặt</a>
+      <a href="/sessions" {% if base.nav == "sessions" %}aria-current="page"{% endif %}>Phiên</a>
     </nav>
     <span class="who">{{ base.admin_email }} · {{ base.admin_role }}</span>
     <form method="post" action="/logout">
