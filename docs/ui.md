@@ -1036,14 +1036,18 @@ Dải **769–797** là vùng hẹp **còn tràn** (769: 29px; 780: 18px; 790: 8
 
 **Dải chấp nhận (CTO chốt, ghi rõ để QA không bắt lỗi):**
 
-| Dải viewport | Bảng | `.cell-sub` cột đầu | Hàng | Trạng thái |
-|---|---|---|---|---|
-| ≤768 | cuộn ngang | 2 dòng | 129px | đã sửa bằng floor |
-| **769–797** | cuộn ngang 1–29px | **6-7 dòng** | 160px | **lỗi cũ còn lại, CTO chấp nhận** — 29px viewport, không phải mốc thiết bị thật, không đáng thêm breakpoint lẻ |
-| **798–880** | vừa | **4-7 dòng** (800: 7; 810/820/834: 6; 880: 4) | 123-160px | **chấp nhận** — đọc được, chỉ cao hơn; **không phải bug** |
-| 900+ | vừa | 3 dòng (900) → 1 dòng (1440) | 111 → 67px | bình thường |
+| Dải viewport | Bảng | `.cell-sub` cột đầu | Tên key (`.cell-primary`) | Hàng | Trạng thái |
+|---|---|---|---|---|---|
+| ≤768 | cuộn ngang | 2 dòng | 1 dòng | **90–129px** | đã sửa bằng floor |
+| **769–831** | cuộn 1–29px (769–797) / vừa (798–831) | **6–7 dòng** | **2 dòng** | **159–182px** | lỗi cũ còn lại, **CTO chấp nhận** |
+| **832–880** | vừa | 6 → 3 dòng | 1 dòng | **160 → 123px** | chấp nhận |
+| 900+ | vừa | 3 → 1 dòng | 1 dòng | **111 → 66px** | bình thường |
 
-QA **không** assert số dòng `.cell-sub` trong dải 769–880px, và **không** coi hàng cao 160px ở dải đó là lỗi. Mọi số trong ba bảng trên đo ở Chromium thật bằng `Emulation.setDeviceMetricsOverride` (Playwright không set được viewport <800px bằng cách thường).
+**Trần hàng 182px — thủ phạm là `.cell-primary`, không phải `.cell-sub`:** ở 769–831px cột đầu chỉ rộng **70–84px**, nên `n8n-prod` (8 ký tự, `design/prototype/index.html:783`) **tự xuống 2 dòng** (`.cell-sub` lúc đó đã 6–7 dòng, cộng thêm 1 dòng của tên ⇒ hàng 182px thay vì 160px). Từ **832px** cột đầu đạt 85px thì tên vừa 1 dòng, hàng về **160px**. Đo từng px: 831 → tên 2 dòng / hàng 182px; **832 → tên 1 dòng / hàng 160px**.
+
+QA **không** assert số dòng `.cell-sub` trong dải 769–880px, **không** coi hàng cao **182px** ở dải 769–831px là lỗi (đó là tên key xuống 2 dòng, không phải `.cell-sub`), và **không** coi hàng cao 160px ở dải 832–880px là lỗi. Mọi số trong ba bảng trên đo ở Chromium thật bằng `Emulation.setDeviceMetricsOverride` (Playwright không set được viewport <800px bằng cách thường), đọc **cả 5 hàng** của bảng key chứ không chỉ hàng đầu.
+
+**CTO đã quyết: không** thêm `min-width` cho cột đầu ở dải 769–831px để ép tên về 1 dòng — ở 769–797 bảng vốn đã cuộn nên ép chỉ tăng cuộn mà không sửa gì; ở 798–831 bảng đang vừa (764/764) nên floor sẽ **đẻ ra** cuộn ngang, đúng lý do bác floor quá 768px. Tên key xuống 2 dòng ở cột 70px là chấp nhận được; điều bắt buộc là **ghi đúng số** để QA không bắt oan.
 
 Đo ở **viewport 390px thật** (`Emulation.setDeviceMetricsOverride`, không ép `width` phần tử), `.table-wrap` clientWidth = **356px**:
 
