@@ -45,19 +45,36 @@ run_script() {
   ERR="$(cat "$tmp/stderr")"
 }
 
-# expect <description> <expected-exit> <expected-stdout>
+# expect <description> <expected-exit> <expected-lines>
+#
+# Compared as a *set* of lines, not a fixed order: the tag list comes from
+# `git tag --points-at`, whose ordering is not guaranteed across git versions
+# (it cost one red CI run to learn that), and the order of tags on the image is
+# irrelevant to the registry. What must hold is exactly one image= line, exactly
+# one push= line, and the exact set of tag= lines.
 expect() {
-  local desc="$1" want_rc="$2" want_out="$3"
+  local desc="$1" want_rc="$2" want_out="$3" got sorted_got sorted_want
   if [ "$RC" -ne "$want_rc" ]; then
     fail "$desc: expected exit $want_rc, got $RC (stderr: ${ERR:-<empty>})"
     return
   fi
-  if [ "$OUT" != "$want_out" ]; then
-    fail "$desc: stdout mismatch
---- expected ---
+  if [ "$(printf '%s\n' "$OUT" | grep -c '^image=')" -ne 1 ]; then
+    fail "$desc: expected exactly one image= line, got: $OUT"
+    return
+  fi
+  if [ "$(printf '%s\n' "$OUT" | grep -c '^push=')" -ne 1 ]; then
+    fail "$desc: expected exactly one push= line, got: $OUT"
+    return
+  fi
+  sorted_got="$(printf '%s\n' "$OUT" | LC_ALL=C sort)"
+  sorted_want="$(printf '%s\n' "$want_out" | LC_ALL=C sort)"
+  if [ "$sorted_got" != "$sorted_want" ]; then
+    got="$OUT"
+    fail "$desc: lines mismatch
+--- expected (any order) ---
 $want_out
 --- actual ---
-$OUT"
+$got"
     return
   fi
   ok "$desc"
