@@ -165,6 +165,15 @@ pub fn sha256_hex(value: &str) -> String {
     out
 }
 
+/// Random URL-safe secret, 32 bytes rendered as base64url without padding (43
+/// characters). Used for the session token and per-session CSRF secret
+/// (`§6.3`): both are stored hashed/session-bound and never logged.
+pub fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    fill_random(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 /// `blake3(value)` as lowercase hex — `api_key_fingerprint` (`§6.1`).
 pub fn blake3_hex(value: &str) -> String {
     blake3::hash(value.as_bytes()).to_hex().to_string()
@@ -411,6 +420,17 @@ mod tests {
         let b = hash_secret("same").unwrap();
         assert_ne!(a, b);
         assert!(verify_secret(&a, "same") && verify_secret(&b, "same"));
+    }
+
+    #[test]
+    fn random_tokens_are_url_safe_and_unique() {
+        let a = random_token();
+        let b = random_token();
+        assert_eq!(a.len(), 43, "32 bytes base64url, no padding: {a}");
+        assert_ne!(a, b);
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     }
 
     #[test]

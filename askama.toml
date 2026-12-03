@@ -1,0 +1,4 @@
+# Askama template root (`docs/spec.md §2`): templates live beside the code, are
+# compiled into the binary, and need no runtime directory or frontend build.
+[general]
+dirs = ["src/templates"]

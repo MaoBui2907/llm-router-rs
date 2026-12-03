@@ -1,0 +1,482 @@
+//! `/models` contract: alias CRUD, prices, toggle and archive
+//! (`docs/schema.md §4`, T2 scope).
+//!
+//! Prices are micro-USD per 1M tokens and are the only input to billing, so the
+//! tests check the stored integers rather than the rendered strings: a rounding
+//! or formatting bug in a template must not be able to change what a request
+//! costs.
+
+mod common;
+
+use common::*;
+
+async fn seed_provider(browser: &mut Browser, harness: &Harness, name: &str) -> i64 {
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", name),
+                ("display_name", name),
+                ("base_url", "https://api.deepseek.com/v1"),
+                ("api_key", UPSTREAM_KEY),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1")
+        .bind(name)
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap()
+}
+
+/// One stored alias, as billing will read it.
+#[derive(Debug, sqlx::FromRow)]
+struct StoredAlias {
+    id: i64,
+    #[allow(dead_code)]
+    alias: String,
+    provider_id: i64,
+    upstream_model: String,
+    price_in: i64,
+    price_cached_in: Option<i64>,
+    price_out: i64,
+    context_window: Option<i64>,
+    enabled: i64,
+    archived_at: Option<i64>,
+}
+
+/// Create an alias with the minimal valid field set.
+async fn create_alias(browser: &mut Browser, csrf: &str, provider_id: i64, alias: &str) -> Reply {
+    browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", alias),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", csrf),
+            ],
+        )
+        .await
+}
+
+async fn stored_alias(harness: &Harness, alias: &str) -> StoredAlias {
+    sqlx::query_as::<_, StoredAlias>(
+        "SELECT id, alias, provider_id, upstream_model, price_in_micro_per_mtok AS price_in, \
+                price_cached_in_micro_per_mtok AS price_cached_in, \
+                price_out_micro_per_mtok AS price_out, context_window, enabled, archived_at \
+           FROM model_alias WHERE alias = ?1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(alias)
+    .fetch_one(&harness.state.pool)
+    .await
+    .expect("alias row exists")
+}
+
+#[tokio::test]
+async fn creating_an_alias_stores_the_three_prices_and_renders_them() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let reply = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_cached_in", "20000"),
+                ("price_out", "800000"),
+                ("context_window", "65536"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.location.as_deref(), Some("/models?ok=alias_created"));
+
+    let row = stored_alias(&harness, "ds-flash").await;
+    assert_eq!(row.provider_id, provider_id);
+    assert_eq!(row.upstream_model, "deepseek-chat");
+    assert_eq!(row.price_in, 200_000);
+    assert_eq!(row.price_cached_in, Some(20_000));
+    assert_eq!(row.price_out, 800_000);
+    assert_eq!(row.context_window, Some(65_536));
+    assert_eq!(row.enabled, 1);
+
+    let page = browser.get("/models").await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("ds-flash"));
+    assert!(page.body.contains("deepseek-chat"));
+    assert!(
+        page.body.contains("0.2"),
+        "price input rendered as USD/Mtok"
+    );
+    assert!(page.body.contains("0.02"), "cached price rendered");
+    assert!(page.body.contains("0.8"), "price output rendered");
+    assert!(page.body.contains("65536"));
+    assert!(page.body.contains("phục vụ"));
+    assert!(
+        !page.body.contains(UPSTREAM_KEY),
+        "no upstream key on /models"
+    );
+}
+
+/// `NULL` and `0` mean different things for the cached price and both must
+/// survive a round trip through the form.
+#[tokio::test]
+async fn empty_cached_price_stays_null_and_zero_stays_zero() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    for (alias, cached, expected) in [("ds-null", "", None), ("ds-zero", "0", Some(0))] {
+        let csrf = browser.csrf("/models/new").await;
+        let reply = browser
+            .post_form(
+                "/models",
+                &[
+                    ("alias", alias),
+                    ("provider_id", &provider_id.to_string()),
+                    ("upstream_model", "deepseek-chat"),
+                    ("price_in", "200000"),
+                    ("price_cached_in", cached),
+                    ("price_out", "800000"),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 302, "{alias}: {}", reply.body);
+        assert_eq!(
+            stored_alias(&harness, alias).await.price_cached_in,
+            expected
+        );
+    }
+
+    let page = browser.get("/models").await;
+    assert!(
+        page.body.contains("— (bằng giá input)"),
+        "NULL is explained"
+    );
+    assert!(
+        page.body.contains("0 (miễn phí)"),
+        "explicit zero is explained"
+    );
+
+    // Editing with the field empty again keeps NULL (does not silently become 0).
+    let null_alias = stored_alias(&harness, "ds-null").await;
+    let csrf = browser.csrf(&format!("/models/{}", null_alias.id)).await;
+    let reply = browser
+        .post_form(
+            &format!("/models/{}", null_alias.id),
+            &[
+                ("alias", "ds-null"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "300000"),
+                ("price_cached_in", ""),
+                ("price_out", "900000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let updated = stored_alias(&harness, "ds-null").await;
+    assert_eq!(updated.price_cached_in, None);
+    assert_eq!(updated.price_in, 300_000);
+}
+
+#[tokio::test]
+async fn duplicate_live_alias_is_rejected_but_reusable_after_archive() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let first = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
+    assert_eq!(first.status, 302, "{}", first.body);
+
+    let csrf = browser.csrf("/models/new").await;
+    let second = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
+    assert_eq!(second.status, 400, "a live duplicate must be refused");
+    assert!(
+        second.body.contains("đã tồn tại"),
+        "the message must explain: {}",
+        second.body
+    );
+
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+    let csrf = browser.csrf("/models").await;
+    let archived = browser
+        .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(archived.status, 302, "{}", archived.body);
+
+    let csrf = browser.csrf("/models/new").await;
+    let third = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
+    assert_eq!(
+        third.status, 302,
+        "after archive the name is free again: {}",
+        third.body
+    );
+}
+
+#[tokio::test]
+async fn toggle_flips_the_alias_and_the_list_reflects_provider_state() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-pro"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "550000"),
+                ("price_out", "2190000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    let alias_id = stored_alias(&harness, "ds-pro").await.id;
+
+    let csrf = browser.csrf("/models").await;
+    let reply = browser
+        .post_form(&format!("/models/{alias_id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(stored_alias(&harness, "ds-pro").await.enabled, 0);
+    let page = browser.get("/models").await;
+    assert!(page.body.contains(">tắt<") || page.body.contains("tắt"));
+
+    // Toggling the provider off makes the alias non-routable while still enabled.
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{provider_id}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let csrf = browser.csrf("/models").await;
+    browser
+        .post_form(&format!("/models/{alias_id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    let page = browser.get("/models").await;
+    assert!(
+        page.body.contains("provider đang tắt"),
+        "the list must not claim a disabled provider serves traffic: {}",
+        page.body
+    );
+}
+
+#[tokio::test]
+async fn alias_can_move_to_another_provider_and_prices_are_required() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let deepseek = seed_provider(&mut browser, &harness, "deepseek").await;
+    let other = seed_provider(&mut browser, &harness, "openrouter").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &deepseek.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+
+    // A missing output price is rejected (it is the only mandatory cost input a
+    // form can silently omit).
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}"),
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &other.to_string()),
+                ("upstream_model", "deepseek/deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(reply.body.contains("Giá output"), "{}", reply.body);
+    assert_eq!(
+        stored_alias(&harness, "ds-flash").await.provider_id,
+        deepseek,
+        "a rejected edit must not partially apply"
+    );
+
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let moved = browser
+        .post_form(
+            &format!("/models/{alias_id}"),
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &other.to_string()),
+                ("upstream_model", "deepseek/deepseek-chat"),
+                ("price_in", "250000"),
+                ("price_cached_in", "25000"),
+                ("price_out", "900000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(moved.status, 302, "{}", moved.body);
+    let row = stored_alias(&harness, "ds-flash").await;
+    assert_eq!(row.provider_id, other);
+    assert_eq!(row.upstream_model, "deepseek/deepseek-chat");
+    assert_eq!(row.price_in, 250_000);
+}
+
+#[tokio::test]
+async fn alias_requires_a_live_provider() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    // Archive the provider (no aliases yet), then try to create one on it.
+    let csrf = browser.csrf("/providers").await;
+    let archived = browser
+        .post_form(
+            &format!("/providers/{provider_id}/archive"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(archived.status, 302, "{}", archived.body);
+
+    let csrf = browser.csrf("/models/new").await;
+    let reply = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(reply.body.contains("archive"), "{}", reply.body);
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+/// Prices above the DDL bound are refused by the form, so an operator never sees
+/// a raw SQL constraint error (T3 AC-10 relies on that bound).
+#[tokio::test]
+async fn out_of_range_prices_are_rejected_by_the_form() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+    let csrf = browser.csrf("/models/new").await;
+
+    for (price_in, price_out, expected) in [
+        ("1000000001", "800000", "tối đa"),
+        ("-1", "800000", "không được âm"),
+        ("200000", "abc", "số nguyên"),
+    ] {
+        let reply = browser
+            .post_form(
+                "/models",
+                &[
+                    ("alias", "ds-flash"),
+                    ("provider_id", &provider_id.to_string()),
+                    ("upstream_model", "deepseek-chat"),
+                    ("price_in", price_in),
+                    ("price_out", price_out),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 400, "{price_in}/{price_out}");
+        assert!(
+            reply.body.contains(expected),
+            "{price_in}/{price_out}: expected '{expected}' in {}",
+            reply.body
+        );
+    }
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+
+    let csrf = browser.csrf("/models").await;
+    let reply = browser
+        .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302);
+    assert!(stored_alias(&harness, "ds-flash")
+        .await
+        .archived_at
+        .is_some());
+
+    let page = browser.get("/models").await;
+    assert!(!page.body.contains("ds-flash"), "archived alias is hidden");
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 1, "the row survives for usage history");
+
+    // Archiving twice is a 404, not a silent success.
+    let csrf = browser.csrf("/models").await;
+    let again = browser
+        .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(again.status, 404);
+}

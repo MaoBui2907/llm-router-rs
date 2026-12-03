@@ -43,6 +43,22 @@ pub const EXPECTED_TABLES: [&str; 8] = [
 /// Views `migrations/0001_init.sql` must create (AC-3).
 pub const EXPECTED_VIEWS: [&str; 1] = ["v_usage_daily"];
 
+/// Versions of the migrations embedded in this binary, ascending.
+///
+/// Tests assert against this instead of a literal `vec![1]`: adding a migration
+/// (`0002_provider_auth_kind.sql`) must not require editing three assertions,
+/// and the invariant worth testing is "boot applied exactly what is embedded",
+/// not "there is one migration".
+pub fn embedded_migration_versions() -> Vec<i64> {
+    let mut versions: Vec<i64> = sqlx::migrate!("./migrations")
+        .migrations
+        .iter()
+        .map(|m| m.version)
+        .collect();
+    versions.sort_unstable();
+    versions
+}
+
 /// Build connect options with the pragmas the spec mandates.
 ///
 /// `create_if_missing` is on: a fresh volume must boot without a manual
@@ -226,7 +242,10 @@ mod tests {
         assert_eq!(tables, EXPECTED_TABLES.to_vec(), "AC-3: 8 tables");
 
         assert_eq!(views(&pool).await.unwrap(), EXPECTED_VIEWS.to_vec());
-        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1]);
+        assert_eq!(
+            applied_migrations(&pool).await.unwrap(),
+            embedded_migration_versions()
+        );
 
         close(pool, Duration::from_secs(5)).await;
     }
@@ -242,7 +261,10 @@ mod tests {
         }
         // Second boot on the same file, as AC-3 requires.
         let pool = open_and_migrate(&path).await.unwrap();
-        assert_eq!(applied_migrations(&pool).await.unwrap(), vec![1]);
+        assert_eq!(
+            applied_migrations(&pool).await.unwrap(),
+            embedded_migration_versions()
+        );
         assert_eq!(tables(&pool).await.unwrap().len(), EXPECTED_TABLES.len());
         close(pool, Duration::from_secs(5)).await;
     }

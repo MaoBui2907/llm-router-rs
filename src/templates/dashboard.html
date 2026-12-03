@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Tổng quan{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Tổng quan</h1>
+    <p class="lede">Trạng thái cấu hình hiện tại. Bảng usage/chi phí, quota và key sẽ có ở các bước tiếp theo.</p>
+  </div>
+</div>
+
+<div class="grid-3">
+  <div class="card">
+    <div class="dl">
+      <dt>Provider đang hoạt động</dt>
+      <dd><strong>{{ providers_live }}</strong> (bật: {{ providers_enabled }})</dd>
+    </div>
+  </div>
+  <div class="card">
+    <div class="dl">
+      <dt>Model alias</dt>
+      <dd><strong>{{ aliases_live }}</strong></dd>
+    </div>
+  </div>
+  <div class="card">
+    <div class="dl">
+      <dt>Proxy</dt>
+      <dd class="mono">/v1/chat/completions</dd>
+    </div>
+  </div>
+</div>
+
+<h2>Bắt đầu</h2>
+<div class="card">
+  <ol class="lede">
+    <li>Thêm <a href="/providers/new">provider</a>: base URL + key upstream (key được mã hoá at-rest, chỉ hiện lại 4 ký tự cuối).</li>
+    <li>Thêm <a href="/models/new">model alias</a>: tên client gửi, model upstream, ba mức giá micro-USD / 1M token.</li>
+    <li>Dùng nút <em>Test kết nối</em> ở trang provider để kiểm tra base URL + key trước khi phát key cho client.</li>
+  </ol>
+</div>
+{% endblock %}

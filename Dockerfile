@@ -30,8 +30,14 @@ RUN mkdir -p src \
 
 COPY src ./src
 COPY migrations ./migrations
-# `sqlx::migrate!` reads migrations/ at compile time; touching a source file
-# guarantees the real build does not reuse the stub artifacts.
+# `sqlx::migrate!` reads migrations/ at compile time **and** `askama.toml` tells
+# askama where the templates live. Both are compile-time inputs, so both have to
+# be in the build context: without `askama.toml` askama falls back to
+# `./templates` and the build dies with `template "models/list.html" not found`
+# (CI job `docker compose up`).
+COPY askama.toml ./
+# Touching a source file guarantees the real build does not reuse the stub
+# artifacts built for the dependency layer above.
 RUN touch src/main.rs src/lib.rs \
     && cargo build --release --locked
 

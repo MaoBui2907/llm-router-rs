@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ status }} · {{ title }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <main class="narrow">
+    <div class="card">
+      <h1>{{ title }}</h1>
+      <p class="lede">{{ message }}</p>
+      <p class="footnote">Mã lỗi HTTP {{ status }}.</p>
+      <div class="actions">
+        <a class="button secondary" href="/">Về tổng quan</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
