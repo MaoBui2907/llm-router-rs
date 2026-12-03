@@ -96,6 +96,83 @@ phải trỏ qua `host.docker.internal`:
 Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
 `http://localhost:11434/v1` — sửa lại thành `host.docker.internal` khi chạy bằng Docker.
 
+## Deploy từ GHCR
+
+Mỗi lần CI xanh trên `main`, workflow `.github/workflows/cd.yml` build và push image lên
+`ghcr.io/maobui2907/llm-router-rs`. Đây **không** phải auto-deploy: không SSH, không secret deploy —
+mỗi lần push chỉ để lại một image sẵn sàng để bạn pull về bằng tay.
+
+### Tag scheme
+
+| Tag | Khi nào được tạo | Dùng để |
+|---|---|---|
+| `sha-<12 hex>` | mọi commit có CI xanh trên chính repo này | **pin/rollback** — bất biến; label `org.opencontainers.image.revision` giữ full SHA |
+| `main`, `latest` | commit đó là tip của `origin/main` | chạy bản mới nhất của main |
+| `X.Y.Z`, `X.Y` | push tag `vX.Y.Z` trỏ đúng commit đó | bản release; tag release **không** bao giờ nhận `latest` |
+
+Push lên nhánh khác `main`, hoặc tag không phải `vX.Y.Z` (`v1.2`, `vtest`): chỉ sinh tag
+`sha-*` và **không push** — tránh đốt quota storage 500 MB của GHCR private.
+
+### Pull trên host
+
+Package là private, nên host cần một PAT (classic) tên **`GHCR_TOKEN`** với scope `read:packages`:
+
+```bash
+# tên biến là GHCR_TOKEN; giá trị lấy từ GitHub → Settings → Developer settings. Không commit.
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+Chọn image qua `ROUTER_IMAGE` (compose đọc biến này, mặc định `llm-router:dev` khi không set):
+
+```bash
+export ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:main
+docker compose pull
+docker compose up -d
+```
+
+Đặt `ROUTER_IMAGE` trong shell (hoặc unit systemd) là đủ. **Không** đặt trong `.env`: file đó là
+`env_file` của container, thêm biến vào là thay đổi bề mặt env của process đang chạy.
+
+### Rollback
+
+Rollback = chạy lại một `sha-*` cũ; không rebuild, không cần tag mới:
+
+```bash
+gh run list --workflow=CD --limit 5   # tìm run của bản đang tốt
+gh run view <run-id>                  # xem tag + digest của lần push đó
+export ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:sha-<12 hex cũ>
+docker compose pull && docker compose up -d
+```
+
+DB SQLite trong `./data` giữ nguyên khi đổi tag. Migration đã chạy bởi bản mới vẫn nằm trong DB —
+rollback về bản cũ hơn schema hiện tại chỉ an toàn khi bản mới không đổi schema.
+
+### Kiến trúc: chỉ `linux/amd64`
+
+Image hiện build **một kiến trúc duy nhất** là `linux/amd64`. Host x86_64 (gần như mọi VPS/
+server Docker) không bị ảnh hưởng; **arm64 là gap đã biết** — Apple Silicon, Ampere, Graviton
+chưa pull được image này (Docker sẽ báo `no matching manifest for linux/arm64`).
+
+Lý do: build release Rust dưới QEMU arm64 chậm khoảng 10× (40–60 phút mỗi lần push `main`). Cách mở
+rộng khi thực sự cần: thêm job build native trên `ubuntu-24.04-arm`, push bằng
+`--provenance=false --output type=image,push-by-digest=true`, rồi merge manifest bằng
+`docker buildx imagetools create`.
+
+### Retention
+
+Job `prune` chạy ngay sau mỗi lần push: chỉ giữ **5** version `sha-*` mới nhất, xoá phần cũ hơn.
+Version mang tag `main`, `latest`, `X.Y.Z`, `X.Y` **không bao giờ** bị xoá — nên `latest` luôn trỏ
+tới một image còn tồn tại. Số 5 đổi được qua `KEEP` trong `cd.yml` (env của workflow, không phải env
+của container).
+
+Dung lượng thực tế: **chưa có số đo** — CD chưa chạy trên `main` lần nào, nên chưa có gì trong
+registry để đo. Số đo thật (kèm sha của lần push được đo) sẽ được ghi vào đây ngay sau lần push
+`main` đầu tiên.
+
+> **Trung thực về độ chín:** image build từ `main` là **bản dev**, chưa phải bản production. Nó
+> chỉ thành bản production khi T7 (QA gate end-to-end) xong. Dùng cho môi trường thử nghiệm thì
+> được; đừng coi `:latest` hôm nay là bản đã nghiệm thu.
+
 ## License
 
 MIT — xem [`LICENSE`](LICENSE). Không chứa code từ repo AGPL/GPL; các repo tham chiếu chỉ dùng để học ý tưởng thiết kế.
