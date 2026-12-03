@@ -85,6 +85,16 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 
 Admin panel **không** có endpoint JSON công khai; htmx dùng lại chính các route trên với header `HX-Request: true` và trả fragment HTML.
 
+Chi tiết hành vi của các trang vận hành:
+
+- `/` (dashboard): bảng 14 ngày gần nhất đọc `v_usage_daily`, **luôn đủ 14 dòng** (ngày không có request hiển thị 0), cộng badge `requests_missing_usage` / `requests_failed`, top 5 key theo cost trong cửa sổ đó, và trạng thái provider.
+- `/usage`: lọc theo `from`/`to` (ngày UTC `YYYY-MM-DD`), `key` (id), `alias`, `outcome` (`ok|upstream_error|client_error|missing_usage`), `stream` (`0|1`), `missing` (`1`); sai định dạng → **400**, không im lặng trả bảng rỗng. Phân trang **cursor** `(ts, id)` giảm dần chứ không `OFFSET`, nên request mới chen vào giữa lúc đang xem không làm lặp hay mất dòng; `limit` mặc định 50, tối đa 200.
+- `/usage/export.csv`: cùng bộ lọc, stream qua kênh có backpressure theo lô 1000 dòng → bộ nhớ không tăng theo số dòng; header cột trùng tên cột `usage_log` (`request_id`, `ts`, `key_label`, `alias`, `provider_name`, `upstream_model`, `outcome`, `stream`, `status_code`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cost_micro_usd`, `latency_ms`, `ttft_ms`, `usage_source`), giá trị chứa `,`/`"`/xuống dòng được quote theo RFC 4180.
+- `/settings`: ba giá trị trên; validate **toàn bộ** trước khi ghi (sai → 400 + form giữ giá trị vừa nhập, không ghi gì). `warn_ratio_default` là ngưỡng cảnh báo mặc định toàn cục; ngưỡng hiệu lực của một request là **min(global, `client_key.warn_ratio_pct`)** để cảnh báo không bao giờ trễ hơn giá trị chặt hơn.
+- `/sessions`: `token_hash` chỉ hiện rút gọn để làm khoá form revoke; thu hồi phiên đang dùng → xoá cookie và về `/login`.
+- Số câu lệnh DB mỗi lần load là **hằng số** (không N+1): `/usage` 3 câu cho dữ liệu trang + 1 câu đọc phiên của middleware; dashboard 5 + 1. Đo bằng test `tests/usage_query_budget.rs` (đếm event `sqlx::query` qua `tracing`).
+- Job dọn chạy **trong process** (không cron): mỗi 15 phút xoá `admin_session` hết hạn; retention `usage_log` chạy tối đa một lần mỗi ngày UTC theo `setting.usage_retention_days`, xoá theo lô 5000 dòng, **không** đụng `quota_window` (tổng đã chốt của kỳ vẫn còn sau khi chi tiết bị dọn).
+
 ## 3. Mã lỗi
 
 Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):

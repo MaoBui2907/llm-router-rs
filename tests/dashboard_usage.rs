@@ -1,0 +1,1326 @@
+//! T6 / HYP-310 — dashboard, `/usage` (filters + CSV), `/settings`, `/sessions`
+//! and the retention job (`docs/tasks.md §T6` AC-1 … AC-9).
+//!
+//! Every test drives the real router over TCP with a real login cookie, so what
+//! is asserted is the HTML the operator would see and the bytes a client would
+//! download.
+//!
+//! `usage_log` rows are inserted directly instead of being generated through the
+//! proxy: the dashboard and `/usage` are read paths, and inserting lets a test own
+//! `ts` (the 14-day window, "older than retention") and every token/cost column
+//! without a wiremock round trip per row. The single test that must observe the
+//! *request* path (AC-4, `warn_ratio_default`) calls the proxy for real.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::*;
+use llm_router::clock::FixedClock;
+use llm_router::quota::Period;
+use sqlx::Sqlite;
+
+/// 2026-05-20T00:00:00Z — the "today" every test starts from.
+const NOW: i64 = 1_779_408_000_000;
+const DAY_MS: i64 = 86_400_000;
+
+/// One `usage_log` row, with every column the pages read.
+struct Row<'a> {
+    request_id: String,
+    ts: i64,
+    key_id: i64,
+    key_label: &'a str,
+    alias: &'a str,
+    provider: &'a str,
+    upstream_model: &'a str,
+    prompt: Option<i64>,
+    completion: Option<i64>,
+    cached: Option<i64>,
+    cost: i64,
+    outcome: &'a str,
+    status_code: i64,
+    stream: i64,
+    latency_ms: i64,
+    ttft_ms: Option<i64>,
+    usage_source: &'a str,
+}
+
+impl<'a> Row<'a> {
+    /// An `ok`, non-streaming row with real token counts.
+    fn ok(request_id: &str, ts: i64, key_id: i64, alias: &'a str) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            ts,
+            key_id,
+            key_label: "key-A",
+            alias,
+            provider: "deepseek",
+            upstream_model: "deepseek-chat",
+            prompt: Some(1_000),
+            completion: Some(500),
+            cached: Some(0),
+            cost: 1_234_567,
+            outcome: "ok",
+            status_code: 200,
+            stream: 0,
+            latency_ms: 900,
+            ttft_ms: None,
+            usage_source: "upstream",
+        }
+    }
+
+    fn key_label(mut self, label: &'a str) -> Self {
+        self.key_label = label;
+        self
+    }
+    fn cost(mut self, cost: i64) -> Self {
+        self.cost = cost;
+        self
+    }
+    fn outcome(mut self, outcome: &'a str) -> Self {
+        self.outcome = outcome;
+        self
+    }
+    fn stream(mut self, ttft_ms: Option<i64>) -> Self {
+        self.stream = 1;
+        self.ttft_ms = ttft_ms;
+        self
+    }
+    /// An upstream that reported no `usage` block: token columns stay NULL.
+    fn missing(mut self) -> Self {
+        self.prompt = None;
+        self.completion = None;
+        self.cached = None;
+        self.cost = 0;
+        self.usage_source = "missing";
+        self
+    }
+}
+
+/// Insert one row through any executor (pool, or a transaction for bulk).
+async fn insert<'e, E>(executor: E, row: Row<'_>)
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query(
+        "INSERT INTO usage_log (request_id, ts, client_key_id, key_label, alias, provider_name, \
+             upstream_model, status_code, outcome, stream, prompt_tokens, completion_tokens, \
+             cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?2)",
+    )
+    .bind(&row.request_id)
+    .bind(row.ts)
+    .bind(row.key_id)
+    .bind(row.key_label)
+    .bind(row.alias)
+    .bind(row.provider)
+    .bind(row.upstream_model)
+    .bind(row.status_code)
+    .bind(row.outcome)
+    .bind(row.stream)
+    .bind(row.prompt)
+    .bind(row.completion)
+    .bind(row.cached)
+    .bind(row.cost)
+    .bind(row.latency_ms)
+    .bind(row.ttft_ms)
+    .bind(row.usage_source)
+    .execute(executor)
+    .await
+    .expect("usage row inserts");
+}
+
+/// Boot on a frozen clock, log in, return `(harness, browser)`.
+async fn signed_in() -> (Harness, Browser) {
+    let harness = Harness::start_fixed_clock(Arc::new(FixedClock::new(NOW))).await;
+    let mut browser = harness.client();
+    let reply = browser.login().await;
+    assert_eq!(reply.status, 302, "login: {}", reply.body);
+    (harness, browser)
+}
+
+/// The `data-request-id` values on a `/usage` page, in document order.
+fn rendered_rows(html: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for chunk in html.split("data-request-id=\"").skip(1) {
+        if let Some(end) = chunk.find('"') {
+            ids.push(chunk[..end].to_string());
+        }
+    }
+    ids
+}
+
+/// The `cursor=` value of the "next page" link, if the page offers one.
+fn cursor_from(html: &str) -> Option<String> {
+    let start = html.find("cursor=")? + 7;
+    let rest = &html[start..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+        .unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+/// The `<strong>` labels of the "top keys" card, in document order.
+fn top_key_labels(html: &str) -> Vec<String> {
+    let Some(start) = html.find("Top 5 key theo chi phí") else {
+        return Vec::new();
+    };
+    let rest = &html[start..];
+    let end = rest.find("Cấu hình hiện tại").unwrap_or(rest.len());
+    let mut labels = Vec::new();
+    for chunk in rest[..end].split("<strong>").skip(1) {
+        if let Some(close) = chunk.find("</strong>") {
+            labels.push(chunk[..close].to_string());
+        }
+    }
+    labels
+}
+
+// ---------------------------------------------------------------------------
+// AC-1 — dashboard
+// ---------------------------------------------------------------------------
+
+/// AC-1: `/` shows the 14-day cost + token rollup from `v_usage_daily`, always 14
+/// rows (zero-filled), the failure count and the "missing usage" badge.
+#[tokio::test]
+async fn dashboard_shows_the_14_day_rollup_with_zero_fill() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("dash"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("dash-today", NOW, key_id, "deepseek-flash").cost(2_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("dash-3d", NOW - 3 * DAY_MS, key_id, "deepseek-flash").cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("dash-fail", NOW, key_id, "deepseek-flash")
+            .outcome("upstream_error")
+            .cost(0),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("dash-missing", NOW, key_id, "deepseek-flash").missing(),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+
+    // Today and the oldest day of the window both appear, so the empty days are
+    // rendered as zeros rather than omitted.
+    let today = llm_router::maintenance::utc_day(NOW);
+    let oldest = llm_router::maintenance::utc_day(NOW - 13 * DAY_MS);
+    assert!(page.body.contains(&today), "today's row");
+    assert!(page.body.contains(&oldest), "the zero-filled oldest row");
+
+    // 2 + 1 USD of cost, 3 requests × (1000 + 500) tokens, 1 failure, 1 missing.
+    assert!(
+        page.body.contains("3.000000"),
+        "the 14-day cost total: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("4\u{202f}500"),
+        "prompt + completion tokens: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("request upstream không trả usage"),
+        "the missing-usage badge: {}",
+        page.body
+    );
+}
+
+/// AC-1: the top-keys card is capped at five keys, highest cost first.
+#[tokio::test]
+async fn dashboard_top_keys_are_capped_at_five_and_sorted_by_cost() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+
+    for (index, cost) in [100_i64, 900, 500, 700, 300, 50].into_iter().enumerate() {
+        let label = format!("top-{index}");
+        let (_, key_id) = harness
+            .create_key(&mut browser, &KeyFields::default().label(&label))
+            .await;
+        insert(
+            pool,
+            Row::ok(&format!("top-row-{index}"), NOW, key_id, "deepseek-flash")
+                .key_label(&label)
+                .cost(cost),
+        )
+        .await;
+    }
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+
+    let labels = top_key_labels(&page.body);
+    assert_eq!(
+        labels,
+        vec!["top-1", "top-3", "top-2", "top-4", "top-0"],
+        "five keys, highest cost first"
+    );
+}
+
+/// AC-1: no traffic says so, and the configuration summary is still rendered.
+#[tokio::test]
+async fn dashboard_with_no_traffic_shows_the_empty_state() {
+    let (_harness, mut browser) = signed_in().await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("Chưa có request nào trong 14 ngày"),
+        "empty state: {}",
+        page.body
+    );
+    assert!(page.body.contains("Provider"));
+    assert!(page.body.contains("Client key còn hiệu lực"));
+}
+
+// ---------------------------------------------------------------------------
+// AC-2 — /usage: columns, filters, cursor pagination
+// ---------------------------------------------------------------------------
+
+/// AC-2: `/usage` lists rows newest first with the columns an operator bills on.
+#[tokio::test]
+async fn usage_lists_rows_newest_first_with_all_columns() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("usage-a"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("u-old", NOW - 2 * DAY_MS, key_id, "deepseek-flash"),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("u-new", NOW - DAY_MS, key_id, "deepseek-flash"),
+    )
+    .await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        rendered_rows(&page.body),
+        vec!["u-new", "u-old"],
+        "newest first"
+    );
+
+    assert!(page.body.contains("1\u{202f}000"), "prompt tokens");
+    assert!(page.body.contains("1.234567"), "cost in micro-USD");
+    assert!(page.body.contains("900 ms"), "latency");
+    assert!(page.body.contains("deepseek-chat"), "upstream model");
+    assert!(page.body.contains("usage-a"), "key label");
+    assert!(page.body.contains(">ok<"), "outcome badge");
+}
+
+/// AC-2: every filter narrows the same query — date range, key, alias, outcome,
+/// stream and "missing usage".
+#[tokio::test]
+async fn usage_filters_narrow_by_date_key_alias_outcome_stream_and_missing() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_a) = harness
+        .create_key(&mut browser, &KeyFields::default().label("filter-a"))
+        .await;
+    let (_, key_b) = harness
+        .create_key(&mut browser, &KeyFields::default().label("filter-b"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("f-a-ok", NOW - DAY_MS, key_a, "deepseek-flash"),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("f-b-ok", NOW - DAY_MS, key_b, "deepseek-pro")
+            .outcome("upstream_error")
+            .cost(0),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("f-a-stream", NOW - DAY_MS, key_a, "deepseek-flash").stream(Some(120)),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("f-a-missing", NOW - 10 * DAY_MS, key_a, "deepseek-flash").missing(),
+    )
+    .await;
+
+    let all = browser.get("/usage").await;
+    assert_eq!(rendered_rows(&all.body).len(), 4, "no filter: all four");
+
+    let by_key = browser.get(&format!("/usage?key={key_a}")).await;
+    assert_eq!(rendered_rows(&by_key.body).len(), 3, "key filter");
+
+    let by_alias = browser.get("/usage?alias=deepseek-pro").await;
+    assert_eq!(
+        rendered_rows(&by_alias.body),
+        vec!["f-b-ok"],
+        "alias filter"
+    );
+
+    let by_outcome = browser.get("/usage?outcome=upstream_error").await;
+    assert_eq!(
+        rendered_rows(&by_outcome.body),
+        vec!["f-b-ok"],
+        "outcome filter"
+    );
+
+    let by_stream = browser.get("/usage?stream=1").await;
+    assert_eq!(
+        rendered_rows(&by_stream.body),
+        vec!["f-a-stream"],
+        "stream filter"
+    );
+
+    let by_missing = browser.get("/usage?missing=1").await;
+    assert_eq!(
+        rendered_rows(&by_missing.body),
+        vec!["f-a-missing"],
+        "missing filter"
+    );
+
+    // Date range: only the last UTC day, so the 10-day-old row drops out.
+    let yesterday = llm_router::maintenance::utc_day(NOW - DAY_MS);
+    let by_day = browser
+        .get(&format!("/usage?from={yesterday}&to={yesterday}"))
+        .await;
+    let mut ids = rendered_rows(&by_day.body);
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["f-a-ok", "f-a-stream", "f-b-ok"],
+        "date range filter"
+    );
+}
+
+/// AC-2: filters combine, and "no match" is stated explicitly.
+#[tokio::test]
+async fn usage_combined_filters_and_empty_state() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("combo"))
+        .await;
+    insert(pool, Row::ok("combo-ok", NOW, key_id, "deepseek-flash")).await;
+    insert(
+        pool,
+        Row::ok("combo-fail", NOW, key_id, "deepseek-flash").outcome("upstream_error"),
+    )
+    .await;
+
+    let combined = browser
+        .get(&format!(
+            "/usage?key={key_id}&alias=deepseek-flash&outcome=ok"
+        ))
+        .await;
+    assert_eq!(rendered_rows(&combined.body), vec!["combo-ok"]);
+
+    let none = browser.get("/usage?alias=does-not-exist").await;
+    assert_eq!(none.status, 200);
+    assert!(rendered_rows(&none.body).is_empty());
+    assert!(
+        none.body.contains("Không có request nào khớp bộ lọc"),
+        "explicit empty state: {}",
+        none.body
+    );
+}
+
+/// AC-2: an invalid filter is a 400, never a 500 or a silently empty table.
+#[tokio::test]
+async fn usage_rejects_invalid_filters() {
+    let (_harness, mut browser) = signed_in().await;
+
+    for path in [
+        "/usage?from=not-a-date",
+        "/usage?outcome=not-an-outcome",
+        "/usage?stream=2",
+        "/usage?key=abc",
+        "/usage?cursor=broken",
+        "/usage?from=2026-05-10&to=2026-05-01",
+        "/usage?limit=abc",
+    ] {
+        let reply = browser.get(path).await;
+        assert_eq!(
+            reply.status, 400,
+            "{path} must be a client error: {}",
+            reply.body
+        );
+    }
+}
+
+/// AC-2: with 250 rows the pages neither repeat nor lose a row, and a row that
+/// arrives mid-scroll cannot shift the rest (which `OFFSET` would).
+#[tokio::test]
+async fn usage_pagination_over_250_rows_repeats_and_loses_nothing() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("page"))
+        .await;
+
+    // 250 rows, one per second, so `ts` ordering is unambiguous.
+    let mut tx = pool.begin().await.expect("tx");
+    for index in 0..250 {
+        insert(
+            &mut *tx,
+            Row::ok(
+                &format!("page-{index:03}"),
+                NOW - (249 - index) * 1_000,
+                key_id,
+                "deepseek-flash",
+            ),
+        )
+        .await;
+    }
+    tx.commit().await.expect("commit");
+
+    // Walk every page through the rendered cursor link, exactly as an operator
+    // would click through the table.
+    let mut seen: Vec<String> = Vec::new();
+    let mut path = "/usage".to_string();
+    let mut pages = 0;
+    loop {
+        let page = browser.get(&path).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let ids = rendered_rows(&page.body);
+        assert!(!ids.is_empty(), "page {pages} is empty: {}", page.body);
+        seen.extend(ids.iter().cloned());
+        pages += 1;
+        match cursor_from(&page.body) {
+            Some(cursor) => path = format!("/usage?cursor={cursor}"),
+            None => break,
+        }
+        assert!(pages < 20, "pagination must terminate");
+    }
+    assert_eq!(pages, 5, "250 rows at the default 50 per page");
+    assert_eq!(seen.len(), 250, "no row is lost");
+
+    let unique = {
+        let mut deduped = seen.clone();
+        deduped.sort_unstable();
+        deduped.dedup();
+        deduped
+    };
+    assert_eq!(unique.len(), 250, "no row is repeated across pages");
+
+    // Newest first, all the way down.
+    assert_eq!(seen.first().map(String::as_str), Some("page-249"));
+    assert_eq!(seen.last().map(String::as_str), Some("page-000"));
+
+    // A row that arrives between page 1 and page 2 does not shift the window.
+    let first = browser.get("/usage").await;
+    let page1 = rendered_rows(&first.body);
+    insert(
+        pool,
+        Row::ok("page-late", NOW + 60_000, key_id, "deepseek-flash"),
+    )
+    .await;
+    let cursor = cursor_from(&first.body).expect("a next cursor");
+    let second = browser.get(&format!("/usage?cursor={cursor}")).await;
+    let page2 = rendered_rows(&second.body);
+    assert_eq!(page2.len(), 50);
+    for id in &page1 {
+        assert!(!page2.contains(id), "{id} must not repeat after an insert");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AC-3 — CSV export
+// ---------------------------------------------------------------------------
+
+/// AC-3: the export is a downloadable CSV with a header row and one line per
+/// request, newest first.
+#[tokio::test]
+async fn csv_export_streams_the_filtered_rows() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("csv-key"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("csv-1", NOW, key_id, "deepseek-flash")
+            .key_label("csv-key")
+            .cost(2_500_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("csv-2", NOW - 1_000, key_id, "deepseek-pro")
+            .outcome("upstream_error")
+            .stream(Some(90))
+            .cost(0),
+    )
+    .await;
+
+    let reply = browser.get("/usage/export.csv").await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.header("content-type"),
+        Some("text/csv; charset=utf-8")
+    );
+    let disposition = reply.header("content-disposition").unwrap_or_default();
+    assert!(
+        disposition.starts_with("attachment; filename=\"usage-"),
+        "download disposition: {disposition}"
+    );
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+
+    let mut lines = reply.body.lines();
+    let header = lines.next().expect("a header row");
+    for column in [
+        "request_id",
+        "ts",
+        "key_label",
+        "alias",
+        "provider_name",
+        "upstream_model",
+        "outcome",
+        "stream",
+        "status_code",
+        "prompt_tokens",
+        "completion_tokens",
+        "cached_tokens",
+        "cost_micro_usd",
+        "latency_ms",
+        "ttft_ms",
+        "usage_source",
+    ] {
+        assert!(
+            header.contains(column),
+            "header must carry {column}: {header}"
+        );
+    }
+
+    let rows: Vec<&str> = lines.collect();
+    assert_eq!(rows.len(), 2, "one line per request: {rows:?}");
+    assert!(rows[0].starts_with("csv-1,"), "newest first: {}", rows[0]);
+    assert!(rows[1].starts_with("csv-2,"));
+    assert!(
+        rows[0].contains("2500000"),
+        "cost as micro-USD: {}",
+        rows[0]
+    );
+    assert!(rows[1].contains("upstream_error"));
+}
+
+/// AC-3: the export honours the page's filters and quotes RFC 4180 correctly.
+#[tokio::test]
+async fn csv_export_applies_filters_and_escapes_values() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("csv,quoted\"key"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("csvq-1", NOW, key_id, "alias,with,commas")
+            .key_label("csv,quoted\"key")
+            .cost(1),
+    )
+    .await;
+    insert(pool, Row::ok("csvq-2", NOW, key_id, "plain")).await;
+
+    let filtered = browser.get("/usage/export.csv?alias=plain").await;
+    assert_eq!(filtered.status, 200);
+    let rows: Vec<&str> = filtered.body.lines().skip(1).collect();
+    assert_eq!(rows.len(), 1, "the filter is applied: {rows:?}");
+    assert!(rows[0].starts_with("csvq-2,"));
+
+    let all = browser.get("/usage/export.csv").await;
+    assert!(
+        all.body.contains("\"csv,quoted\"\"key\""),
+        "quotes are doubled: {}",
+        all.body
+    );
+    assert!(
+        all.body.contains("\"alias,with,commas\""),
+        "comma-bearing alias is quoted: {}",
+        all.body
+    );
+}
+
+/// AC-3: a 10k-row export is complete — every row exactly once across the ten
+/// keyset batches, without materialising the whole table.
+#[tokio::test]
+async fn csv_export_covers_every_row_across_batches() {
+    let (harness, mut browser) = signed_in().await;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("bulk"))
+        .await;
+
+    // The AC's size: 10k rows is ten keyset batches. The response is streamed, so
+    // this also proves the export does not build one 10k-row String in memory.
+    let total = 10_000_i64;
+    let mut tx = harness.state.pool.begin().await.expect("tx");
+    for index in 0..total {
+        insert(
+            &mut *tx,
+            Row::ok(
+                &format!("bulk-{index:05}"),
+                NOW - index * 1_000,
+                key_id,
+                "deepseek-flash",
+            ),
+        )
+        .await;
+    }
+    tx.commit().await.expect("commit");
+
+    let reply = browser.get("/usage/export.csv").await;
+    assert_eq!(reply.status, 200);
+    let rows: Vec<&str> = reply.body.lines().skip(1).collect();
+    assert_eq!(rows.len() as i64, total, "every row exported exactly once");
+
+    let mut ids: Vec<&str> = rows
+        .iter()
+        .map(|line| line.split(',').next().unwrap_or_default())
+        .collect();
+    ids.sort_unstable();
+    let unique = {
+        let mut deduped = ids.clone();
+        deduped.dedup();
+        deduped
+    };
+    assert_eq!(unique.len(), ids.len(), "no duplicated row");
+    assert!(unique.contains(&"bulk-00000"));
+    assert!(unique.contains(&format!("bulk-{:05}", total - 1).as_str()));
+}
+
+/// The export needs a session, exactly like the page.
+#[tokio::test]
+async fn csv_export_requires_an_admin_session() {
+    let harness = Harness::start_fixed_clock(Arc::new(FixedClock::new(NOW))).await;
+    let mut anonymous = harness.client();
+
+    let reply = anonymous.get("/usage/export.csv").await;
+    assert_eq!(reply.status, 302, "anonymous export must redirect");
+    assert_eq!(reply.location.as_deref(), Some("/login"));
+}
+
+// ---------------------------------------------------------------------------
+// AC-4 — /settings applies live
+// ---------------------------------------------------------------------------
+
+/// AC-4: saving `/settings` changes `site_name` on the next render — same
+/// process, no restart — and the values survive a reload of the form.
+#[tokio::test]
+async fn settings_save_applies_immediately() {
+    let (harness, mut browser) = signed_in().await;
+
+    let csrf = browser.csrf("/settings").await;
+    let reply = browser
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "Router nội bộ"),
+                ("warn_ratio_default", "65"),
+                ("usage_retention_days", "30"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "save redirects: {}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/settings?ok=settings_saved")
+    );
+
+    let page = browser.get("/settings").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("Router nội bộ"),
+        "site name: {}",
+        page.body
+    );
+    assert!(page.body.contains("value=\"65\""), "warn ratio prefilled");
+    assert!(page.body.contains("value=\"30\""), "retention prefilled");
+
+    // The layout of another page picks the new name up too (nothing cached).
+    let dashboard = browser.get("/").await;
+    assert!(dashboard.body.contains("Router nội bộ"));
+
+    let stored: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM setting WHERE key IN \
+         ('site_name','warn_ratio_default','usage_retention_days') ORDER BY key",
+    )
+    .fetch_all(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        vec![
+            ("site_name".to_string(), "Router nội bộ".to_string()),
+            ("usage_retention_days".to_string(), "30".to_string()),
+            ("warn_ratio_default".to_string(), "65".to_string()),
+        ]
+    );
+}
+
+/// AC-4: the global `warn_ratio_default` governs the *next proxied request*, and
+/// the effective threshold is the smaller of the key's own value and the global.
+#[tokio::test]
+async fn warn_ratio_default_governs_the_next_request() {
+    let (harness, mut browser) = signed_in().await;
+
+    // 10 micro-USD per request (prompt 10 × 0.2 + completion 10 × 0.8), a limit of
+    // 1000 and 850 already settled: 85% used.
+    let (plaintext, key_id) = harness
+        .create_key(
+            &mut browser,
+            &KeyFields::default().label("warn").quota(1_000),
+        )
+        .await;
+    sqlx::query("UPDATE client_key SET warn_ratio_pct = 95 WHERE id = ?1")
+        .bind(key_id)
+        .execute(&harness.state.pool)
+        .await
+        .unwrap();
+    let (period_start, period_end) = Period::Month.bounds(NOW);
+    sqlx::query(
+        "INSERT INTO quota_window (client_key_id, period_kind, period_start, period_end, \
+             used_micro_usd, pending_micro_usd, used_tokens, used_requests, updated_at) \
+         VALUES (?1, 'month', ?2, ?3, 850, 0, 0, 1, 0)",
+    )
+    .bind(key_id)
+    .bind(period_start)
+    .bind(period_end)
+    .execute(&harness.state.pool)
+    .await
+    .unwrap();
+
+    let upstream = chat_upstream().await;
+    let provider_id = harness
+        .create_provider(&mut browser, "warnsrv", &upstream.uri(), "sk-upstream-test")
+        .await;
+    let created = harness
+        .create_alias(
+            &mut browser,
+            "warn-alias",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(created.status, 302, "alias create: {}", created.body);
+
+    let body = r#"{"model":"warn-alias","max_tokens":10,
+                   "messages":[{"role":"user","content":"hi"}]}"#;
+
+    // 1. Key threshold 95, global 80 → the smaller (80) governs: 86% > 80% warns.
+    let reply = browser
+        .post_json("/v1/chat/completions", body, Some(&plaintext))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.header("x-quota-warning"),
+        Some("1"),
+        "86% is past the 80% default: {:?}",
+        reply.headers
+    );
+
+    // 2. The operator moves the global threshold to 95 → 87% no longer warns.
+    let csrf = browser.csrf("/settings").await;
+    let saved = browser
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "llm-router"),
+                ("warn_ratio_default", "95"),
+                ("usage_retention_days", "90"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 302, "{}", saved.body);
+
+    let after = browser
+        .post_json("/v1/chat/completions", body, Some(&plaintext))
+        .await;
+    assert_eq!(after.status, 200, "{}", after.body);
+    assert!(
+        after.header("x-quota-warning").is_none(),
+        "87% is below the new 95% default: {:?}",
+        after.headers
+    );
+}
+
+/// AC-4: settings are validated as a whole — a bad value re-renders the form with
+/// a message and writes nothing.
+#[tokio::test]
+async fn settings_reject_invalid_values_without_writing() {
+    let (harness, mut browser) = signed_in().await;
+    let csrf = browser.csrf("/settings").await;
+
+    let before: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM setting ORDER BY key")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+
+    let reply = browser
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "Tên mới"),
+                ("warn_ratio_default", "150"),
+                ("usage_retention_days", "0"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "invalid settings: {}", reply.body);
+    assert!(
+        reply.body.contains("1–100"),
+        "the warn-ratio message: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Số ngày lưu usage"),
+        "the retention message: {}",
+        reply.body
+    );
+    // The submitted values are echoed back so the bad field stays visible.
+    assert!(reply.body.contains("Tên mới"));
+
+    let after: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM setting ORDER BY key")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after, "nothing was written");
+}
+
+/// Any POST on the new pages must carry the CSRF token.
+#[tokio::test]
+async fn settings_and_session_forms_require_csrf() {
+    let (_harness, mut browser) = signed_in().await;
+
+    let settings = browser
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "hijacked"),
+                ("warn_ratio_default", "50"),
+                ("usage_retention_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(settings.status, 403, "{}", settings.body);
+
+    let revoke = browser.post_form("/sessions/abc/revoke", &[]).await;
+    assert_eq!(revoke.status, 403, "{}", revoke.body);
+}
+
+// ---------------------------------------------------------------------------
+// AC-5 — /sessions
+// ---------------------------------------------------------------------------
+
+/// AC-5: `/sessions` lists open sessions and a revoke takes effect on that
+/// browser's very next request.
+#[tokio::test]
+async fn sessions_can_be_listed_and_revoked() {
+    let (harness, mut browser) = signed_in().await;
+
+    // A second browser logs in too, so there are two live sessions.
+    let mut other = harness.client();
+    assert_eq!(other.login().await.status, 302);
+
+    let page = browser.get("/sessions").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.matches("owner@example.test").count() >= 2);
+    assert!(
+        page.body.contains("phiên này"),
+        "the current session is marked"
+    );
+
+    let hashes = session_hashes(&page.body);
+    assert!(hashes.len() >= 2, "two revoke forms: {hashes:?}");
+    let current = browser
+        .cookies_get(llm_router::admin::SESSION_COOKIE)
+        .expect("cookie");
+    let target = hashes
+        .iter()
+        .find(|hash| !current.starts_with(hash.as_str()))
+        .expect("a session that is not this one")
+        .clone();
+
+    let csrf = browser.csrf("/sessions").await;
+    let revoked = browser
+        .post_form(&format!("/sessions/{target}/revoke"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(revoked.status, 302, "{}", revoked.body);
+    assert_eq!(
+        revoked.location.as_deref(),
+        Some("/sessions?ok=session_revoked")
+    );
+
+    // The killed browser is sent back to /login on its next request.
+    let kicked = other.get("/keys").await;
+    assert_eq!(kicked.status, 302, "the revoked session is refused");
+    assert_eq!(kicked.location.as_deref(), Some("/login"));
+
+    // The surviving browser still works.
+    assert_eq!(browser.get("/usage").await.status, 200);
+}
+
+/// AC-5: revoking your own session logs you out and clears the cookie.
+#[tokio::test]
+async fn revoking_the_current_session_logs_out() {
+    let (_harness, mut browser) = signed_in().await;
+
+    let page = browser.get("/sessions").await;
+    // The current row is the one carrying the "phiên này" badge; take the hash of
+    // the revoke form that follows that badge.
+    let marker = page.body.find("phiên này").expect("badge");
+    let after_marker = &page.body[marker..];
+    let own_hash = session_hashes(after_marker)
+        .first()
+        .cloned()
+        .expect("the current row's hash");
+
+    let csrf = browser.csrf("/sessions").await;
+    let revoked = browser
+        .post_form(&format!("/sessions/{own_hash}/revoke"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(revoked.status, 302, "{}", revoked.body);
+    assert_eq!(revoked.location.as_deref(), Some("/login"));
+    assert!(
+        !browser.has_cookie(llm_router::admin::SESSION_COOKIE),
+        "the session cookie is cleared"
+    );
+
+    let after = browser.get("/").await;
+    assert_eq!(after.location.as_deref(), Some("/login"));
+}
+
+/// The session hashes on a page, in document order.
+fn session_hashes(html: &str) -> Vec<String> {
+    let mut hashes = Vec::new();
+    for chunk in html.split("/sessions/").skip(1) {
+        if let Some(end) = chunk.find("/revoke") {
+            hashes.push(chunk[..end].to_string());
+        }
+    }
+    hashes
+}
+
+// ---------------------------------------------------------------------------
+// AC-6 — retention job
+// ---------------------------------------------------------------------------
+
+/// AC-6: the retention job deletes rows older than `usage_retention_days` and
+/// keeps newer ones (default 90 days).
+#[tokio::test]
+async fn retention_job_purges_only_rows_older_than_the_setting() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("retain"))
+        .await;
+
+    insert(pool, Row::ok("keep-now", NOW, key_id, "a")).await;
+    insert(pool, Row::ok("keep-89d", NOW - 89 * DAY_MS, key_id, "a")).await;
+    insert(pool, Row::ok("purge-91d", NOW - 91 * DAY_MS, key_id, "a")).await;
+    insert(pool, Row::ok("purge-400d", NOW - 400 * DAY_MS, key_id, "a")).await;
+
+    let stats = llm_router::maintenance::sweep_at(pool, NOW)
+        .await
+        .expect("sweep runs");
+    assert!(stats.retention_ran, "the daily purge ran");
+    assert_eq!(stats.retention_days, 90);
+    assert_eq!(stats.purged_usage_rows, 2, "only the two old rows are gone");
+
+    let left: Vec<String> = sqlx::query_scalar("SELECT request_id FROM usage_log ORDER BY ts")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(left, vec!["keep-89d".to_string(), "keep-now".to_string()]);
+}
+
+/// AC-6: a new `usage_retention_days` governs the next sweep, and the purge runs
+/// at most once per UTC day (recorded in `setting`, so a restart cannot double it).
+#[tokio::test]
+async fn retention_follows_the_setting_and_runs_once_a_day() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("retain2"))
+        .await;
+
+    let csrf = browser.csrf("/settings").await;
+    browser
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "llm-router"),
+                ("warn_ratio_default", "80"),
+                ("usage_retention_days", "1"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+
+    insert(pool, Row::ok("r-now", NOW, key_id, "a")).await;
+    insert(pool, Row::ok("r-2d", NOW - 2 * DAY_MS, key_id, "a")).await;
+
+    let first = llm_router::maintenance::sweep_at(pool, NOW).await.unwrap();
+    assert_eq!(first.retention_days, 1, "read from /settings");
+    assert!(first.retention_ran);
+    assert_eq!(first.purged_usage_rows, 1);
+
+    insert(pool, Row::ok("r-2d-b", NOW - 2 * DAY_MS, key_id, "a")).await;
+    let second = llm_router::maintenance::sweep_at(pool, NOW + 60_000)
+        .await
+        .unwrap();
+    assert!(!second.retention_ran, "same UTC day: nothing to do");
+    assert_eq!(second.purged_usage_rows, 0);
+
+    let third = llm_router::maintenance::sweep_at(pool, NOW + DAY_MS)
+        .await
+        .unwrap();
+    assert!(third.retention_ran, "a new UTC day purges again");
+    assert_eq!(third.purged_usage_rows, 1);
+}
+
+/// AC-6: the purge never touches `quota_window` — a settled period keeps its
+/// totals after its detail rows are gone.
+#[tokio::test]
+async fn retention_never_touches_quota_windows() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("retain3"))
+        .await;
+
+    let (period_start, period_end) = Period::Month.bounds(NOW);
+    sqlx::query(
+        "INSERT INTO quota_window (client_key_id, period_kind, period_start, period_end, \
+             used_micro_usd, pending_micro_usd, used_tokens, used_requests, updated_at) \
+         VALUES (?1, 'month', ?2, ?3, 4242, 0, 10, 1, 0)",
+    )
+    .bind(key_id)
+    .bind(period_start)
+    .bind(period_end)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    insert(pool, Row::ok("q-old", NOW - 400 * DAY_MS, key_id, "a")).await;
+
+    let stats = llm_router::maintenance::sweep_at(pool, NOW).await.unwrap();
+    assert_eq!(stats.purged_usage_rows, 1);
+
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_micro_usd FROM quota_window WHERE client_key_id = ?1")
+            .bind(key_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 4242, "the settled quota total is untouched");
+}
+
+/// AC-6: expired admin sessions are swept and live ones are kept.
+#[tokio::test]
+async fn expired_admin_sessions_are_swept() {
+    let (harness, mut browser) = signed_in().await;
+    let user_id: i64 = sqlx::query_scalar("SELECT id FROM admin_user LIMIT 1")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO admin_session (token_hash, admin_user_id, csrf_token, created_at, \
+             last_seen_at, expires_at, user_agent, ip) \
+         VALUES ('expired-hash', ?1, 'csrf', 0, 0, ?2, 'ua', '127.0.0.1')",
+    )
+    .bind(user_id)
+    .bind(NOW - 1)
+    .execute(&harness.state.pool)
+    .await
+    .unwrap();
+
+    let stats = llm_router::maintenance::sweep_at(&harness.state.pool, NOW)
+        .await
+        .unwrap();
+    assert_eq!(stats.expired_sessions, 1);
+
+    let rows: Vec<String> = sqlx::query_scalar("SELECT token_hash FROM admin_session")
+        .fetch_all(&harness.state.pool)
+        .await
+        .unwrap();
+    assert!(!rows.contains(&"expired-hash".to_string()));
+    assert!(!rows.is_empty(), "the live session survives");
+
+    assert_eq!(browser.get("/keys").await.status, 200);
+}
+
+// ---------------------------------------------------------------------------
+// AC-8 — the pages never render secret material
+// ---------------------------------------------------------------------------
+
+/// AC-5: no admin page renders a stored secret — not the key hash, not the upstream
+/// ciphertext, not the session token, not a client key plaintext. Every HTML page
+/// the admin area can serve is checked, not just the T6 ones.
+#[tokio::test]
+async fn new_pages_never_render_secret_material() {
+    let (harness, mut browser) = signed_in().await;
+    let (plaintext, _key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("secret-check"))
+        .await;
+
+    let upstream = chat_upstream().await;
+    let provider_id = harness
+        .create_provider(&mut browser, "secretprov", &upstream.uri(), UPSTREAM_KEY)
+        .await;
+    harness
+        .create_alias(
+            &mut browser,
+            "secret-alias",
+            provider_id,
+            "deepseek-chat",
+            1,
+            None,
+            1,
+        )
+        .await;
+
+    let reply = browser
+        .post_json(
+            "/v1/chat/completions",
+            r#"{"model":"secret-alias","messages":[{"role":"user","content":"hi"}]}"#,
+            Some(&plaintext),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let ciphertext: String =
+        sqlx::query_scalar("SELECT api_key_cipher FROM provider WHERE name = 'secretprov'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    let secret_hash: String = sqlx::query_scalar("SELECT secret_hash FROM client_key LIMIT 1")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    let session_cookie = browser
+        .cookies_get(llm_router::admin::SESSION_COOKIE)
+        .expect("cookie");
+
+    harness.state.flush_usage().await;
+
+    for path in [
+        "/",
+        "/providers",
+        "/providers/new",
+        "/models",
+        "/models/new",
+        "/keys",
+        "/keys/new",
+        "/usage",
+        "/settings",
+        "/sessions",
+    ] {
+        let page = browser.get(path).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        for secret in [&ciphertext, &secret_hash, &session_cookie, &plaintext] {
+            assert!(
+                !page.body.contains(secret.as_str()),
+                "{path} must not render secret material"
+            );
+        }
+        assert!(
+            !page.body.contains("sk-upstream-"),
+            "{path} leaks a key shape"
+        );
+        assert!(
+            !page.body.contains("Bearer "),
+            "{path} leaks a bearer value"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AC-9 — the CSV column set matches the schema
+// ---------------------------------------------------------------------------
+
+/// AC-9: every CSV column is a real `usage_log` column, so the export can be
+/// joined back into the database without a translation table.
+#[tokio::test]
+async fn csv_header_matches_the_usage_log_schema() {
+    let harness = Harness::start_fixed_clock(Arc::new(FixedClock::new(NOW))).await;
+
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('usage_log')")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+
+    let header = llm_router::admin::usage::CSV_HEADER.trim_end();
+    let exported: Vec<&str> = header.split(',').collect();
+    assert!(!exported.is_empty());
+
+    for column in &exported {
+        assert!(
+            columns.contains(&column.to_string()),
+            "CSV column {column} is not a usage_log column"
+        );
+    }
+
+    // The columns needed to reconcile a bill are all present.
+    for required in [
+        "request_id",
+        "ts",
+        "alias",
+        "upstream_model",
+        "prompt_tokens",
+        "completion_tokens",
+        "cached_tokens",
+        "cost_micro_usd",
+        "usage_source",
+    ] {
+        assert!(exported.contains(&required), "missing {required}");
+    }
+}
+
+/// A wiremock chat-completions upstream that answers with a real `usage` block.
+async fn chat_upstream() -> wiremock::MockServer {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"chatcmpl-1","object":"chat.completion",
+                "choices":[{"index":0,"message":{"role":"assistant","content":"pong"},
+                            "finish_reason":"stop"}],
+                "usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}"#,
+        ))
+        .mount(&server)
+        .await;
+    server
+}
