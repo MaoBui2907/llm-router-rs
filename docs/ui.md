@@ -165,7 +165,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 │ 4 512 907          │ 0.004100           │ 3                  │
 │ prompt+comp        │ pending            │ upstream           │
 ├──────────────────────────────────────────────────────────────┤
-│ THEO NGÀY                                                    │   bảng: head sticky, hàng 32px
+│ THEO NGÀY                                                    │   bảng: head sticky, hàng 30px
 │ NGÀY      REQ  PROMPT   CHI PHÍ    THIẾU                     │
 │ 03/12     62   301 442  0.312440   0                         │
 └──────────────────────────────────────────────────────────────┘
@@ -549,7 +549,7 @@ Quy ước chung cho cả 15 màn (13 màn thật + S15 inventory + trạng thá
 │                                                                           │
 │                    ┌──────── paper, 380px, radius 2 ────────┐             │
 │                    │ llm-router · admin                     │  brand nhỏ  │
-│                    │ Đăng nhập                              │  h1 20px    │
+│                    │ Đăng nhập                              │  h1 24px    │
 │                    │                                        │             │
 │                    │ ┌ banner error ────────────────────┐   │  (khi sai)  │
 │                    │ │ ! Email hoặc mật khẩu không đúng │   │             │
@@ -946,8 +946,8 @@ PHIÊN ĐĂNG NHẬP
 ┌──────────────────────────── canvas ───────────────────────────────────────┐
 │ llm-router · admin                             ← brand, 12px, --ink-3     │
 │                                                                           │
-│ 403                                 ← .stat-value 40px, --ink-3            │
-│ Không có quyền vào trang này        ← h1 20px                             │
+│ 403                                 ← .stat-value 40px (--fs-40), --ink-3  │
+│ Không có quyền vào trang này        ← h1 24px (--fs-24)                  │
 │ Tài khoản mao@local cần quyền owner.                                      │
 │                                                                           │
 │ [ Về tổng quan ]                  ← GET, không cần CSRF                │
@@ -980,22 +980,26 @@ Breakpoint: **1200 / 1024 / 768 / 480**. Hiện tại chỉ có 768/480 ⇒ kho�
 |---|---|---|---|---|---|
 | `.topbar` | 1 dòng: brand · nav · meta · logout | nav co, meta giữ | 2 dòng: nav xuống dòng riêng, cuộn ngang | 2 dòng, ẩn `.who` | 1 nút menu? **Không** — giữ nav cuộn ngang, không thêm JS |
 | `main` | 1400px | 100% − 32px | 100% − 24px | 100% − 24px | 100% − 20px |
-| `.stat-strip` | 4 cột | 4 cột | 2 cột | 2 cột | 1 cột (số 40px → 32px) |
+| `.stat-strip` | 4 cột | 4 cột | 2 cột | 2 cột | 1 cột (số chính `--fs-40` 40px → 30px) |
 | `.grid-2` / `.grid-3` | 2 / 3 cột | 2 / 2 cột | 1 cột | 1 cột | 1 cột |
 | Bảng | đủ cột | đủ cột | cuộn ngang trong `.table-scroll` | cuộn ngang | cuộn ngang + cột đầu sticky |
+| `h1` | 24px | 24px | 24px | 24px | 21px (`--fs-24`) |
 | `.dl` | 2 cột (nếu container ≥520px) | 2 cột | 1 cột | 1 cột | 1 cột |
 | `.filters` | 1 hàng 5 ô | 2 hàng | 2 hàng | 1 cột | 1 cột, nút full-width |
 | `.quota-bar` | 160px | 160px | 120px | 100% | 100% |
 | Nút trong bảng | inline | inline | inline | xuống dòng (`.cell-actions`) | full-width, xếp dọc |
 
-**Mức bằng chứng — đọc kỹ trước khi trích dẫn:** đây là số **đo bằng DevTools/console trong trình duyệt thật** (Playwright trên Chromium), không phải ảnh chụp và không phải log cam kết trong CI. Nếu QA muốn tái lập, chạy đoạn script ở §8.6 — cùng script đã sinh ra các số dưới đây.
+**Mức bằng chứng — đọc kỹ trước khi trích dẫn:** đây là số **đo bằng DevTools/console trong trình duyệt thật** (Playwright trên Chromium), không phải ảnh chụp và không phải log cam kết trong CI. Nếu QA muốn tái lập, chạy đoạn script ở §8.1 — cùng script đã sinh ra các số dưới đây.
 
-| Viewport | `body.scrollWidth` | `innerWidth` | Phần tử tràn ra ngoài `overflow-x` | Bảng usage: khung / nội dung |
-|---|---|---|---|---|
-| 1440 | 1440 | 1440 | 0 | 1 không cuộn |
-| 1024 | 1024 | 1024 | 0 | 1 không cuộn |
-| 768 | 768 | 768 | 0 | 734 / 1011 → cuộn trong `.table-scroll` |
-| 390 | 390 | 390 | 0 | 356 / 1011 → cuộn trong `.table-scroll` |
+| Viewport | `body.scrollWidth` | `innerWidth` | Phần tử tràn ra ngoài `overflow-x` | Bảng usage: khung / nội dung | Có cuộn trong? |
+|---|---|---|---|---|---|
+| 1440 | 1440 | 1440 | 0 | 1350 / 1350 | không — vừa |
+| 1024 | 1024 | 1024 | 0 | 990 / 990 | không — vừa |
+| 768 | 768 | 768 | 0 | 734 / 885 | **có**, trong `.table-scroll` |
+| 480 | 480 | 480 | 0 | 446 / 885 | **có** |
+| 390 | 390 | 390 | 0 | 356 / 885 | **có** |
+
+(Đo lại toàn bộ sau vòng sửa này: `nội dung` = **885px**, không phải 1011 như bảng cũ. Nguyên nhân đo được, không phải suy đoán: cột **Latency/TTFT** không còn chứa chữ `ms` trong `<th>` nữa (`ms` đã chuyển vào trong ô, đúng `src/admin/view.rs:398`), và `thead th` bỏ `letter-spacing` + `text-transform: uppercase`. Cột rộng nhất ở 768px là "Kết quả" = 131px (`200 ok`). Trang vẫn không cuộn ngang ở cả 5 mốc.)
 
 Quy tắc: **không bao giờ** để trang cuộn ngang. Nếu nội dung rộng hơn, phần tử đó phải nằm trong `overflow-x: auto` có `role="region"` + `tabindex="0"` + `aria-label` để bàn phím cuộn được.
 
@@ -1255,6 +1259,9 @@ EOF
 - `/usage` **không** được chứa `Bearer ` hay `sk-upstream-` (`dashboard_usage.rs:1407,1411`) — đã có trong §9.5, nhắc lại vì đây là ràng buộc bảo mật chứ không phải thẩm mỹ: đổi layout không được làm lộ cột.
 - `<progress class="quota-bar">` là phần tử mới, **không** thay `<div class="quota-fill">` bằng inline `style` (CSP + test style-free).
 - Mọi `<table>` mới **phải** có `<caption>`; mọi `<th>` phải có `scope`. Không test nào bắt, nhưng đây là tiêu chí nghiệm thu §11.
+- `thiếu usage` (badge warn cạnh `ok` khi `missing_usage`) — **đã grep toàn bộ `tests/*.rs`: không test nào assert chuỗi này.** Vẫn giữ, vì nó là từ duy nhất phân biệt "upstream trả `usage` với 0 token" và "upstream không trả `usage`". Brief CTO mục 3.3 nêu tên nó, nên đây là quyết định thiết kế, không phải hợp đồng test — và spec phải nói rõ điều đó thay vì im lặng.
+- `gần hạn mức` / `vượt hạn mức`: `gần hạn mức` là chuỗi đang render (`keys/list.html:54`) nhưng **cũng không test nào assert**; `vượt hạn mức` là badge **mới, chưa tồn tại** — xem §9.7 dòng 4, cần CTO duyệt riêng trước khi Engineer thêm.
+- `data-result=` trên khối `.probe-result`: **không test nào assert** (xem §9.5). Giữ để debug, đừng coi là hợp đồng.
 
 ## 10. Việc Engineer phải làm (checklist theo tệp)
 
@@ -1266,12 +1273,6 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 - [ ] Giữ nguyên tên `--accent` (test).
 - [ ] `cargo test` → phải xanh trước khi sang bước 2 (CSS chỉ bị test ở 1 assert).
 
-**Bước 2 — component CSS (không đổi markup)**
-- [ ] `.skip-link`, `.sr-only`, `main#main`.
-- [ ] Bảng: `.table-wrap`/`.table-scroll` (thead sticky, `.table-dense`, `.row-error`, `.cell-primary`, `.cell-sub`, `.th-unit`, `.num`, `.mono`).
-- [ ] `.badge.*` + `.tag`, `.banner.*`, `.button.*`, `.field.*`, `.stat-strip`, `.quota` + `progress.quota-bar`, `.empty`/`.empty-steps`, `.pager`, `.dl` (1 cột), `.summary`, `.filters`.
-- [ ] Media query 1200/1024/768/480 theo §7 + `prefers-reduced-motion` + `prefers-contrast`.
-
 **Bước 1.5 — ĐỌC KỸ tệp test trước khi sửa bất kỳ template nào**
 
 Đây là bước CTO nói bản trước thiếu (AC-6). Không có bước này thì Engineer sửa template xong sẽ thấy 55 test đỏ mà không hiểu vì sao.
@@ -1280,6 +1281,12 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 - [ ] Đọc `tests/common/mod.rs:490-508` — `create_key()` gọi helper đó. `grep -rc '\.create_key(' tests/*.rs` = **55** trên 6 tệp; đây là blast radius.
 - [ ] Nếu (và chỉ nếu) phải đổi `keys/reveal.html`: chạy probe ở §9.1 **trước** và **sau** khi sửa, in ra `occurrences: 1` và `next value= offset: <số dương>`.
 - [ ] Ghi vào PR: "đã kiểm hợp đồng `plaintext-key`, probe trả 1/offset dương".
+
+**Bước 2 — component CSS (không đổi markup)**
+- [ ] `.skip-link`, `.sr-only`, `main#main`.
+- [ ] Bảng: `.table-wrap`/`.table-scroll` (thead sticky, `.table-dense`, `.row-error`, `.cell-primary`, `.cell-sub`, `.th-unit`, `.num`, `.mono`).
+- [ ] `.badge.*` + `.tag`, `.banner.*`, `.button.*`, `.field.*`, `.stat-strip`, `.quota` + `progress.quota-bar`, `.empty`/`.empty-steps`, `.pager`, `.dl` (1 cột), `.summary`, `.filters`.
+- [ ] Media query 1200/1024/768/480 theo §7 + `prefers-reduced-motion` + `prefers-contrast`.
 
 **Bước 3 — template (markup)**
 - [ ] `base.html`: `main id="main"`, `.skip-link`, topbar mới, `role` cho banner flash.
@@ -1303,7 +1310,7 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 **Bước 5 — kiểm**
 - [ ] `cargo test` (toàn bộ) xanh.
 - [ ] `cargo clippy -- -D warnings`, `cargo fmt --check`.
-- [ ] 3 độ rộng 390/768/1440: script §8 trả 0, `table:not(:has(caption))` trả 0.
+- [ ] 3 độ rộng 390/768/1440: script §8.1 trả 0, `table:not(:has(caption))` trả 0.
 - [ ] Tab qua 15 màn prototype: mọi focus có vòng 2px.
 - [ ] Ảnh chụp 5 màn chính (dashboard, usage, keys, provider form, reveal) đính vào PR — **không** có key/quota thật.
 
@@ -1323,7 +1330,7 @@ Thứ tự có chủ đích: token trước, component sau, màn cuối; test ch
 
 ---
 
-## 12. CTO đã chốt (không còn câu hỏi mở)
+## 12. CTO đã chốt
 
 Bốn câu hỏi của bản trước đã được CTO trả lời trong lượt duyệt FAIL. Spec và prototype đã sửa theo **đúng** các quyết định dưới đây; Engineer không cần hỏi lại.
 
@@ -1336,9 +1343,20 @@ Bốn câu hỏi của bản trước đã được CTO trả lời trong lượ
 
 Hướng thiết kế **A "SỔ CÁI" được duyệt** — §3, §4, §5, §7, §8 giữ nguyên, không phải làm lại.
 
-### 12.1 Việc còn lại của Designer sau khi CTO chốt
+### 12.1 Việc còn lại của Designer, và một câu hỏi mới cần CTO trả lời
 
-Không còn. Bản này đã sửa xong BLOCKER-1, MAJOR-1…5 và các MINOR; trả `in_review` để CTO chấm lại toàn bộ.
+**Việc của Designer: hết.** Bản này đã sửa xong BLOCKER-1, MAJOR-1…5 và toàn bộ MINOR; trả `in_review` để CTO chấm lại toàn bộ, không chỉ phần đã sửa.
+
+**Nhưng có đúng một câu hỏi mới**, phát sinh khi soát lại `/keys` — không phải câu hỏi cũ mở lại:
+
+> **Q5 (mới):** key đã chạm 100% hạn mức thì badge nên là `gần hạn mức` (giữ nguyên) hay `vượt hạn mức` (thêm trạng thái)?
+>
+> Hiện tại `keys/list.html:54` render `.badge warn` / chữ `gần hạn mức` cho **mọi** key có `warning == true`, kể cả key đã bị chặn thật (`429 quota_exceeded`, `src/proxy/mod.rs:311`). Prototype đang vẽ `vượt hạn mức` + `.badge danger` cho key 100%.
+>
+> **Giá:** 3 dòng template (`{% if k.used_percent() >= 100 %}`), không query mới, không đổi `src/*.rs`, không cổng test nào bị ảnh hưởng (`gần hạn mức` và `vượt hạn mức` đều **không** test nào assert — §9.8).
+> **Nếu CTO không duyệt:** Engineer dùng `gần hạn mức` cho cả hai trường hợp và **bỏ** badge `vượt hạn mức` khỏi prototype — mất 1 dòng trong §6.7, không ảnh hưởng phần còn lại.
+>
+> Đây là câu hỏi **duy nhất** chặn; mọi việc khác đã đóng.
 
 ### 12.2 Ngoài phạm vi — không làm trong task này
 
