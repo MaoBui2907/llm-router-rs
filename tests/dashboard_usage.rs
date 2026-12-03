@@ -543,6 +543,157 @@ async fn usage_pagination_over_250_rows_repeats_and_loses_nothing() {
     }
 }
 
+/// AC-2, the case the cursor tiebreaker exists for: many rows share the same
+/// `ts` (unix **ms**), and `id` order is **not** monotone with `ts` order — a
+/// request that starts earlier can finish (and be appended) later, and the usage
+/// writer batches, so `id` follows *write* order, not start order.
+///
+/// This is the test that pins `(ts < ? OR (ts = ? AND id < ?))` in
+/// `src/admin/usage.rs`. Replace the tiebreaker with something coarser — e.g.
+/// `(ts <= ? AND id < ?)`, which drops every row whose `ts` is older but whose
+/// `id` is newer — and this test must go red: those rows are skipped for good
+/// because the cursor only ever moves forward.
+///
+/// The previous 250-row test spaces rows one second apart, so it *cannot* see
+/// that bug; it is kept as the "clean ordering" case.
+#[tokio::test]
+async fn usage_cursor_survives_ts_collisions_and_non_monotone_ids() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("collide"))
+        .await;
+
+    // 250 rows spread over 47 distinct millisecond values, and because the step is
+    // 7 — coprime with 47 — the `ts` of consecutive `id`s jumps around instead of
+    // descending. Two properties are deliberate:
+    //
+    //  * 250 is not a multiple of 47, so a `ts` group straddles the 50-row page
+    //    boundary. A cursor that compares only `ts` (`ts < ?`) then drops the rest
+    //    of that group; with equal-sized groups landing on page edges, such a
+    //    cursor would slip through.
+    //  * `id` order disagrees with `ts` order (inversions), so the row at the page
+    //    boundary shares its `ts` with rows that still have a larger `id` — the
+    //    exact case the `(ts, id)` tiebreaker exists to keep.
+    let mut tx = pool.begin().await.expect("tx");
+    for index in 0..250_i64 {
+        insert(
+            &mut *tx,
+            Row::ok(
+                &format!("collide-{index:03}"),
+                NOW - ((index * 7) % 47) * 1_000,
+                key_id,
+                "deepseek-flash",
+            ),
+        )
+        .await;
+    }
+    tx.commit().await.expect("commit");
+
+    // Guard: the fixture must really collide, and `id` order must really differ
+    // from `ts` order — otherwise this test would silently degrade into the
+    // easy case above.
+    let distinct_ts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT ts) FROM usage_log WHERE request_id LIKE 'collide-%'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        distinct_ts, 47,
+        "250 rows must share only 47 millisecond values, and 250 = 47 × 5 + 15 is \
+         not a multiple of the 50-row page"
+    );
+    let inversions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM usage_log a JOIN usage_log b ON b.id = a.id + 1 \
+          WHERE a.request_id LIKE 'collide-%' AND b.request_id LIKE 'collide-%' \
+            AND a.ts > b.ts",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        inversions > 10,
+        "consecutive ids must not follow ts order, otherwise the tiebreaker is \
+         never exercised: {inversions} inversions"
+    );
+
+    // The page the operator should see: every row in `(ts DESC, id DESC)` order.
+    let expected: Vec<String> = sqlx::query_scalar(
+        "SELECT request_id FROM usage_log WHERE request_id LIKE 'collide-%' \
+          ORDER BY ts DESC, id DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(expected.len(), 250);
+    // The first row is the highest `id` inside the newest millisecond — decided by
+    // the tiebreaker, not by `ts`.
+    let first_row = expected.first().cloned().expect("250 rows");
+    let (first_ts, first_id): (i64, i64) =
+        sqlx::query_as("SELECT ts, id FROM usage_log WHERE request_id = ?1")
+            .bind(&first_row)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let newest_ts: i64 =
+        sqlx::query_scalar("SELECT MAX(ts) FROM usage_log WHERE request_id LIKE 'collide-%'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let max_id_in_group: i64 = sqlx::query_scalar("SELECT MAX(id) FROM usage_log WHERE ts = ?1")
+        .bind(newest_ts)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        first_ts, newest_ts,
+        "the first row is in the newest millisecond"
+    );
+    assert_eq!(
+        first_id, max_id_in_group,
+        "inside one millisecond the highest id comes first"
+    );
+
+    // Walk every page through the rendered cursor link.
+    let mut seen: Vec<String> = Vec::new();
+    let mut path = "/usage".to_string();
+    let mut pages = 0;
+    loop {
+        let page = browser.get(&path).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let ids = rendered_rows(&page.body);
+        assert!(
+            !ids.is_empty(),
+            "page {pages} came back empty: {}",
+            page.body
+        );
+        seen.extend(ids);
+        pages += 1;
+        assert!(pages < 40, "pagination must terminate");
+        match cursor_from(&page.body) {
+            Some(cursor) => path = format!("/usage?cursor={cursor}"),
+            None => break,
+        }
+    }
+
+    // Assert the harm first, so a broken cursor reports "rows lost", not "page
+    // count differs" — the page count is only a consequence.
+    assert_eq!(
+        seen.len(),
+        250,
+        "walking the cursor must return every row exactly once, but {} of 250 came \
+         back in {pages} pages — rows were skipped or repeated at a page boundary",
+        seen.len()
+    );
+    assert_eq!(pages, 5, "250 rows at the default 50 per page");
+    assert_eq!(
+        seen, expected,
+        "the pages must reproduce (ts DESC, id DESC) exactly: no row dropped at a \
+         page boundary, none repeated, none out of order"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AC-3 — CSV export
 // ---------------------------------------------------------------------------
