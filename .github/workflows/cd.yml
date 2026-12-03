@@ -183,25 +183,61 @@ jobs:
       # Negative assertions: the image must not carry a master key, a token, or
       # a `.env` file. A Dockerfile that starts COPYing the build context would
       # trip this.
+      #
+      # The env assertion is checked two independent ways, both of which are
+      # positively controlled below, because an assertion that cannot go red is
+      # worse than no assertion: the first version of this step ran
+      # `/usr/bin/env true`, where `true` is env's *operand* — env executes it and
+      # prints nothing, so the grep could never match. `env -0` (no operand) is
+      # the same listing in a parseable form, and `docker inspect .Config.Env`
+      # reads the image config without starting anything at all — which is where
+      # a Dockerfile `ENV ROUTER_MASTER_KEY=…` would land.
       - name: image carries no secrets
         run: |
           set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          pattern='^ROUTER_MASTER_KEY='
+          env_of() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1"; }
 
-          if docker run --rm --entrypoint /usr/bin/env "$IMAGE@$DIGEST" true \
-             | grep -q 'ROUTER_MASTER_KEY='; then
+          # Positive control 1: the `env -0` form must see a key injected at run
+          # time. If this cannot match, the negative assertion below is dead code.
+          if ! docker run --rm -e ROUTER_MASTER_KEY=control \
+               --entrypoint /usr/bin/env "$image" -0 \
+               | tr '\0' '\n' | grep -q "$pattern"; then
+            echo "::error::positive control failed (env -0): the assertion cannot fire"
+            exit 1
+          fi
+
+          # Positive control 2: the same format string and grep on a container
+          # created (not started) with the key injected must see it too.
+          docker create --name env-control -e ROUTER_MASTER_KEY=control "$image" >/dev/null
+          if ! env_of env-control | grep -q "$pattern"; then
+            echo "::error::positive control failed (docker inspect): the assertion cannot fire"
+            exit 1
+          fi
+          echo "positive controls: an injected ROUTER_MASTER_KEY is detected by both forms"
+
+          if env_of "$image" | grep -q "$pattern"; then
             echo "::error::image environment carries ROUTER_MASTER_KEY"
             exit 1
           fi
-          echo "no ROUTER_MASTER_KEY in the image environment"
+          echo "no ROUTER_MASTER_KEY in the image config environment"
 
-          if docker history --no-trunc "$IMAGE@$DIGEST" \
+          if docker run --rm --entrypoint /usr/bin/env "$image" -0 \
+             | tr '\0' '\n' | grep -q "$pattern"; then
+            echo "::error::image runtime environment carries ROUTER_MASTER_KEY"
+            exit 1
+          fi
+          echo "no ROUTER_MASTER_KEY in the image runtime environment"
+
+          if docker history --no-trunc "$image" \
              | grep -Eq 'ROUTER_MASTER_KEY|master_key|sk-[A-Za-z0-9]{20,}'; then
             echo "::error::credential-shaped string in an image layer"
             exit 1
           fi
           echo "no credential-shaped string in the image history"
 
-          docker run --rm --entrypoint /bin/sh "$IMAGE@$DIGEST" -c '
+          docker run --rm --entrypoint /bin/sh "$image" -c '
             for p in /app/.env /app/.env.local /.env /usr/local/bin/.env; do
               if [ -e "$p" ]; then
                 echo "::error::image contains $p"
@@ -264,6 +300,7 @@ jobs:
         if: always()
         run: |
           docker rm -f smoke 2>/dev/null || :
+          docker rm -f env-control 2>/dev/null || :
           docker volume rm smoke-data 2>/dev/null || :
 
   # GHCR private storage is 500 MB on the free tier, so retention is part of the
