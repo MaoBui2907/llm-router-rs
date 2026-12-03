@@ -16,7 +16,7 @@
 //! (`ProviderRow::masked_key`), and the master key never leaves `AppState`.
 
 pub mod keys;
-mod models;
+pub mod models;
 pub mod providers;
 pub mod view;
 
