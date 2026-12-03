@@ -86,7 +86,16 @@ jobs:
             exit 1
           fi
 
-          git fetch --no-tags origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+          # No fetch here: `fetch-depth: 0` already fetched every branch
+          # (`+refs/heads/*:refs/remotes/origin/*`), so `origin/main` is present.
+          # A second fetch would NOT work anyway — `persist-credentials: false`
+          # removes the token from `.git/config` when checkout ends, and this
+          # repository is private, so it fails with "could not read Username".
+          # Assert instead of assuming: when `origin/main` is missing,
+          # `image-tags.sh` quietly resolves `on_main=false`, which turns a
+          # broken fetch into "pushed nothing" without ever going red.
+          git rev-parse --verify --quiet "refs/remotes/origin/${BASE_BRANCH}" >/dev/null \
+            || { echo "::error::refs/remotes/origin/${BASE_BRANCH} is missing after checkout; refusing to guess on-main"; exit 1; }
 
           # "Tip of main" is a fact about the commit graph. `workflow_run.
           # head_branch` is deliberately not used to tell a branch push from a

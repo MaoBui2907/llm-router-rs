@@ -139,7 +139,9 @@ Rollback = chạy lại một `sha-*` cũ; không rebuild, không cần tag mớ
 
 ```bash
 gh run list --workflow=CD --limit 5   # tìm run của bản đang tốt
-gh run view <run-id>                  # xem tag + digest của lần push đó
+gh run view <run-id> --log | grep -E 'ghcr\.io/.*(@sha256:|:sha-)'  # tag + digest của lần push đó
+# hoặc suy tag từ commit, không cần log: sha-<12 hex đầu của head SHA>
+gh run view <run-id> --json headSha -q .headSha
 export ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:sha-<12 hex cũ>
 docker compose pull && docker compose up -d
 ```
