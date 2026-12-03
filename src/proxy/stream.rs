@@ -406,7 +406,10 @@ mod tests {
         tee.feed(b": keep-alive comment\n");
         tee.feed(b"event: ping\ndata: not-json\n");
         tee.feed(b"data:{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n");
-        assert!(tee.usage().is_some(), "the compact `data:{{` form is valid SSE");
+        assert!(
+            tee.usage().is_some(),
+            "the compact `data:{{` form is valid SSE"
+        );
     }
 
     #[test]

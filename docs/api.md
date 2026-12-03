@@ -11,7 +11,12 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 - Body: **pass-through nguyên văn** tới upstream `POST {provider.base_url}/chat/completions`. Router chỉ đọc `model` (và `stream`) để routing/log; không serialize lại body, không sửa `messages`, không chèn field.
 - Header forward: mọi header của client **trừ** `host`, `authorization`, `content-length`, `connection`, `keep-alive`, `transfer-encoding`, `te`, `upgrade`, `proxy-*`. Header mới: `Authorization: Bearer <upstream key>`, `x-request-id` (uuid v7), `accept-encoding: identity` khi stream.
 - Response: status + header (trừ hop-by-hop và `content-length` khi stream) + body upstream, không biến đổi.
-- Stream: khi body có `"stream": true` và upstream trả `text/event-stream`, forward từng chunk; **không** đệm; **không** thêm/sửa/ xoá event.
+- Stream (SSE — triển khai ở T5, HYP-309): khi body có `"stream": true` **và** upstream trả `content-type: text/event-stream` (status 2xx), router forward **từng `Bytes` frame nguyên văn** qua `Body::from_stream`; **không** đệm, **không** thêm/sửa/xoá event, **không** đổi thứ tự. Response của router mang `content-type` của upstream, thêm `cache-control: no-cache` và `x-accel-buffering: no`, và **không** có `content-length`. Request tới upstream mang `accept-encoding: identity` (stream nén sẽ phá vỡ byte-identical và tee-parser).
+  - `stream: true` mà upstream trả JSON (kể cả body lỗi) → router đi đường buffered như request thường; status + body upstream vẫn forward nguyên văn.
+  - Lỗi transport **giữa** stream → router cắt kết nối (không kết thúc body sạch, để client SSE biết câu trả lời chưa xong), ghi `outcome='upstream_error'`, **không** retry.
+  - Client đóng giữa stream → ghi `usage_log` `outcome='client_closed'`; `usage` đã parse được trước khi đóng vẫn được tính tiền, chưa từng có `usage` thì `usage_source='missing'` (`docs/spec.md §7.3`).
+  - `ttft_ms` = lúc frame đầu tiên được đưa cho client; `latency_ms` = tổng tới khi stream kết thúc.
+  - `x-quota-used-micro-usd` trên response stream là cửa sổ **trước** request này (chi phí chỉ biết khi event cuối tới); số đã settle hiện trên dashboard/`quota_window` ngay sau đó.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
 - Retry: **không retry** ở MVP. POST `/v1/chat/completions` không idempotent — timeout trước byte đầu **không** chứng minh upstream chưa xử lý/trừ tiền, retry = double-charge. Chỉ thêm khi upstream có idempotency key.
   - Ngoại lệ duy nhất đã triển khai (T4, HYP-308): **connect failure** (TCP/TLS handshake chưa xong — request chưa hề được gửi đi) được thử lại **1 lần**. Đây không phải timeout, nên không có nguy cơ double-charge. Timeout vẫn **không** retry.
@@ -27,6 +32,8 @@ curl -s http://localhost:8080/v1/chat/completions \
 
 Router thêm vào response header của mình (không đụng body):
 `x-request-id`, `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests`, `x-quota-limit-micro-usd` (nếu có), `x-quota-used-micro-usd`, `x-quota-warning: 1` khi vượt ngưỡng cảnh báo.
+
+**Usage của stream:** provider chỉ trả `usage` khi client tự đặt `stream_options.include_usage` — pass-through cấm router tự thêm field đó. Thiếu `usage` ⇒ `usage_log` có `prompt/completion/cached_tokens = NULL`, `cost_micro_usd = 0`, `usage_source='missing'`; dashboard đếm `requests_missing_usage` (view `v_usage_daily`) và hiện badge "thiếu usage". Không ước lượng bằng tokenizer.
 
 ### `GET /v1/models`
 

@@ -362,6 +362,8 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     let upstream = match fetched {
         Fetched::Sse(upstream) => {
             let upstream_request_id = upstream_request_id(upstream.headers());
+            let upstream_status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
             return stream_response(
                 &state,
                 upstream,
@@ -369,7 +371,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
                     request_id: request_id.to_string(),
                     ts,
                     started,
-                    status: StatusCode::OK,
+                    status: upstream_status,
                     client_key_id: key.id,
                     key_label: key.label.clone(),
                     warn_ratio_pct: key.warn_ratio_pct,
@@ -516,7 +518,8 @@ fn stream_response(
     ctx: StreamContext,
     decision: Option<Decision>,
 ) -> Response {
-    let mut builder = Response::builder().status(StatusCode::OK);
+    let status = ctx.status;
+    let mut builder = Response::builder().status(status);
     let headers = match builder.headers_mut() {
         Some(headers) => headers,
         None => {
@@ -536,7 +539,10 @@ fn stream_response(
     // destroy `ttft_ms`.
     headers.remove(axum::http::header::CONTENT_LENGTH);
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    headers.insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
     if !headers.contains_key(CONTENT_TYPE) {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     }
@@ -886,7 +892,8 @@ async fn send_once(
     body: &Bytes,
     request_id: uuid::Uuid,
     wants_stream: bool,
-) -> Result<reqwest::Response, UpstreamFault> {    let url = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
+) -> Result<reqwest::Response, UpstreamFault> {
+    let url = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
 
     // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
     let mut request = state.http.post(&url).body(body.clone());
