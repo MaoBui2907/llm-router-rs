@@ -24,6 +24,10 @@ axum = "=0.8.0"
 base64 = "=0.22.1"
 blake3 = "=1.5.5"
 chrono = { version = "=0.4.39", default-features = false, features = ["std", "clock"] }
+# `Stream` for the SSE pass-through (`proxy/stream.rs`). This crate is already in
+# the tree via axum/hyper/reqwest at the same version — declaring it directly adds
+# no new dependency, it only lets us name the trait.
+futures-core = "=0.3.34"
 lru = "=0.12.5"
 reqwest = { version = "=0.12.4", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "=1.0.217", features = ["derive"] }

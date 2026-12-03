@@ -13,6 +13,7 @@
 //! quota/       cost formula, period windows, synchronous admission, settle
 //! ratelimit.rs in-memory token buckets per client key
 //! proxy/       the gated /v1/chat/completions pass-through, /v1/models,
+//! proxy/stream/ true SSE pass-through (verbatim frames, ttft, usage tee)
 //! proxy/usage/ the batched usage_log writer
 //! admin/       login/session/CSRF + provider/alias/key CRUD (askama templates)
 //! templates/   askama sources compiled into the binary
@@ -34,6 +35,12 @@
 //! `proxy::usage` — the batched `usage_log` writer that records one row per
 //! request with price snapshots, latency and the token counts the upstream
 //! actually reported.
+//!
+//! T5 (HYP-309) makes `stream: true` real: `proxy::stream` forwards every SSE
+//! frame with `Body::from_stream` (byte-identical, no buffering), measures
+//! `ttft_ms`, tees the stream read-only to pick up the `usage` block and settles
+//! the quota + `usage_log` row when the stream ends, when the upstream breaks or
+//! when the client hangs up (`outcome='client_closed'`).
 
 pub mod admin;
 pub mod client_key;

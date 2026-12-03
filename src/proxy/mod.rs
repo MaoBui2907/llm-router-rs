@@ -15,18 +15,20 @@
 //! `tests/proxy.rs` rely on.
 //!
 //! Scope note: T4 owns `usage_log` (`usage/`, the batched writer), `/v1/models`
-//! and the log fields. T5 owns true SSE pass-through; here the upstream body is
-//! buffered — a `stream: true` request works end to end but arrives in one piece
-//! — because the quota settlement of this task needs the `usage` block, and T5
-//! replaces this path with a byte-by-byte forward.
+//! and the log fields. T5 adds `stream/` — true SSE pass-through. A
+//! `stream: true` request whose upstream answers `text/event-stream` is forwarded
+//! frame by frame (`docs/spec.md §4.2`) and settled when the stream ends; every
+//! other response — including a `stream: true` request that comes back as plain
+//! JSON — still takes the buffered path below.
 
+pub mod stream;
 pub mod usage;
 
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,6 +39,7 @@ use sqlx::FromRow;
 
 use crate::client_key::{self, AuthError};
 use crate::cost::{self, Prices};
+use crate::proxy::stream::StreamContext;
 use crate::proxy::usage::{Outcome, UsageRecord};
 use crate::quota::{self, Denied};
 use crate::ratelimit::Decision;
@@ -309,7 +312,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
         };
 
     // --- 6. upstream -------------------------------------------------------
-    let upstream = match forward(&state, &route, &parts.headers, &body, request_id).await {
+    let fetched = match forward(&state, &route, &parts.headers, &body, request_id, stream).await {
         Ok(response) => response,
         Err(message) => {
             quota::release(&state.pool, &reservation, state.now()).await;
@@ -353,6 +356,39 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
                 optional_rate_limit_headers(decision),
             );
         }
+    };
+
+    // --- 6b. SSE: forward byte-for-byte, settle when the stream ends --------
+    let upstream = match fetched {
+        Fetched::Sse(upstream) => {
+            let upstream_request_id = upstream_request_id(upstream.headers());
+            let upstream_status =
+                StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+            return stream_response(
+                &state,
+                upstream,
+                StreamContext {
+                    request_id: request_id.to_string(),
+                    ts,
+                    started,
+                    status: upstream_status,
+                    client_key_id: key.id,
+                    key_label: key.label.clone(),
+                    warn_ratio_pct: key.warn_ratio_pct,
+                    quota_limit: key.quota_limit(),
+                    alias_id: route.alias_id,
+                    alias: route.alias.clone(),
+                    provider_id: route.provider_id,
+                    provider_name: route.provider_name.clone(),
+                    upstream_model: route.upstream_model.clone(),
+                    prices: route.prices(),
+                    reservation,
+                    upstream_request_id,
+                },
+                decision,
+            );
+        }
+        Fetched::Buffered(upstream) => upstream,
     };
 
     // --- 7. settle ---------------------------------------------------------
@@ -410,11 +446,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
             latency_ms: elapsed_ms(started),
             ttft_ms: None,
             error_code: upstream.error_code(),
-            upstream_request_id: upstream
-                .headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string),
+            upstream_request_id: upstream_request_id(&upstream.headers),
             created_at: state.now(),
         },
     )
@@ -449,6 +481,95 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
 
 fn elapsed_ms(started: Instant) -> i64 {
     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The upstream's own `x-request-id`, kept for support tickets.
+fn upstream_request_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+/// Whether a `content-type` names an SSE stream.
+///
+/// Tolerant on purpose: providers send `text/event-stream` with and without a
+/// charset, and some add a space after the semicolon.
+fn is_event_stream(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .map(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        .unwrap_or(false)
+}
+
+/// Answer a `stream: true` request whose upstream is an SSE stream.
+///
+/// The body is handed to [`crate::proxy::stream::body`], which forwards every
+/// frame unchanged and finalises the `usage_log` row + quota settlement when the
+/// stream ends — after this function has already returned.
+///
+/// Because the cost is unknown until the last event, the `x-quota-*` headers
+/// report the window **before** this request (`docs/api.md §1`); the dashboard
+/// shows the settled number a moment later.
+fn stream_response(
+    state: &AppState,
+    upstream: reqwest::Response,
+    ctx: StreamContext,
+    decision: Option<Decision>,
+) -> Response {
+    let status = ctx.status;
+    let mut builder = Response::builder().status(status);
+    let headers = match builder.headers_mut() {
+        Some(headers) => headers,
+        None => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "server_error",
+                "cannot build the upstream response",
+                uuid::Uuid::parse_str(&ctx.request_id).unwrap_or_else(|_| uuid::Uuid::now_v7()),
+            );
+        }
+    };
+
+    copy_upstream_headers(headers, upstream.headers());
+    // Framing belongs to this response, not to the upstream: a pass-through body
+    // has no known length, and any buffering layer in front of the client would
+    // destroy `ttft_ms`.
+    headers.remove(axum::http::header::CONTENT_LENGTH);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    if !headers.contains_key(CONTENT_TYPE) {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    }
+    if let Ok(value) = HeaderValue::from_str(&ctx.request_id) {
+        headers.insert(HeaderName::from_static("x-request-id"), value);
+    }
+    headers.extend(rate_limit_headers_opt(decision));
+    if let Some(limit) = ctx.quota_limit {
+        headers.extend(quota_headers(
+            limit,
+            ctx.reservation.before.used_micro_usd,
+            ctx.reservation
+                .before
+                .is_warning(ctx.quota_limit, ctx.warn_ratio_pct),
+        ));
+    }
+
+    let body = crate::proxy::stream::body(state.clone(), upstream, ctx);
+    builder.body(body).unwrap_or_else(|_| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "server_error",
+            "cannot build the upstream response",
+            uuid::Uuid::now_v7(),
+        )
+    })
 }
 
 fn outcome_for(status: StatusCode) -> Outcome {
@@ -597,6 +718,14 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
 // Upstream forwarding
 // ---------------------------------------------------------------------------
 
+/// What the upstream handed back, before the router decides how to forward it.
+enum Fetched {
+    /// A live SSE stream: forward frame by frame, never buffer (`T5`).
+    Sse(reqwest::Response),
+    /// Everything else, read into memory so it can be inspected and logged.
+    Buffered(UpstreamResponse),
+}
+
 /// A forwarded upstream response, buffered.
 struct UpstreamResponse {
     status: StatusCode,
@@ -670,11 +799,12 @@ async fn forward(
     client_headers: &HeaderMap,
     body: &Bytes,
     request_id: uuid::Uuid,
-) -> Result<UpstreamResponse, String> {
+    wants_stream: bool,
+) -> Result<Fetched, String> {
     let mut attempt = 0u8;
     let response = loop {
         attempt += 1;
-        match send_once(state, route, client_headers, body, request_id).await {
+        match send_once(state, route, client_headers, body, request_id, wants_stream).await {
             Ok(response) => break response,
             Err(UpstreamFault::Config(message)) => return Err(message),
             Err(UpstreamFault::Transport(error)) => {
@@ -704,6 +834,13 @@ async fn forward(
 
     let status =
         StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    // Decide *before* reading the body: a stream is forwarded as it arrives, so
+    // nothing may consume it here (`docs/spec.md §4.2`).
+    if wants_stream && status.is_success() && is_sse_response(response.headers()) {
+        return Ok(Fetched::Sse(response));
+    }
+
     let headers = response.headers().clone();
     let bytes = response.bytes().await.map_err(|error| {
         tracing::warn!(request_id = %request_id, error = %error, "cannot read the upstream body");
@@ -724,11 +861,19 @@ async fn forward(
         ));
     }
 
-    Ok(UpstreamResponse {
+    Ok(Fetched::Buffered(UpstreamResponse {
         status,
         headers,
         body: bytes,
-    })
+    }))
+}
+
+fn is_sse_response(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(is_event_stream)
+        .unwrap_or(false)
 }
 
 /// Why an upstream attempt failed.
@@ -746,6 +891,7 @@ async fn send_once(
     client_headers: &HeaderMap,
     body: &Bytes,
     request_id: uuid::Uuid,
+    wants_stream: bool,
 ) -> Result<reqwest::Response, UpstreamFault> {
     let url = format!("{}/chat/completions", route.base_url.trim_end_matches('/'));
 
@@ -766,6 +912,12 @@ async fn send_once(
 
     // Router-owned headers.
     request = request.header("x-request-id", request_id.to_string());
+    // `docs/api.md §1`: a stream must not be compressed on the wire — a gzip
+    // frame would both break the byte-identical guarantee and hide the `data:`
+    // lines from the usage tee.
+    if wants_stream {
+        request = request.header("accept-encoding", "identity");
+    }
 
     // Provider credentials (`docs/providers.md` §4.1): only a `bearer` provider
     // carries an `Authorization` header; a static header can never stand in for it.

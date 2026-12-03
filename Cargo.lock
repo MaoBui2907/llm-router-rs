@@ -1256,6 +1256,7 @@ dependencies = [
  "base64",
  "blake3",
  "chrono",
+ "futures-core",
  "home",
  "http-body-util",
  "icu_normalizer",
