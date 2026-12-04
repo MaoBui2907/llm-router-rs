@@ -145,7 +145,13 @@ export function decide(comments, options = {}) {
   const requireVerdict = options.requireVerdict !== false;
   const all = parseVerdicts(comments);
   const relevant = all.filter((v) => v.kind === 'CTO' || allowQa);
-  const ignored = relevant.length === all.length ? null : all[all.length - 1] ?? null;
+  // Verdict bị loại = verdict không nằm trong `relevant` (hiện chỉ là verdict QA
+  // khi thiếu --allow-qa). Lấy theo đúng tập đó, không lấy phần tử cuối của
+  // `all`: ca bình thường là QA kết luận trước rồi CTO kết luận sau, nên
+  // `all[last]` chính là verdict đang được dùng — in ra một dòng vừa dùng vừa
+  // nói "bỏ qua" chính nó (CTO FAIL vòng 1 HYP-376).
+  const dropped = all.filter((v) => !(v.kind === 'CTO' || allowQa));
+  const ignored = dropped.length > 0 ? dropped[dropped.length - 1] : null;
   const latest = relevant.length > 0 ? relevant[relevant.length - 1] : null;
 
   /** Helper: allow/block, thêm `note` khi cổng không bắt buộc verdict. */

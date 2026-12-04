@@ -166,6 +166,61 @@ test('QA verdict chỉ tính khi --allow-qa, và chỉ cho heading QA', () => {
   assert.equal(decide(qaForgingCto, { allowQa: true }).code, 'UNVERIFIED');
 });
 
+// --- `ignored` phải là verdict **bị loại**, không phải verdict cuối cùng trong
+// danh sách (CTO FAIL vòng 1, HYP-376). Ca QA-trước rồi CTO-sau là ca bình
+// thường, và nó từng in ra dòng "bỏ qua" trỏ vào chính verdict đang được dùng.
+
+test('ignored: QA FAIL trước + CTO PASS sau ⇒ ignored là QA FAIL, KHÔNG trùng latest', () => {
+  const qaFail = comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1');
+  const ctoPass = comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00', 'cto-1');
+  const decision = decide([qaFail, ctoPass]);
+
+  assert.equal(decision.outcome, 'allow');
+  assert.equal(decision.code, 'PASS');
+  assert.equal(decision.latest.commentId, 'cto-1');
+  assert.ok(decision.ignored, 'phải báo verdict bị bỏ qua');
+  assert.equal(decision.ignored.commentId, 'qa-1');
+  assert.notEqual(decision.ignored.commentId, decision.latest.commentId);
+  assert.equal(decision.ignored.verdict, 'FAIL');
+});
+
+test('ignored: chỉ có CTO ⇒ null (không có gì bị bỏ qua)', () => {
+  const decision = decide([comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00')]);
+  assert.equal(decision.outcome, 'allow');
+  assert.equal(decision.ignored, null);
+});
+
+test('ignored: chỉ có QA FAIL ⇒ chặn, ignored là QA FAIL, lý do nêu đúng thiếu --allow-qa', () => {
+  const decision = decide([comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1')]);
+  assert.equal(decision.outcome, 'block');
+  assert.equal(decision.code, 'NONE');
+  assert.equal(decision.ignored.commentId, 'qa-1');
+  assert.match(decision.reason, /--allow-qa/);
+});
+
+test('ignored: với --allow-qa thì QA được tính ⇒ ignored null', () => {
+  const decision = decide(
+    [
+      comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1'),
+      comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00', 'cto-1'),
+    ],
+    { allowQa: true },
+  );
+  assert.equal(decision.outcome, 'allow');
+  assert.equal(decision.ignored, null);
+  assert.equal(decision.latest.commentId, 'cto-1');
+});
+
+test('ignored: lấy verdict bị loại **cuối** khi có nhiều QA verdict', () => {
+  const decision = decide([
+    comment('## QA — PASS', QA_AGENT_ID, '2026-12-04T09:00:00+07:00', 'qa-1'),
+    comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-2'),
+    comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00', 'cto-1'),
+  ]);
+  assert.equal(decision.outcome, 'allow');
+  assert.equal(decision.ignored.commentId, 'qa-2');
+});
+
 test('QA viết `## Duyệt CTO — FAIL` không chặn CTO PASS sau đó, nhưng tự nó là UNVERIFIED', () => {
   const decision = decide([comment('## Duyệt CTO — FAIL', QA_AGENT_ID, '2026-12-04T09:00:00+07:00')]);
   assert.equal(decision.code, 'UNVERIFIED');
@@ -421,6 +476,28 @@ test('--allow-qa cho phép verdict QA PASS, nhưng QA không tự mở cổng kh
   const withFlag = runGate({ comments: fixture, args: ['done', '--issue', ISSUE, '--allow-qa'] });
   assert.equal(withFlag.code, 0, withFlag.stderr);
   assert.equal(withFlag.statusCalls.length, 1);
+});
+
+// Ca QA-FAIL-trước-rồi-CTO-PASS-sau ở mức CLI: dòng `bỏ qua` phải trỏ vào QA,
+// không được trỏ lại chính verdict CTO đang dùng (CTO FAIL vòng 1 HYP-376).
+test('CLI: QA FAIL 10:00 + CTO PASS 11:00 ⇒ “bỏ qua” là QA, verdict dùng là CTO', () => {
+  const run = runGate({
+    comments: [
+      comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1'),
+      comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00', 'cto-1'),
+    ],
+    args: ['done', '--issue', ISSUE, '--dry-run'],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /PASS→allow/);
+
+  const verdictLine = run.stdout.split('\n').find((line) => line.startsWith('verdict gần nhất:'));
+  const ignoredLine = run.stdout.split('\n').find((line) => line.startsWith('bỏ qua:'));
+  assert.ok(verdictLine, run.stdout);
+  assert.ok(ignoredLine, `thiếu dòng "bỏ qua", stdout:\n${run.stdout}`);
+  assert.match(verdictLine, /cto-1/, verdictLine);
+  assert.match(ignoredLine, /qa-1/, ignoredLine);
+  assert.doesNotMatch(ignoredLine, /cto-1/, `"bỏ qua" trỏ vào chính verdict đang dùng:\n${ignoredLine}`);
 });
 
 test('script không chứa secret và không phụ thuộc package ngoài', () => {

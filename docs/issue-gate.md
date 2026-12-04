@@ -71,13 +71,21 @@ Hệ quả cần biết: script chỉ thấy những gì CLI trả về. Nếu m
 comment bị CLI cắt bớt, cổng đánh giá trên phần đọc được — hãy dùng `--dry-run`
 khi nghi ngờ, nó in ra đúng verdict mà cổng đang dựa vào.
 
+## Verdict bị bỏ qua
+
+Khi `--allow-qa` không bật, verdict `## QA — …` là verdict **bị loại**: chúng vẫn
+được nhắc bằng một dòng `bỏ qua: …` để người đọc biết cổng đã thấy và không dùng
+chúng. Dòng đó trỏ vào đúng verdict bị loại **cuối cùng**, không bao giờ trỏ lại
+verdict đang được dùng — ca bình thường là QA kết luận trước rồi CTO kết luận
+sau, nên lấy "verdict cuối của danh sách" sẽ trỏ nhầm vào chính CTO PASS.
+
 ## Test
 
 ```bash
 node --test scripts/issue-gate.test.mjs
 ```
 
-30 case, không cần mạng và không gọi `multica` thật: CLI được thay bằng shim
+36 case, không cần mạng và không gọi `multica` thật: CLI được thay bằng shim
 bash trên `PATH` ghi lại argv + trả fixture JSON. Bất biến quan trọng nhất mà
 test khoá: **khi bị chặn thì `issue status` không được gọi một lần nào**, và khi
 platform từ chối thì chỉ có đúng một lần thử. CI chạy job `issue-gate` trong
