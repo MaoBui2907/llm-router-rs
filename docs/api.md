@@ -21,6 +21,7 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
 - Retry: **không retry** ở MVP. POST `/v1/chat/completions` không idempotent — timeout trước byte đầu **không** chứng minh upstream chưa xử lý/trừ tiền, retry = double-charge. Chỉ thêm khi upstream có idempotency key.
   - Ngoại lệ duy nhất đã triển khai (T4, HYP-308): **connect failure** (TCP/TLS handshake chưa xong — request chưa hề được gửi đi) được thử lại **1 lần**. Đây không phải timeout, nên không có nguy cơ double-charge. Timeout vẫn **không** retry.
+  - **Đã chốt spec, chưa code: `docs/routing.md §5–§6` (HYP-352).** Khi T9 land, retry được mở rộng sang target/key khác **chỉ khi** có bằng chứng upstream chưa xử lý (connect chưa xong, hoặc đã có response 4xx/5xx và chưa có byte nào tới client), trần `ROUTER_MAX_ATTEMPTS` (mặc định 5) + `ROUTER_RETRY_DEADLINE_MS`; timeout và mọi lỗi sau byte đầu vẫn **không** retry. `ROUTER_MAX_ATTEMPTS=1` tắt sạch, về đúng hành vi hôm nay. Phần này **không** mô tả code hiện tại.
 
 Ví dụ (không stream):
 
@@ -47,7 +48,7 @@ Trả các alias đang bật (provider live). Shape giống OpenAI:
 ]}
 ```
 
-Alias bị tắt/archived hoặc provider bị tắt → không xuất hiện. `owned_by` = `provider.name`.
+Alias bị tắt/archived hoặc provider bị tắt → không xuất hiện. `owned_by` = `provider.name`. Khi alias có nhiều target (`docs/routing.md §3`), `owned_by`/`context_window` lấy theo target live có `(priority, id)` nhỏ nhất — shape response **không** đổi, không thêm field (client OpenAI-compatible có thể strict).
 
 ### `GET /healthz`, `GET /readyz`
 

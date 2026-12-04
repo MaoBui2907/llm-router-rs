@@ -2,6 +2,13 @@
 
 Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
+> **Đã chốt spec, chưa migrate: `docs/routing.md` (HYP-352).** Provider sẽ sở hữu **nhiều** upstream key
+> (`provider_key`) và alias sẽ trỏ tới **nhiều** target `(provider, upstream_model)`
+> (`model_alias_target`). Khi `migrations/0003_*.sql` land, `provider.api_key_*` thành cột rỗng không
+> dùng, `model_alias.provider_id/upstream_model/price_*` thành bản mirror của target nhỏ nhất, và
+> `usage_log` thêm `provider_key_id`, `provider_key_hint`, `model_alias_target_id`, `attempt_count`,
+> `attempt_trail`. Đọc `docs/routing.md §7` trước khi sửa DDL hoặc code proxy.
+
 ## Quy ước chung
 
 | Quy ước | Giá trị |
@@ -15,7 +22,7 @@ Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_in
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
 | Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo |
 
-Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `model_alias` → `client_key` → `quota_window` → `usage_log` → `setting`.
+Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `provider_key` → `model_alias` → `model_alias_target` → `client_key` → `quota_window` → `usage_log` → `setting` (`provider_key`/`model_alias_target` sẽ thêm ở `0003`, xem `docs/routing.md §7`).
 
 ## 1. `admin_user`
 
@@ -71,7 +78,12 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
 
-**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` + cả 3 cột key để **chuỗi rỗng**. Hai trigger `provider_auth_kind_ins/upd` giữ bất biến ở cả INSERT và UPDATE: `'none'` ⇒ 3 cột rỗng; `'bearer'` ⇒ `api_key_cipher` dạng `v1:` và `last4`/`fingerprint` khác rỗng — không tồn tại trạng thái nửa vời. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
+**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` + cả 3 cột key để **chuỗi rỗng**. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
+
+> **Sẽ đổi ở `0003` (`docs/routing.md §7`):** bất biến "`'bearer'` ⇒ 3 cột khác rỗng" chấm dứt vì key
+> chuyển sang bảng `provider_key` (1 provider → N key). Hai trigger của `0002` bị bỏ, thay bằng nhóm
+> trigger giữ "1 provider không tự giữ key" + "`auth_kind='bearer'` phải có ≥1 key live". Ở trạng thái
+> hôm nay (trước `0003`) mô tả ở đoạn này vẫn **đúng nguyên văn**.
 
 **Vì sao không dùng NULL / không rebuild bảng:** bỏ `NOT NULL` đòi rebuild bảng (cách "chuẩn" của SQLite), mà rebuild cần `PRAGMA foreign_keys=OFF` **ngoài** transaction — trong transaction pragma đó là no-op, `defer_foreign_keys` vẫn fail ở `COMMIT` vì `model_alias`/`usage_log` trỏ tới bảng bị `DROP`, và driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction (`-- no-transaction` chỉ Postgres tôn trọng). Đã đo trên SQLite 3.40: cả hai đường đều `FOREIGN KEY constraint failed`. `ALTER TABLE … ADD COLUMN` với DEFAULT hằng là thao tác O(1) metadata, hợp lệ trong transaction, không đụng FK/AUTOINCREMENT/index.
 
