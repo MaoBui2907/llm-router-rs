@@ -96,6 +96,18 @@ phải trỏ qua `host.docker.internal`:
 Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
 `http://localhost:11434/v1` — sửa lại thành `host.docker.internal` khi chạy bằng Docker.
 
+### Quy trình: cổng ghi trạng thái issue
+
+`scripts/issue-gate.mjs` là đường **duy nhất** được phép ghi trạng thái kết thúc sau review: chạy khi định đóng issue bằng verdict PASS, đọc comment gốc + reply của issue để tìm verdict gần nhất, và với `done` thì từ chối nếu verdict đó là FAIL hoặc không do reviewer viết (status khác không bắt buộc verdict — workflow cần ghi `in_review` khi bàn giao và `in_progress` sau FAIL; `--require-verdict` để áp luật cho mọi status).
+Ba mã exit: `0` = qua cổng (đã ghi, hoặc `--dry-run` không ghi), `1` = bị chặn (in lý do ra stderr, **không** ghi), `2` = lỗi gọi CLI/platform (đọc comment hỏng, hoặc platform từ chối lệnh ghi — không retry).
+Reviewer hợp lệ: CTO `b66756f8-9fea-4c67-8c5a-b63fa0de101b`, CEO `40648c92-8a5b-4b0d-b29e-5689ce73bed7`; verdict `## QA — PASS/FAIL` của agent QA chỉ tính khi thêm `--allow-qa`. Chi tiết: [`docs/issue-gate.md`](docs/issue-gate.md).
+
+```bash
+node scripts/issue-gate.mjs done --issue HYP-354 --dry-run           # xem quyết định, không ghi
+node scripts/issue-gate.mjs done --issue HYP-354                     # ghi nếu qua cổng
+node --test scripts/issue-gate.test.mjs                              # test (chạy cả trong CI)
+```
+
 ## Deploy từ GHCR
 
 Mỗi lần CI xanh trên `main`, workflow `.github/workflows/cd.yml` build và push image lên
