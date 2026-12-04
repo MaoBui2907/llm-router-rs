@@ -69,6 +69,33 @@ pub fn aad_header(provider_uid: &str, header_name: &str) -> String {
     )
 }
 
+/// Which uid owns an upstream key ciphertext (`provider_key.aad_kind`,
+/// `docs/routing.md §7.1`).
+///
+/// Rows copied out of `provider` by `migrations/0003_provider_keys.sql` were
+/// sealed with AAD `<provider.uid>|api_key` and cannot be re-sealed by a pure
+/// SQL migration (no master key there), so the kind is recorded next to the
+/// ciphertext and drives which uid [`aad_key`] binds to.
+pub const AAD_KIND_PROVIDER_UID: &str = "provider_uid";
+/// Keys created after `0003` are bound to their own `provider_key.uid`.
+pub const AAD_KIND_PROVIDER_KEY_UID: &str = "provider_key_uid";
+
+/// AAD of an upstream key, given the recorded [`provider_key.aad_kind`] and the
+/// uid that kind points at.
+///
+/// The two kinds produce the same `<uid>|api_key` shape on purpose: the binding
+/// strength comes from the uid being per-row (a provider uuid v7, or a
+/// provider-key uuid v7), not from the field name. Storing the kind is what
+/// makes the *right* uid impossible to mix up at read time — a legacy key opened
+/// with the provider-key uid (or vice versa) fails authentication instead of
+/// silently decrypting.
+pub fn aad_key(kind: &str, uid: &str) -> Result<String, CryptoError> {
+    match kind {
+        AAD_KIND_PROVIDER_UID | AAD_KIND_PROVIDER_KEY_UID => Ok(aad(uid, "api_key")),
+        _ => Err(CryptoError::BadEnvelope("unknown provider_key.aad_kind")),
+    }
+}
+
 fn cipher(master: &MasterKey) -> Result<Aes256Gcm, CryptoError> {
     Aes256Gcm::new_from_slice(master.as_bytes()).map_err(|_| CryptoError::Encrypt)
 }
@@ -460,6 +487,96 @@ mod tests {
     fn aad_uses_provider_uid_and_field() {
         assert_eq!(aad("abc", "api_key"), "abc|api_key");
         assert_eq!(aad_header("abc", "X-Api-Key"), "abc|header:x-api-key");
+    }
+
+    #[test]
+    fn aad_key_accepts_only_the_two_recorded_kinds() {
+        assert_eq!(aad_key(AAD_KIND_PROVIDER_UID, "p1").unwrap(), "p1|api_key");
+        assert_eq!(
+            aad_key(AAD_KIND_PROVIDER_KEY_UID, "k1").unwrap(),
+            "k1|api_key"
+        );
+        assert_eq!(
+            aad_key("provider_uid_lowercase", "p1"),
+            Err(CryptoError::BadEnvelope("unknown provider_key.aad_kind"))
+        );
+    }
+
+    #[test]
+    fn legacy_and_new_key_aad_do_not_interchange() {
+        // A row copied out of `provider` keeps the **provider** uid as AAD; a key
+        // created after 0003 is bound to its own **provider-key** uid. The two
+        // kinds produce the same `<uid>|api_key` shape, so the binding comes from
+        // the uids being different rows — which is exactly what makes recording
+        // `aad_kind` next to the ciphertext load-bearing: a legacy row opened with
+        // the provider-key uid fails authentication instead of decrypting.
+        let k = key(11);
+        let legacy = seal(
+            &k,
+            &aad_key(AAD_KIND_PROVIDER_UID, "provider-uid").unwrap(),
+            b"legacy-secret",
+        )
+        .unwrap();
+        let new = seal(
+            &k,
+            &aad_key(AAD_KIND_PROVIDER_KEY_UID, "key-uid").unwrap(),
+            b"new-secret",
+        )
+        .unwrap();
+
+        assert_eq!(
+            open(
+                &k,
+                &aad_key(AAD_KIND_PROVIDER_UID, "provider-uid").unwrap(),
+                &legacy
+            )
+            .unwrap(),
+            b"legacy-secret"
+        );
+        assert_eq!(
+            open(
+                &k,
+                &aad_key(AAD_KIND_PROVIDER_KEY_UID, "key-uid").unwrap(),
+                &new
+            )
+            .unwrap(),
+            b"new-secret"
+        );
+        // The kind only chooses *which* uid is fed in — it adds no domain
+        // separation of its own, so the same uid under either kind is the same
+        // AAD (documented in `aad_key`). What must never work is the **wrong
+        // uid**, because that is the mistake `aad_kind` exists to prevent: a
+        // legacy row opened with its provider-key uid, or a post-0003 row opened
+        // with the provider uid.
+        assert_eq!(
+            aad_key(AAD_KIND_PROVIDER_UID, "x").unwrap(),
+            aad_key(AAD_KIND_PROVIDER_KEY_UID, "x").unwrap()
+        );
+        assert_eq!(
+            open(
+                &k,
+                &aad_key(AAD_KIND_PROVIDER_KEY_UID, "provider-uid").unwrap(),
+                &legacy
+            )
+            .unwrap(),
+            b"legacy-secret"
+        );
+        assert_eq!(
+            open(
+                &k,
+                &aad_key(AAD_KIND_PROVIDER_UID, "not-the-provider-uid").unwrap(),
+                &legacy
+            ),
+            Err(CryptoError::Decrypt)
+        );
+        assert_eq!(
+            open(
+                &k,
+                &aad_key(AAD_KIND_PROVIDER_UID, "provider-uid").unwrap(),
+                &new
+            ),
+            Err(CryptoError::Decrypt)
+        );
     }
 
     #[test]

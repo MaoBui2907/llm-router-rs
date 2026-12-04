@@ -223,11 +223,11 @@ async fn migration_0002_keeps_the_data_and_the_foreign_keys() {
     assert!(bad_kind.is_err(), "auth_kind is limited to bearer|none");
 }
 
-/// The whole `sqlx::migrate!` path (not just the raw SQL) must reach version 2 on
-/// a fresh volume and leave FK enforcement on — this is what
+/// The whole `sqlx::migrate!` path (not just the raw SQL) must reach the latest
+/// version on a fresh volume and leave FK enforcement on — this is what
 /// `AppState::bootstrap` runs.
 #[tokio::test]
-async fn sqlx_migrator_applies_0002_and_leaves_foreign_keys_on() {
+async fn sqlx_migrator_applies_every_migration_and_leaves_foreign_keys_on() {
     let dir = tempfile::TempDir::new().unwrap();
     let pool = llm_router::db::open_and_migrate(&dir.path().join("router.db"))
         .await
@@ -235,7 +235,7 @@ async fn sqlx_migrator_applies_0002_and_leaves_foreign_keys_on() {
 
     assert_eq!(
         llm_router::db::applied_migrations(&pool).await.unwrap(),
-        vec![1, 2]
+        llm_router::db::embedded_migration_versions()
     );
 
     let fk_on = llm_router::db::pragma_i64(&pool, "foreign_keys")
@@ -273,12 +273,17 @@ async fn sqlx_migrator_applies_0002_and_leaves_foreign_keys_on() {
     .fetch_all(&pool)
     .await
     .unwrap();
+    // `0002` installed `provider_auth_kind_ins/upd`; `0003` drops them and
+    // replaces them with the pair that also knows about the pool (B1: a `bearer`
+    // provider needs a live `provider_key`) plus the B2 guard that keeps a key off
+    // the provider row forever.
     assert_eq!(
         triggers,
         vec![
-            "provider_auth_kind_ins".to_string(),
-            "provider_auth_kind_upd".to_string()
+            "provider_bearer_needs_key".to_string(),
+            "provider_no_inline_key_ins".to_string(),
+            "provider_no_inline_key_upd".to_string(),
         ],
-        "both invariants are installed by 0002"
+        "0003 replaces 0002's triggers on `provider`"
     );
 }

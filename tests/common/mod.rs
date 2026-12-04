@@ -379,16 +379,64 @@ pub async fn provider_row(state: &AppState, name: &str) -> ProviderSnapshot {
 pub struct ProviderSnapshot {
     pub id: i64,
     pub uid: String,
-    /// `'bearer'` or `'none'`. A keyless provider (Ollama) has `'none'` and all
-    /// three key columns **empty**; the triggers in `migrations/0002_…` refuse
-    /// any half-set combination.
+    /// `'bearer'` or `'none'`. A keyless provider (`auth_kind='none'`) has no
+    /// pool at all.
     pub auth_kind: String,
+    /// Always empty after `0003`: the three key columns survive as dormant
+    /// `NOT NULL DEFAULT ''` columns that the B2 triggers keep blank, and the
+    /// credential itself lives in `provider_key` ([`key_snapshot`]).
     pub api_key_cipher: String,
     pub api_key_last4: String,
     pub api_key_fingerprint: String,
     pub extra_headers_json: String,
     pub enabled: i64,
     pub archived_at: Option<i64>,
+}
+
+/// One row of a provider's key pool, with the ciphertext, for the at-rest
+/// assertions that used to read the provider row (T8).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct KeySnapshot {
+    pub id: i64,
+    pub uid: String,
+    pub label: String,
+    pub api_key_cipher: String,
+    pub api_key_last4: String,
+    pub api_key_fingerprint: String,
+    pub aad_kind: String,
+    pub priority: i64,
+    pub enabled: i64,
+    pub archived_at: Option<i64>,
+    pub last_error_code: Option<String>,
+}
+
+/// The live key the pool would hand out first: `(priority, id)` smallest among
+/// live, enabled rows.
+pub async fn key_snapshot(state: &AppState, provider_name: &str) -> KeySnapshot {
+    sqlx::query_as::<_, KeySnapshot>(
+        "SELECT k.id, k.uid, k.label, k.api_key_cipher, k.api_key_last4, \
+                k.api_key_fingerprint, k.aad_kind, k.priority, k.enabled, \
+                k.archived_at, k.last_error_code \
+           FROM provider_key k JOIN provider p ON p.id = k.provider_id \
+          WHERE p.name = ?1 AND k.enabled = 1 AND k.archived_at IS NULL \
+          ORDER BY k.priority, k.id LIMIT 1",
+    )
+    .bind(provider_name)
+    .fetch_one(&state.pool)
+    .await
+    .expect("the provider has a live key")
+}
+
+/// Total pool rows, including archived ones.
+pub async fn key_count(state: &AppState, provider_name: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_key k JOIN provider p ON p.id = k.provider_id \
+          WHERE p.name = ?1",
+    )
+    .bind(provider_name)
+    .fetch_one(&state.pool)
+    .await
+    .expect("counts the pool")
 }
 
 /// The `admin_user` row, for direct lockout assertions.

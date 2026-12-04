@@ -1368,11 +1368,26 @@ async fn new_pages_never_render_secret_material() {
         .await;
     assert_eq!(reply.status, 200, "{}", reply.body);
 
-    let ciphertext: String =
+    // After `0003` the credential lives in the pool, not on the provider row
+    // (`provider.api_key_*` stays as an empty, always-blank column).
+    let ciphertext: String = sqlx::query_scalar(
+        "SELECT provider_key.api_key_cipher FROM provider_key \
+           JOIN provider ON provider.id = provider_key.provider_id \
+          WHERE provider.name = 'secretprov'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert!(!ciphertext.is_empty(), "the fixture must own a key");
+    let blank: String =
         sqlx::query_scalar("SELECT api_key_cipher FROM provider WHERE name = 'secretprov'")
             .fetch_one(&harness.state.pool)
             .await
             .unwrap();
+    assert!(
+        blank.is_empty(),
+        "B2: the provider row must never hold a key again"
+    );
     let secret_hash: String = sqlx::query_scalar("SELECT secret_hash FROM client_key LIMIT 1")
         .fetch_one(&harness.state.pool)
         .await

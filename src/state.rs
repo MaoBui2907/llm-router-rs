@@ -74,7 +74,9 @@ impl AppState {
         })?;
 
         tracing::info!(path = %config.db_path.display(), "running migrations");
-        db::migrate(&pool).await?;
+        if let Some(dir) = db::migrate_with_snapshot(&pool, &config.db_path).await? {
+            tracing::info!(dir = %dir.display(), "pre-migration snapshot kept (docs/routing.md §7.4)");
+        }
 
         // `docs/schema.md §7.3`: reservations belong to requests that die with the
         // process, so any `pending_micro_usd` still on disk is stale by definition.
