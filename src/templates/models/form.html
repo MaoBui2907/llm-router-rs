@@ -4,7 +4,11 @@
 <div class="page-head">
   <div>
     <h1>{% if is_new %}Thêm model alias{% else %}Sửa model alias{% endif %}</h1>
-    <p class="lede">Alias là chuỗi client gửi trong <code>model</code>. Giá theo micro-USD trên 1 triệu token; 1 USD = 1.000.000 micro-USD.</p>
+    <p class="lede">
+      Alias là chuỗi client gửi trong <code>model</code>. Nó trỏ tới một <strong>danh sách target
+      theo thứ tự</strong> — mỗi target là một cặp provider + model upstream với giá riêng.
+      Giá theo micro-USD trên 1 triệu token; 1 USD = 1.000.000 micro-USD.
+    </p>
   </div>
   <div class="actions">
     <a class="button secondary" href="/models">Quay lại danh sách</a>
@@ -21,17 +25,46 @@
   </div>
 {% endif %}
 
-<form class="stack card" method="post"
-      action="{% if is_new %}/models{% else %}/models/{{ alias_id }}{% endif %}">
+{% if is_new %}
+{#- Create: one page, alias + strategy + first target. An alias with no target
+    cannot be saved (AC-2), so the first target is part of the create form. -#}
+<form class="stack card" method="post" action="/models">
   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
 
+  <div class="field">
+    <label for="alias">Alias (client gửi)</label>
+    <input id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
+           placeholder="ds-flash" autocomplete="off">
+    <span class="hint">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</span>
+  </div>
+
+  <h2 style="margin-top: 8px;">Chọn target</h2>
   <div class="grid-2">
     <div class="field">
-      <label for="alias">Alias (client gửi)</label>
-      <input id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
-             placeholder="ds-flash" autocomplete="off">
-      <span class="hint">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</span>
+      <label>Chiến lược chọn target</label>
+      <label class="check" for="target_strategy_fallback">
+        <input id="target_strategy_fallback" name="target_strategy" type="radio" value="fallback"
+               {% if target_strategy != "round_robin" %}checked{% endif %}>
+        <code>fallback</code> — luôn bắt đầu từ target đầu tiên, lỗi thì mới sang target kế tiếp
+      </label>
+      <label class="check" for="target_strategy_rr">
+        <input id="target_strategy_rr" name="target_strategy" type="radio" value="round_robin"
+               {% if target_strategy == "round_robin" %}checked{% endif %}>
+        <code>round_robin</code> — xoay vòng theo thứ tự dưới đây
+      </label>
+      <span class="hint">Thứ tự target là thứ tự thử. <code>round_robin</code> vẫn giữ thứ tự này.</span>
     </div>
+    <div class="field">
+      <label for="sticky_limit">Sticky limit</label>
+      <input id="sticky_limit" name="sticky_limit" type="number" min="1" max="100"
+             value="{{ sticky_limit }}" autocomplete="off">
+      <span class="hint">Chỉ dùng cho <code>round_robin</code>: số request liên tiếp một target được
+        phục vụ trước khi nhảy sang target khác. 1..100, mặc định 1.</span>
+    </div>
+  </div>
+
+  <h2 style="margin-top: 8px;">Target đầu tiên</h2>
+  <div class="grid-2">
     <div class="field">
       <label for="provider_id">Provider</label>
       <select id="provider_id" name="provider_id" required>
@@ -42,9 +75,6 @@
         {% endfor %}
       </select>
     </div>
-  </div>
-
-  <div class="grid-2">
     <div class="field">
       <label for="upstream_model">Model upstream</label>
       <input id="upstream_model" name="upstream_model" type="text" value="{{ upstream_model }}"
@@ -56,12 +86,13 @@
       </button>
       <div id="model-suggestions"></div>
     </div>
-    <div class="field">
-      <label for="context_window">Context window (tuỳ chọn)</label>
-      <input id="context_window" name="context_window" type="number" min="0"
-             value="{{ context_window }}" placeholder="65536">
-      <span class="hint">Chỉ để hiển thị và trả trong <code>/v1/models</code>; không dùng để chặn.</span>
-    </div>
+  </div>
+
+  <div class="field">
+    <label for="context_window">Context window (tuỳ chọn)</label>
+    <input id="context_window" name="context_window" type="number" min="0"
+           value="{{ context_window }}" placeholder="65536">
+    <span class="hint">Chỉ để hiển thị và trả trong <code>/v1/models</code>; không dùng để chặn.</span>
   </div>
 
   <h2 style="margin-top: 8px;">Giá — micro-USD / 1M token</h2>
@@ -85,8 +116,203 @@
   </div>
 
   <div class="actions">
-    <button type="submit">{% if is_new %}Tạo alias{% else %}Lưu thay đổi{% endif %}</button>
+    <button type="submit">Tạo alias</button>
     <a class="button secondary" href="/models">Huỷ</a>
   </div>
 </form>
+
+{% else %}
+{#- Edit: settings card, then the target list. Settings and targets are separate
+    POSTs because a target row is edited on its own (each row is its own form). -#}
+<form class="stack card" method="post" action="/models/{{ alias_id }}">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+  <div class="field">
+    <label for="alias">Alias (client gửi)</label>
+    <input id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
+           autocomplete="off">
+    <span class="hint">Đổi tên alias làm client đang gọi tên cũ nhận <code>model_not_found</code>.</span>
+  </div>
+
+  <div class="grid-2">
+    <div class="field">
+      <label>Chiến lược chọn target</label>
+      <label class="check" for="target_strategy_fallback">
+        <input id="target_strategy_fallback" name="target_strategy" type="radio" value="fallback"
+               {% if target_strategy != "round_robin" %}checked{% endif %}>
+        <code>fallback</code> — luôn bắt đầu từ target đầu tiên
+      </label>
+      <label class="check" for="target_strategy_rr">
+        <input id="target_strategy_rr" name="target_strategy" type="radio" value="round_robin"
+               {% if target_strategy == "round_robin" %}checked{% endif %}>
+        <code>round_robin</code> — xoay vòng theo thứ tự dưới đây
+      </label>
+    </div>
+    <div class="field">
+      <label for="sticky_limit">Sticky limit</label>
+      <input id="sticky_limit" name="sticky_limit" type="number" min="1" max="100"
+             value="{{ sticky_limit }}" autocomplete="off">
+      <span class="hint">Chỉ dùng cho <code>round_robin</code>: 1..100.</span>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button type="submit">Lưu thay đổi</button>
+    <a class="button secondary" href="/models">Huỷ</a>
+  </div>
+</form>
+
+<div class="card" id="alias-targets">
+  <div class="page-head">
+    <div>
+      <h2>Target của alias <span class="badge accent">{{ targets.len() }}</span></h2>
+      <p class="lede">
+        Router thử target từ trên xuống. Mỗi target giữ giá riêng; request snapshot giá của target
+        đã phục vụ. Alias phải còn ít nhất một target.
+      </p>
+    </div>
+  </div>
+
+  {% if targets.is_empty() %}
+    <div class="banner warn" role="alert">
+      Alias này chưa có target nào còn sống — nó sẽ không phục vụ được cho tới khi bạn thêm một target.
+    </div>
+  {% else %}
+    {% for t in targets %}
+    <form class="stack" method="post" action="/models/{{ alias_id }}/targets/{{ t.row.id }}">
+      <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+      <div class="page-head" style="margin-bottom: 4px;">
+        <div>
+          <h3>
+            #{{ loop.index }}
+            <span class="mono">{{ t.row.provider_name }}</span> ·
+            <span class="mono">{{ t.row.upstream_model }}</span>
+            {% if t.row.routable() %}
+              <span class="badge ok">sẵn sàng</span>
+            {% else %}
+              <span class="badge warn">không phục vụ</span>
+            {% endif %}
+          </h3>
+          <p class="footnote">{{ t.status }} · priority {{ t.row.priority }}</p>
+        </div>
+        <div class="actions">
+          <button class="tiny secondary" type="submit" name="delta" value="-1" formnovalidate
+                  formaction="/models/{{ alias_id }}/targets/{{ t.row.id }}/move"
+                  {% if t.first %}disabled{% endif %} title="Đưa target lên trước">↑</button>
+          <button class="tiny secondary" type="submit" name="delta" value="1" formnovalidate
+                  formaction="/models/{{ alias_id }}/targets/{{ t.row.id }}/move"
+                  {% if t.last %}disabled{% endif %} title="Đưa target xuống sau">↓</button>
+          <button class="tiny secondary" type="submit" formnovalidate
+                  formaction="/models/{{ alias_id }}/targets/{{ t.row.id }}/toggle">
+            {% if t.row.enabled() %}Tắt{% else %}Bật{% endif %}
+          </button>
+          <button class="tiny danger" type="submit" formnovalidate
+                  formaction="/models/{{ alias_id }}/targets/{{ t.row.id }}/archive"
+                  onclick="return confirm('Archive target này? Alias sẽ không gọi tới nó nữa; lịch sử usage vẫn giữ.');">
+            Xoá
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="provider_id_{{ t.row.id }}">Provider</label>
+          <select id="provider_id_{{ t.row.id }}" name="provider_id" required>
+            {% for p in providers %}
+              <option value="{{ p.id }}" {% if p.id == t.row.provider_id %}selected{% endif %}>
+                {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="upstream_model_{{ t.row.id }}">Model upstream</label>
+          <input id="upstream_model_{{ t.row.id }}" name="upstream_model" type="text"
+                 value="{{ t.row.upstream_model }}" required maxlength="200" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="grid-4">
+        <div class="field">
+          <label for="price_in_{{ t.row.id }}">Input / 1M</label>
+          <input id="price_in_{{ t.row.id }}" name="price_in" type="number" min="0" step="1"
+                 value="{{ t.row.price_in }}" required>
+          <span class="hint">Hiện tại: {{ t.row.price_in_display() }}</span>
+        </div>
+        <div class="field">
+          <label for="price_cached_in_{{ t.row.id }}">Cached / 1M</label>
+          <input id="price_cached_in_{{ t.row.id }}" name="price_cached_in" type="number" min="0" step="1"
+                 value="{{ t.row.cached_price_input() }}">
+          <span class="hint">Trống = theo giá input. Hiện tại: {{ t.row.price_cached_in_display() }}</span>
+        </div>
+        <div class="field">
+          <label for="price_out_{{ t.row.id }}">Output / 1M</label>
+          <input id="price_out_{{ t.row.id }}" name="price_out" type="number" min="0" step="1"
+                 value="{{ t.row.price_out }}" required>
+          <span class="hint">Hiện tại: {{ t.row.price_out_display() }}</span>
+        </div>
+        <div class="field">
+          <label for="context_window_{{ t.row.id }}">Context</label>
+          <input id="context_window_{{ t.row.id }}" name="context_window" type="number" min="0"
+                 value="{{ t.row.context_window_input() }}" placeholder="65536">
+          <span class="hint">Tuỳ chọn.</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="secondary" type="submit">Lưu target</button>
+      </div>
+      <hr>
+    </form>
+    {% endfor %}
+  {% endif %}
+
+  <h3>Thêm target</h3>
+  <p class="hint">Target mới luôn nằm <strong>cuối</strong> danh sách, nên thêm target không đổi
+    target đang phục vụ. Dùng ↑ để đưa nó lên trước.</p>
+  <form class="stack" method="post" action="/models/{{ alias_id }}/targets">
+    <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+    <div class="grid-2">
+      <div class="field">
+        <label for="new_provider_id">Provider</label>
+        <select id="new_provider_id" name="provider_id" required>
+          {% for p in providers %}
+            <option value="{{ p.id }}" {% if p.id == provider_id %}selected{% endif %}>
+              {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="new_upstream_model">Model upstream</label>
+        <input id="new_upstream_model" name="upstream_model" type="text" value="{{ upstream_model }}"
+               required maxlength="200" placeholder="deepseek-chat" autocomplete="off">
+      </div>
+    </div>
+    <div class="grid-4">
+      <div class="field">
+        <label for="new_price_in">Input / 1M</label>
+        <input id="new_price_in" name="price_in" type="number" min="0" step="1" value="{{ price_in }}" required>
+      </div>
+      <div class="field">
+        <label for="new_price_cached_in">Cached / 1M</label>
+        <input id="new_price_cached_in" name="price_cached_in" type="number" min="0" step="1"
+               value="{{ price_cached_in }}">
+      </div>
+      <div class="field">
+        <label for="new_price_out">Output / 1M</label>
+        <input id="new_price_out" name="price_out" type="number" min="0" step="1" value="{{ price_out }}" required>
+      </div>
+      <div class="field">
+        <label for="new_context_window">Context</label>
+        <input id="new_context_window" name="context_window" type="number" min="0"
+               value="{{ context_window }}" placeholder="65536">
+      </div>
+    </div>
+    <div class="actions">
+      <button type="submit">Thêm target</button>
+    </div>
+  </form>
+</div>
+{% endif %}
 {% endblock %}

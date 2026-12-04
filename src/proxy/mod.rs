@@ -713,6 +713,13 @@ struct ModelRow {
 /// Only live rows on live providers appear: archiving or disabling either side
 /// removes the alias, which is what makes `/v1/models` a truthful catalogue
 /// instead of a dump of the configuration tables.
+///
+/// Since `0003` an alias owns an ordered target list, so `owned_by` and
+/// `context_window` come from the alias's **smallest live target** `(priority,
+/// id)` — the one `fallback` would serve first, and the same row the mirror
+/// columns on `model_alias` are kept equal to (`docs/routing.md §3`). The JSON
+/// shape is deliberately unchanged: no target information leaks into the OpenAI
+/// response, because strict OpenAI clients reject unknown fields.
 async fn models(State(state): State<AppState>, request: Request) -> Response {
     let request_id = uuid::Uuid::now_v7();
     let header = request
@@ -723,12 +730,21 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
         return auth_error_rejection(request_id, error);
     }
 
+    // `t.id = (SELECT MIN(...))` rather than a window function or a `GROUP BY`: it
+    // uses the `model_alias_target` unique index on `(model_alias_id, priority)`
+    // and cannot fan out an alias into two rows. An alias with no live target is
+    // simply absent from the catalogue — it has nothing to serve.
     let rows: Vec<ModelRow> = match sqlx::query_as(
         "SELECT a.alias AS alias,
                 p.name AS provider_name,
-                a.context_window AS context_window
+                t.context_window AS context_window
            FROM model_alias a
-           JOIN provider p ON p.id = a.provider_id
+           JOIN model_alias_target t
+                ON t.id = (SELECT t2.id FROM model_alias_target t2
+                            WHERE t2.model_alias_id = a.id
+                              AND t2.archived_at IS NULL AND t2.enabled = 1
+                            ORDER BY t2.priority, t2.id LIMIT 1)
+           JOIN provider p ON p.id = t.provider_id
           WHERE a.enabled = 1 AND a.archived_at IS NULL
             AND p.enabled = 1 AND p.archived_at IS NULL
           ORDER BY a.alias",
