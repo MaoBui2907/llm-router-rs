@@ -191,6 +191,12 @@ impl Browser {
         }
     }
 
+    /// The `Cookie:` header this browser would send — for tests that open
+    /// several connections in parallel instead of going through `post_form`.
+    pub fn session_cookie(&self) -> String {
+        self.cookie_header().unwrap_or_default()
+    }
+
     fn cookie_header(&self) -> Option<String> {
         if self.cookies.is_empty() {
             return None;

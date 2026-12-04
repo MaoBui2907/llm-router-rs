@@ -1017,3 +1017,237 @@ async fn targets_are_scoped_to_their_alias() {
         "no cross-alias archive"
     );
 }
+
+// ---------------------------------------------------------------------------
+// CTO review vòng 1 — B1/B2: priority phải nguyên tử, reorder phải đổi thật
+// ---------------------------------------------------------------------------
+
+/// B1 (CTO FAIL vòng 1) — `priority` của target mới phải được tính **trong**
+/// cùng câu ghi.
+///
+/// Hai submit đồng thời (double-click "Thêm target", hai tab admin) đọc cùng một
+/// `MAX(priority)` rồi ghi cùng một số. Khi đó thứ tự `(priority, id)` không còn
+/// là thứ tự operator thấy, và `fallback` của T10 sẽ chạy trên một dãy nhoà số.
+///
+/// Test này mở nhiều kết nối song song thật (không tuần tự hoá ở client), và đòi
+/// **hai** điều: không cặp `priority` nào trùng, và thứ tự đọc ra khớp thứ tự
+/// chèn. Nó FAIL trên `4c9f989` vì `MAX(priority)+10` được đọc ở một câu riêng
+/// ngoài transaction ghi.
+#[tokio::test]
+async fn concurrent_target_creates_never_share_a_priority() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+
+    // One CSRF token can be captured up front: it belongs to the session, not to
+    // the page, so a burst of parallel POSTs may reuse it exactly as a
+    // double-clicked button would.
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    // More writers than the pool has connections (`MAX_CONNECTIONS` = 8), so the
+    // queue itself is exercised: contention must degrade into a bounded retry, not
+    // into a 500 or a shared priority.
+    let candidates = [
+        "m-a", "m-b", "m-c", "m-d", "m-e", "m-f", "m-g", "m-h", "m-i", "m-j", "m-k", "m-l",
+    ];
+
+    let url = format!("{}/models/{alias_id}/targets", harness.base);
+    let cookie = browser.session_cookie();
+    let provider_id = provider_id.to_string();
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("builds an HTTP client");
+
+    // One task per POST, driven together: `post_form` would serialise the
+    // requests, and the bug only exists while two of them overlap.
+    let mut set = tokio::task::JoinSet::new();
+    for model in candidates {
+        let http = http.clone();
+        let url = url.clone();
+        let cookie = cookie.clone();
+        let provider_id = provider_id.clone();
+        let csrf = csrf.clone();
+        set.spawn(async move {
+            let response = http
+                .post(&url)
+                .header("cookie", cookie)
+                .form(&[
+                    ("provider_id", provider_id.as_str()),
+                    ("upstream_model", model),
+                    ("price_in", "200000"),
+                    ("price_out", "800000"),
+                    ("_csrf", csrf.as_str()),
+                ])
+                .send()
+                .await
+                .expect("POST completes");
+            response.status()
+        });
+    }
+    let mut statuses: Vec<reqwest::StatusCode> = Vec::new();
+    while let Some(result) = set.join_next().await {
+        statuses.push(result.expect("task did not panic"));
+    }
+
+    let accepted = statuses
+        .iter()
+        .filter(|status| status.as_u16() == 302)
+        .count();
+    assert_eq!(
+        accepted,
+        candidates.len(),
+        "every parallel create should be accepted once, got {statuses:?}"
+    );
+
+    let targets = live_targets(&harness, alias_id).await;
+    assert_eq!(
+        targets.len(),
+        1 + candidates.len(),
+        "no create was lost: {:?}",
+        targets
+            .iter()
+            .map(|t| &t.upstream_model)
+            .collect::<Vec<_>>()
+    );
+
+    let mut priorities: Vec<i64> = targets.iter().map(|t| t.priority).collect();
+    let total = priorities.len();
+    priorities.sort_unstable();
+    priorities.dedup();
+    assert_eq!(
+        priorities.len(),
+        total,
+        "B1: every target must own a distinct priority, got {:?}",
+        targets
+            .iter()
+            .map(|t| (t.upstream_model.as_str(), t.priority))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// B2 (CTO FAIL vòng 1) — ↑/↓ phải đổi thứ tự thật, kể cả khi hai target đang
+/// hoà `priority`.
+///
+/// Nhánh tie-break cũ cộng `delta*10` vào row *kia*, tức đẩy nó ra **sau** row
+/// vừa chuyển — đọc `(priority, id)` vẫn ra thứ tự cũ, mà handler vẫn trả 302
+/// "đã đổi thứ tự". Tệ hơn, phép ↑ tạo thêm một chỗ hoà mới. Hệ quả: một cặp
+/// hoà `priority` vĩnh viễn không đổi chỗ được qua UI.
+///
+/// Test ép trạng thái hoà bằng SQL trực tiếp (đúng cách CTO tái hiện), rồi đòi
+/// cả hai chiều đều đổi thứ tự đọc ra.
+#[tokio::test]
+async fn reordering_works_even_when_priorities_tie() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+    for model in ["model-b", "model-a"] {
+        let reply = add_target(&mut browser, alias_id, &target(provider_id, model, 200_000)).await;
+        assert_eq!(reply.status, 302, "{}", reply.body);
+    }
+
+    // Force the tie the review reproduced: rows 2 and 3 share priority 10.
+    let targets = live_targets(&harness, alias_id).await;
+    assert_eq!(targets.len(), 3);
+    sqlx::query("UPDATE model_alias_target SET priority = 10 WHERE id = ?1")
+        .bind(targets[2].id)
+        .execute(&harness.state.pool)
+        .await
+        .expect("forces the tie");
+
+    let order = |rows: &[StoredTarget]| -> Vec<String> {
+        rows.iter()
+            .map(|t| t.upstream_model.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = live_targets(&harness, alias_id).await;
+    assert_eq!(
+        order(&before),
+        vec!["deepseek-chat", "model-b", "model-a"],
+        "start state: the tie is read in `id` order"
+    );
+
+    // ↓ on the middle row must really move it below its tied neighbour.
+    let moved = before[1].id;
+    let reply = move_target(&mut browser, alias_id, moved, 1).await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let after_down = live_targets(&harness, alias_id).await;
+    assert_eq!(
+        order(&after_down),
+        vec!["deepseek-chat", "model-a", "model-b"],
+        "B2: ↓ must reorder even when the two rows tie on priority"
+    );
+    assert_eq!(after_down[2].id, moved, "the moved row is the same row");
+
+    // ↑ on the tail must put it back above its tied neighbour.
+    let reply = move_target(&mut browser, alias_id, moved, -1).await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let after_up = live_targets(&harness, alias_id).await;
+    assert_eq!(
+        order(&after_up),
+        vec!["deepseek-chat", "model-b", "model-a"],
+        "B2: ↑ must reorder too"
+    );
+
+    // And the move must not leave new ties behind: a reorder that "succeeds"
+    // while creating another tie is how a row becomes unmovable for good.
+    let mut priorities: Vec<i64> = after_up.iter().map(|t| t.priority).collect();
+    let total = priorities.len();
+    priorities.sort_unstable();
+    priorities.dedup();
+    assert_eq!(
+        priorities.len(),
+        total,
+        "B2: reordering must leave a strictly increasing sequence, got {:?}",
+        after_up
+            .iter()
+            .map(|t| (t.upstream_model.as_str(), t.priority))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        after_up.windows(2).all(|w| w[0].priority < w[1].priority),
+        "the stored order must be unambiguous: {:?}",
+        after_up.iter().map(|t| t.priority).collect::<Vec<_>>()
+    );
+}

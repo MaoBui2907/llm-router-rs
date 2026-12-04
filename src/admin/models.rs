@@ -404,6 +404,106 @@ async fn provider_options(state: &AppState) -> Result<Vec<ProviderOption>, Admin
     .await?)
 }
 
+/// How often a write that lost a contention race is retried before the operator
+/// gets an error. Each retry re-reads and re-writes inside one lock, so the window
+/// is microseconds; three attempts is already generous.
+const APPEND_ATTEMPTS: u32 = 3;
+
+/// Append `target` to an alias, assigning the next free `priority`.
+///
+/// The value is computed by the INSERT itself, inside a transaction that already
+/// holds the database write lock, so two concurrent submits cannot read the same
+/// `MAX(priority)` and write the same number — the bug the first review found on
+/// `4c9f989`.
+///
+/// Both halves matter and neither is enough alone:
+///
+/// * **`BEGIN IMMEDIATE`, not `BEGIN`.** A deferred transaction (what
+///   `pool.begin()` issues) takes the write lock at the first *write*, i.e. after
+///   the read; `IMMEDIATE` takes it first, so the two statements are serialised
+///   against every other writer. The read and the insert are also one statement,
+///   so there is no gap for a competing writer to slot into even in principle.
+/// * **Retry on `SQLITE_BUSY`.** A transaction that starts while another writer
+///   holds the lock gets `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` rather than a
+///   silent super-fresh read, so it must be rolled back and re-run. Retries are
+///   bounded by [`APPEND_ATTEMPTS`] and only for lock contention — a duplicate
+///   `(provider, model)` pair is *not* retried, it is reported.
+///
+/// New targets go last, so adding one never changes what the alias currently
+/// serves — that is the whole point of an ordered fallback list.
+async fn append_target(
+    state: &AppState,
+    alias_id: i64,
+    target: &TargetInput,
+    now: i64,
+) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // A dedicated pooled connection, because the transaction has to be spelled
+        // out by hand: sqlx has no `BEGIN IMMEDIATE` transaction helper.
+        let mut conn = state.pool.acquire().await?;
+        if let Err(err) = sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
+            if is_busy(&err) && attempt < APPEND_ATTEMPTS {
+                tracing::debug!(alias_id, attempt, "append target: database stayed locked");
+                continue;
+            }
+            return Err(err);
+        }
+
+        let inserted = sqlx::query(
+            "INSERT INTO model_alias_target \
+                (model_alias_id, provider_id, upstream_model, priority, \
+                 price_in_micro_per_mtok, price_cached_in_micro_per_mtok, \
+                 price_out_micro_per_mtok, context_window, enabled, created_at, updated_at) \
+             SELECT ?1, ?2, ?3, \
+                    COALESCE(MAX(priority), -?9) + ?9, \
+                    ?4, ?5, ?6, ?7, 1, ?8, ?8 \
+               FROM model_alias_target WHERE model_alias_id = ?1",
+        )
+        .bind(alias_id)
+        .bind(target.provider_id)
+        .bind(&target.upstream_model)
+        .bind(target.price_in)
+        .bind(target.price_cached_in)
+        .bind(target.price_out)
+        .bind(target.context_window)
+        .bind(now)
+        .bind(PRIORITY_STEP)
+        .execute(&mut *conn)
+        .await;
+
+        let result = match inserted {
+            Ok(result) => result,
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                if is_busy(&err) && attempt < APPEND_ATTEMPTS {
+                    tracing::debug!(alias_id, attempt, "append target lost a contention race");
+                    continue;
+                }
+                return Err(err);
+            }
+        };
+
+        match sqlx::query("COMMIT").execute(&mut *conn).await {
+            Ok(_) => return Ok(result),
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(err);
+            }
+        }
+    }
+}
+
+/// `SQLITE_BUSY` / `SQLITE_LOCKED` (and their extended codes): another writer
+/// held the lock, so the transaction must be re-run. A unique violation is not
+/// busy and must never be retried.
+fn is_busy(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| matches!(&*code, "5" | "6"))
+}
+
 // ---------------------------------------------------------------------------
 // Validation (pure, unit-tested)
 // ---------------------------------------------------------------------------
@@ -1244,35 +1344,7 @@ async fn add_target(
     }
 
     let now = now_ms();
-    // New targets go last, so adding one never changes what the alias currently
-    // serves — that is the whole point of an ordered fallback list.
-    let priority: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(priority), -?1) + ?1 FROM model_alias_target \
-          WHERE model_alias_id = ?2",
-    )
-    .bind(PRIORITY_STEP)
-    .bind(id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let inserted = sqlx::query(
-        "INSERT INTO model_alias_target \
-            (model_alias_id, provider_id, upstream_model, priority, \
-             price_in_micro_per_mtok, price_cached_in_micro_per_mtok, \
-             price_out_micro_per_mtok, context_window, enabled, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9)",
-    )
-    .bind(id)
-    .bind(target.provider_id)
-    .bind(&target.upstream_model)
-    .bind(priority)
-    .bind(target.price_in)
-    .bind(target.price_cached_in)
-    .bind(target.price_out)
-    .bind(target.context_window)
-    .bind(now)
-    .execute(&state.pool)
-    .await;
+    let inserted = append_target(&state, id, &target, now).await;
 
     if let Err(err) = inserted {
         if is_unique_violation(&err) {
@@ -1379,9 +1451,26 @@ async fn update_target(
 
 /// `POST /models/{id}/targets/{target_id}/move` — the ↑/↓ buttons.
 ///
-/// Rewrites only the two swapped rows' priorities, inside one transaction, so the
-/// order is never observable half-applied. A no-op at either end of the list (the
-/// button is disabled in the UI, but a stale tab can still post it).
+/// The list is read in routing order `(priority, id)`, the two rows swap places in
+/// that vector, and **the whole sequence is written back as `0, 10, 20…`** inside
+/// one `BEGIN IMMEDIATE` transaction. Renumbering the full list rather than
+/// trading two values is what makes the result unambiguous:
+///
+/// * Trading values only works while priorities are distinct. A pair that shares a
+///   priority (possible: an earlier release computed `priority` outside the write,
+///   and T8's backfill can hand two rows the same number) is read in `id` order, so
+///   writing the same two values back changes nothing while the UI reports success
+///   — the bug the first review found on `4c9f989`.
+/// * Writing the desired order back leaves strictly increasing priorities, so the
+///   next move always starts from an unambiguous state instead of inheriting one.
+///
+/// After writing, the order is read back and compared: if it still differs, the
+/// operator gets a `400` rather than a silent "đã đổi thứ tự". The same `400` is
+/// used for a row that is no longer in the list (someone archived it in another
+/// tab while this button was being clicked).
+///
+/// A no-op at either end of the list is still a redirect, not an error: the button
+/// is disabled in the UI, but a stale tab can legitimately post it.
 async fn move_target(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
@@ -1399,7 +1488,7 @@ async fn move_target(
     let targets = list_targets(&state, id).await?;
     let Some(index) = targets.iter().position(|target| target.id == target_id) else {
         return Err(AdminError::NotFound(
-            "Target không tồn tại trong alias này.".to_string(),
+            "Target không tồn tại trong alias này hoặc đã bị archive.".to_string(),
         ));
     };
     let destination = index as i64 + delta;
@@ -1410,33 +1499,65 @@ async fn move_target(
         ));
     }
 
-    let this = &targets[index];
-    let other = &targets[destination as usize];
-    let now = now_ms();
+    // The desired order: the two neighbours swap, everything else keeps its place.
+    let mut desired: Vec<i64> = targets.iter().map(|target| target.id).collect();
+    desired.swap(index, destination as usize);
 
-    let mut tx = state.pool.begin().await?;
-    // Ties are broken by `id`, so equal priorities would not actually swap the
-    // rows: give the moved row a strictly smaller (or larger) value when the two
-    // neighbours happen to share one.
-    let (this_priority, other_priority) = if this.priority == other.priority {
-        let step = delta * PRIORITY_STEP;
-        (other.priority, other.priority + step)
-    } else {
-        (other.priority, this.priority)
-    };
-    sqlx::query("UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1")
-        .bind(this.id)
-        .bind(this_priority)
+    let now = now_ms();
+    let mut conn = state.pool.acquire().await?;
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+
+    // Write the whole sequence back as `0, 10, 20…`, so the stored order is exactly
+    // the order just computed — no tie can survive and no tie can be created.
+    for (position, row_id) in desired.iter().enumerate() {
+        let priority = position as i64 * PRIORITY_STEP;
+        let written = sqlx::query(
+            "UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1",
+        )
+        .bind(row_id)
+        .bind(priority)
         .bind(now)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1")
-        .bind(other.id)
-        .bind(other_priority)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+        .execute(&mut *conn)
+        .await;
+        if let Err(err) = written {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            return Err(err.into());
+        }
+    }
+
+    // Read the order back before committing: a write that reported success but did
+    // not move the rows is the failure mode the review rejected, so it is checked,
+    // not assumed.
+    let stored: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM model_alias_target \
+          WHERE model_alias_id = ?1 AND archived_at IS NULL \
+          ORDER BY priority, id",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    if stored != desired {
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        tracing::warn!(
+            alias_id = id,
+            target_id,
+            delta,
+            expected = ?desired,
+            actual = ?stored,
+            "alias target order did not change"
+        );
+        return Err(AdminError::BadRequest(
+            "Không đổi được thứ tự target: danh sách vừa bị thay đổi ở nơi khác. \
+             Tải lại trang rồi thử lại."
+                .to_string(),
+        ));
+    }
+
+    if let Err(err) = sqlx::query("COMMIT").execute(&mut *conn).await {
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        return Err(err.into());
+    }
 
     tracing::info!(alias_id = id, target_id, delta, "alias target moved");
     Ok(crate::admin::redirect(
