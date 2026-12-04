@@ -174,6 +174,14 @@ pub struct StreamContext {
     pub alias: String,
     pub provider_id: i64,
     pub provider_name: String,
+    /// The `(provider, model)` target that served the stream.
+    pub model_alias_target_id: Option<i64>,
+    /// The pool key that served it (`api_key_last4` hint only).
+    pub provider_key_id: Option<i64>,
+    pub provider_key_hint: Option<String>,
+    pub attempt_count: i64,
+    /// JSON trail of the failed attempts that preceded this one.
+    pub attempt_trail: Option<String>,
     pub upstream_model: String,
     pub prices: Prices,
     pub reservation: Reservation,
@@ -346,6 +354,11 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
             alias: Some(ctx.alias),
             provider_id: Some(ctx.provider_id),
             provider_name: Some(ctx.provider_name),
+            model_alias_target_id: ctx.model_alias_target_id,
+            provider_key_id: ctx.provider_key_id,
+            provider_key_hint: ctx.provider_key_hint,
+            attempt_count: ctx.attempt_count,
+            attempt_trail: ctx.attempt_trail,
             upstream_model: Some(ctx.upstream_model),
             status_code: i64::from(ctx.status.as_u16()),
             outcome,
