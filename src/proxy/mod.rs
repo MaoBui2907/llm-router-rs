@@ -94,7 +94,14 @@ struct Route {
     provider_name: String,
     base_url: String,
     auth_kind: String,
-    api_key_cipher: String,
+    /// `true` when the provider rotates its pool (`key_strategy='round_robin'`).
+    ///
+    /// T8 ships `fill_first` only, so this is not read yet — it is selected here,
+    /// and asserted by the migration test, so T10 can switch on it without
+    /// touching `resolve_route` again. Kept as a `bool` rather than the raw string
+    /// so the "unknown strategy" case cannot silently behave like a strategy.
+    #[allow(dead_code)]
+    round_robin_keys: bool,
     extra_headers_json: String,
     provider_enabled: bool,
     provider_archived: bool,
@@ -115,7 +122,7 @@ async fn resolve_route(state: &AppState, alias: &str) -> Result<Option<Route>, s
                 a.enabled AS alias_enabled, (a.archived_at IS NOT NULL) AS alias_archived,
                 p.id AS provider_id, p.uid AS provider_uid, p.name AS provider_name,
                 p.base_url, p.auth_kind,
-                p.api_key_cipher, p.extra_headers_json,
+                (p.key_strategy = 'round_robin') AS round_robin_keys, p.extra_headers_json,
                 p.enabled AS provider_enabled, (p.archived_at IS NOT NULL) AS provider_archived
            FROM model_alias a
            JOIN provider p ON p.id = a.provider_id
@@ -1000,15 +1007,33 @@ async fn send_once(
     // Provider credentials (`docs/providers.md` §4.1): only a `bearer` provider
     // carries an `Authorization` header; a static header can never stand in for it.
     if route.auth_kind == "bearer" {
-        let secret = crate::admin::providers::open_upstream_key(
-            state,
-            &route.provider_uid,
-            &route.api_key_cipher,
-        )
-        .inspect_err(|_| {
-            tracing::error!(provider = %route.provider_name, "cannot decrypt the upstream key");
-        })
-        .map_err(UpstreamFault::Config)?;
+        // The key lives in the provider's pool, never in `provider` (B2). T8 picks
+        // the first live key by `(priority, id)`; the strategy matrix lands in T10.
+        let found = crate::admin::provider_keys::select_fill_first(state, route.provider_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    provider = %route.provider_name,
+                    error = %error,
+                    "cannot read the provider key pool"
+                );
+                UpstreamFault::Config("không đọc được key pool của provider".to_string())
+            })?;
+        let Some(key) = found else {
+            // Unreachable while the B1 trigger holds; a loud config error beats
+            // sending an unauthenticated request that the upstream would bill as
+            // a 401 the client cannot act on.
+            tracing::error!(provider = %route.provider_name, "bearer provider has no live key");
+            return Err(UpstreamFault::Config(
+                "provider chưa có key khả dụng".to_string(),
+            ));
+        };
+        let secret = key
+            .open(state, &route.provider_uid)
+            .inspect_err(|_| {
+                tracing::error!(provider = %route.provider_name, "cannot decrypt the upstream key");
+            })
+            .map_err(UpstreamFault::Config)?;
         request = request.header(AUTHORIZATION, format!("Bearer {secret}"));
     }
     let extra = crate::admin::providers::open_static_headers(

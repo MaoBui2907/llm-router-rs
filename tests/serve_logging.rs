@@ -42,9 +42,11 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         .expect("schema");
     let master = MasterKey::parse(MASTER_KEY).expect("valid master key");
     let uid = uuid::Uuid::now_v7().to_string();
+    let key_uid = uuid::Uuid::now_v7().to_string();
+    // After `0003` a new key is sealed against its own `provider_key.uid`.
     let sealed = crypto::seal(
         &master,
-        &crypto::aad(&uid, "api_key"),
+        &crypto::aad(&key_uid, "api_key"),
         UPSTREAM_KEY.as_bytes(),
     )
     .expect("seals the upstream key");
@@ -54,12 +56,10 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         "INSERT INTO provider (uid, name, display_name, base_url, api_key_cipher, \
              api_key_last4, api_key_fingerprint, extra_headers_json, auth_kind, enabled, \
              created_at, updated_at) \
-         VALUES (?1,'mock','mock',?2,?3,'1a2b',?4,'{}','bearer',1,1,1)",
+         VALUES (?1,'mock','mock',?2,'','','','{}','bearer',1,1,1)",
     )
     .bind(&uid)
     .bind(base_url)
-    .bind(&sealed)
-    .bind(&fingerprint)
     .execute(&pool)
     .await
     .expect("provider row");
@@ -69,6 +69,19 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         .fetch_one(&pool)
         .await
         .unwrap();
+
+    sqlx::query(
+        "INSERT INTO provider_key (uid, provider_id, label, api_key_cipher, api_key_last4, \
+             api_key_fingerprint, aad_kind, priority, enabled, created_at, updated_at) \
+         VALUES (?1,?2,'default',?3,'1a2b',?4,'provider_key_uid',0,1,1,1)",
+    )
+    .bind(&key_uid)
+    .bind(provider_id)
+    .bind(&sealed)
+    .bind(&fingerprint)
+    .execute(&pool)
+    .await
+    .expect("provider_key row");
 
     sqlx::query(
         "INSERT INTO model_alias (alias, provider_id, upstream_model, price_in_micro_per_mtok, \

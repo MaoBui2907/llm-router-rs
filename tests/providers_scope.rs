@@ -129,7 +129,17 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
     let id = provider_id(&harness, "deepseek").await;
     let before = provider_row(&harness.state, "deepseek").await;
     assert_eq!(before.auth_kind, "bearer");
-    assert!(before.api_key_cipher.starts_with("v1:"));
+    assert_eq!(
+        before.api_key_cipher, "",
+        "0003: the credential lives in the pool, not on the provider row"
+    );
+    assert!(
+        key_snapshot(&harness.state, "deepseek")
+            .await
+            .api_key_cipher
+            .starts_with("v1:"),
+        "the pool holds the sealed envelope"
+    );
 
     // The edit page offers the checkbox for a keyed provider.
     let form = browser.get(&format!("/providers/{id}")).await;
@@ -167,9 +177,23 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
         "T2.8: all three key columns go empty together: {after:?}"
     );
 
+    assert_eq!(
+        key_count(&harness.state, "deepseek").await,
+        1,
+        "the key row is archived, not deleted"
+    );
+    let live: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_key WHERE archived_at IS NULL \
+           AND provider_id = (SELECT id FROM provider WHERE name = 'deepseek')",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0, "no live key left in the pool");
+
     // The list now shows a dash and the detail page no longer offers the tick.
     let list = browser.get("/providers").await;
-    assert!(!list.body.contains("…7d3e"), "no key hint left");
+    assert!(!list.body.contains("7d3e"), "no key hint left");
     let detail = browser.get(&format!("/providers/{id}")).await;
     assert!(!detail.body.contains("name=\"remove_key\""));
 

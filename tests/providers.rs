@@ -32,7 +32,13 @@ async fn creating_a_provider_seals_the_key_and_the_page_only_shows_last4() {
     assert_eq!(reply.status, 302, "{}", reply.body);
 
     let row = provider_row(&harness.state, "deepseek").await;
-    let cipher = &row.api_key_cipher;
+    // T8: the credential now lives in the pool; the provider row stays blank (B2).
+    assert_eq!(row.api_key_cipher, "", "no ciphertext on the provider row");
+    assert_eq!(row.api_key_last4, "");
+    assert_eq!(row.api_key_fingerprint, "");
+
+    let key = key_snapshot(&harness.state, "deepseek").await;
+    let cipher = &key.api_key_cipher;
     // AC-3: ciphertext is a v1 envelope and holds no plaintext.
     assert!(
         cipher.starts_with("v1:"),
@@ -46,12 +52,17 @@ async fn creating_a_provider_seals_the_key_and_the_page_only_shows_last4() {
         !cipher.contains("FIXTURE"),
         "no fragment of the key may leak into the ciphertext"
     );
-    assert_eq!(row.api_key_last4.as_str(), "7d3e");
+    assert_eq!(key.api_key_last4.as_str(), "7d3e");
     assert_eq!(
-        row.api_key_fingerprint.as_str(),
+        key.api_key_fingerprint.as_str(),
         llm_router::crypto::blake3_hex(UPSTREAM_KEY).as_str(),
         "fingerprint is blake3(plaintext)"
     );
+    // A key created after 0003 is bound to its own uid, not the provider's.
+    assert_eq!(key.aad_kind, "provider_key_uid");
+    assert_eq!(key.label, "default");
+    assert_eq!(key.priority, 0);
+    assert_eq!(key.enabled, 1);
     // Trailing slash is normalised away.
     let base_url: String = sqlx::query_scalar("SELECT base_url FROM provider WHERE id = ?1")
         .bind(row.id)
@@ -60,15 +71,42 @@ async fn creating_a_provider_seals_the_key_and_the_page_only_shows_last4() {
         .unwrap();
     assert_eq!(base_url, "https://api.deepseek.com/v1");
 
-    // The list page shows only the last four characters.
+    // T8: the list page shows the pool *size*, the detail page the last four
+    // characters of each key — never the plaintext, never the ciphertext.
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("7d3e"), "last4 is shown");
+    assert!(page.body.contains("1 key"), "the pool size is shown");
+    assert!(
+        !page.body.contains("7d3e"),
+        "the list shows no key fragment"
+    );
     assert!(!page.body.contains(UPSTREAM_KEY), "plaintext key in HTML!");
     assert!(!page.body.contains("FIXTURE"), "key fragment in HTML!");
     assert!(
         !page.body.contains("v1:"),
         "ciphertext must not be rendered"
+    );
+
+    let detail = browser.get(&format!("/providers/{}", row.id)).await;
+    assert_eq!(detail.status, 200);
+    assert!(
+        detail.body.contains("7d3e"),
+        "last4 is shown on the detail page"
+    );
+    assert!(
+        detail.body.contains("••••7d3e"),
+        "the key is masked, not printed: {}",
+        detail.body
+    );
+    assert!(
+        !detail.body.contains(UPSTREAM_KEY),
+        "plaintext key in HTML!"
+    );
+    assert!(!detail.body.contains("FIXTURE"), "key fragment in HTML!");
+    assert!(!detail.body.contains("v1:"), "ciphertext in HTML");
+    assert!(
+        !detail.body.contains(&key.api_key_fingerprint),
+        "the fingerprint must never be rendered"
     );
 }
 
@@ -104,13 +142,19 @@ async fn an_empty_key_field_keeps_the_ciphertext_and_a_new_key_replaces_everythi
         .await;
     assert_eq!(reply.status, 302, "{}", reply.body);
 
-    let after = provider_row(&harness.state, "deepseek").await;
+    let after = key_snapshot(&harness.state, "deepseek").await;
+    let before_key = key_snapshot(&harness.state, "deepseek").await;
     assert_eq!(
-        after.api_key_cipher, before.api_key_cipher,
+        after.api_key_cipher, before_key.api_key_cipher,
         "empty key field must not re-encrypt"
     );
-    assert_eq!(after.api_key_last4, before.api_key_last4);
-    assert_eq!(after.api_key_fingerprint, before.api_key_fingerprint);
+    assert_eq!(after.api_key_last4, before_key.api_key_last4);
+    assert_eq!(after.api_key_fingerprint, before_key.api_key_fingerprint);
+    assert_eq!(
+        key_count(&harness.state, "deepseek").await,
+        1,
+        "an untouched form must not add a second pool row"
+    );
     let display: String = sqlx::query_scalar("SELECT display_name FROM provider WHERE id = ?1")
         .bind(before.id)
         .fetch_one(&harness.state.pool)
@@ -135,7 +179,8 @@ async fn an_empty_key_field_keeps_the_ciphertext_and_a_new_key_replaces_everythi
         .await;
     assert_eq!(reply.status, 302, "{}", reply.body);
 
-    let replaced = provider_row(&harness.state, "deepseek").await;
+    let replaced = key_snapshot(&harness.state, "deepseek").await;
+    let provider = provider_row(&harness.state, "deepseek").await;
     assert_ne!(replaced.api_key_cipher, after.api_key_cipher);
     assert_ne!(replaced.api_key_last4, after.api_key_last4);
     assert_eq!(replaced.api_key_last4.as_str(), "1d8e");
@@ -145,17 +190,26 @@ async fn an_empty_key_field_keeps_the_ciphertext_and_a_new_key_replaces_everythi
         llm_router::crypto::blake3_hex(UPSTREAM_KEY_2).as_str(),
         "fingerprint follows the new key"
     );
+    // "Replace" is not additive: the old row is archived, kept for usage history.
+    assert_eq!(
+        key_count(&harness.state, "deepseek").await,
+        2,
+        "the superseded key is archived, not deleted"
+    );
 
-    // The sealed value really decrypts to the new key under the provider AAD.
+    // The sealed value really decrypts to the new key under its own uid AAD.
     let cipher = &replaced.api_key_cipher;
     let tag = llm_router::crypto::aad(&replaced.uid, "api_key");
     let opened = llm_router::crypto::open(&harness.state.master_key, &tag, cipher)
-        .expect("opens with the provider uid as AAD");
+        .expect("opens with the provider-key uid as AAD");
     assert_eq!(String::from_utf8(opened).unwrap(), UPSTREAM_KEY_2);
 
-    // AAD is bound to the row: the same ciphertext under another uid fails.
+    // AAD is bound to the row: the same ciphertext under another uid fails —
+    // including the provider uid, which is what a legacy row would use.
     let wrong = llm_router::crypto::aad("00000000-0000-7000-8000-000000000000", "api_key");
     assert!(llm_router::crypto::open(&harness.state.master_key, &wrong, cipher).is_err());
+    let provider_tag = llm_router::crypto::aad(&provider.uid, "api_key");
+    assert!(llm_router::crypto::open(&harness.state.master_key, &provider_tag, cipher).is_err());
 }
 
 /// T2 AC-5: archive is blocked while live aliases point at the provider.
@@ -544,21 +598,48 @@ async fn no_page_contains_a_plaintext_key_or_the_master_key_name() {
         assert!(!body.contains("$argon2id$"), "no password hash in HTML");
     }
 
-    // AC-3 restated at the storage layer: the provider columns hold ciphertext.
-    let dump: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT api_key_cipher, api_key_last4, api_key_fingerprint, extra_headers_json FROM provider",
-    )
-    .fetch_all(&harness.state.pool)
-    .await
-    .unwrap();
+    // AC-3 restated at the storage layer: the pool holds ciphertext and the
+    // provider row holds nothing at all (B2).
+    let dump: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT api_key_cipher, api_key_last4, api_key_fingerprint FROM provider")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
     let dump = format!("{dump:?}");
     assert!(
         !dump.contains(UPSTREAM_KEY),
         "plaintext key in the database"
     );
     assert!(!dump.contains(MASTER_KEY), "master key in the database");
+    assert_eq!(
+        dump, r#"[("", "", ""), ("", "", "")]"#,
+        "after 0003 the provider key columns are permanently blank (B2)"
+    );
+
+    // The static headers keep their own `v1:` envelopes on the provider row —
+    // that column is not part of the key move.
+    let headers: Vec<(String,)> = sqlx::query_as("SELECT extra_headers_json FROM provider")
+        .fetch_all(&harness.state.pool)
+        .await
+        .unwrap();
     assert!(
-        dump.contains("v1:"),
+        format!("{headers:?}").contains("v1:"),
+        "sealed headers stay sealed"
+    );
+
+    let pool_dump: Vec<(String, String)> = sqlx::query_as(
+        "SELECT api_key_cipher, api_key_last4 FROM provider_key ORDER BY priority, id",
+    )
+    .fetch_all(&harness.state.pool)
+    .await
+    .unwrap();
+    let pool_dump = format!("{pool_dump:?}");
+    assert!(
+        !pool_dump.contains(UPSTREAM_KEY),
+        "plaintext key in the pool"
+    );
+    assert!(
+        pool_dump.contains("v1:"),
         "the stored ciphertext is a v1 envelope"
     );
 }

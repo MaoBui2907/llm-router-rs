@@ -35,6 +35,7 @@ use serde::Deserialize;
 use sqlx::FromRow;
 use uuid::Uuid;
 
+use crate::admin::provider_keys::{demote_to_none, promote_none_to_bearer, replace_pool};
 use crate::admin::view::{self, Base, Nav};
 use crate::admin::{AdminError, AdminSession};
 use crate::crypto;
@@ -75,6 +76,12 @@ pub fn routes() -> Router<AppState> {
         .route("/providers/{id}/test", post(test_connectivity))
         .route("/providers/{id}/models", get(model_suggestions))
         .route("/providers/{id}/archive", post(archive))
+        // T8 — the upstream key pool (`docs/routing.md §11.1`).
+        .route("/providers/{id}/keys", post(add_key))
+        .route("/providers/{id}/keys/{key_id}/toggle", post(toggle_key))
+        .route("/providers/{id}/keys/{key_id}/move", post(move_key))
+        .route("/providers/{id}/keys/{key_id}/archive", post(archive_key))
+        .route("/providers/{id}/keys/{key_id}/test", post(test_key))
 }
 
 // ---------------------------------------------------------------------------
@@ -95,30 +102,53 @@ pub struct ProviderRow {
     /// SQLite cannot drop `NOT NULL` inside sqlx's migration transaction —
     /// `migrations/0002_provider_auth_kind.sql` explains the whole trade-off.
     pub auth_kind: String,
-    /// Empty when `auth_kind = 'none'`.
-    pub api_key_cipher: String,
-    pub api_key_last4: String,
-    pub api_key_fingerprint: String,
+    /// **Never** a credential: after `0003` the upstream key lives in
+    /// `provider_key`, and `provider.api_key_*` is a trigger-guarded empty column
+    /// (B2). There is deliberately no ciphertext field on this struct, so no
+    /// query can put one here by accident (T8 AC-6).
     pub extra_headers_json: String,
     pub enabled: i64,
     pub created_at: i64,
     pub updated_at: i64,
     /// Live (non-archived) aliases pointing at this provider.
     pub live_aliases: i64,
+    /// Live (enabled, non-archived) keys in this provider's pool. `0` for a
+    /// keyless provider, and — after `0003` — the number the UI shows instead of a
+    /// single masked key.
+    pub live_keys: i64,
+    /// Total pool size including disabled/archived rows, so "1 key, disabled"
+    /// does not look like "no key".
+    pub total_keys: i64,
+    /// `'fill_first'` or `'round_robin'` (`docs/routing.md §4`). T8 stores and
+    /// renders it; T10 is what actually rotates.
+    pub key_strategy: String,
+    /// Only meaningful for `round_robin`: how many consecutive uses one key may
+    /// take before the pool moves on.
+    pub key_sticky_limit: i64,
 }
 
 impl ProviderRow {
-    /// Whether an upstream key is stored at all (Ollama has none).
+    /// Whether the provider authenticates with an upstream key at all (Ollama has
+    /// none). Since `0003` a bearer provider's keys live in `provider_key`, so
+    /// this is a *policy* question, not a "is a key stored" question.
     pub fn has_key(&self) -> bool {
         self.auth_kind == "bearer"
     }
 
-    /// What the UI may show: the last four characters, or a dash.
+    /// What the UI may show in the provider list: the pool size, because the
+    /// individual last4 values belong to the key table on the detail page.
     pub fn masked_key(&self) -> String {
-        if self.has_key() && !self.api_key_last4.is_empty() {
-            format!("…{}", self.api_key_last4)
-        } else {
-            "—".to_string()
+        if !self.has_key() {
+            return "—".to_string();
+        }
+        if self.live_keys == 0 {
+            // Only reachable through hand-written SQL (B1 keeps it impossible
+            // through the UI): say so instead of pretending there is a key.
+            return "không có key khả dụng".to_string();
+        }
+        match self.live_keys {
+            1 => "1 key".to_string(),
+            n => format!("{n} key"),
         }
     }
 
@@ -153,12 +183,20 @@ impl ProviderRow {
 }
 
 fn provider_select(where_clause: &str) -> String {
+    // The three `p.api_key_*` columns are not selected at all: after `0003` the
+    // key lives in `provider_key` and those columns are trigger-guarded empty
+    // (B2). `ProviderRow` therefore has no ciphertext field to populate (AC-6).
     format!(
         "SELECT p.id, p.uid, p.name, p.display_name, p.base_url, p.auth_kind, \
-                p.api_key_cipher, p.api_key_last4, p.api_key_fingerprint, \
                 p.extra_headers_json, p.enabled, p.created_at, p.updated_at, \
                 (SELECT COUNT(*) FROM model_alias a \
-                  WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases \
+                  WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases, \
+                (SELECT COUNT(*) FROM provider_key k \
+                  WHERE k.provider_id = p.id AND k.enabled = 1 AND k.archived_at IS NULL) \
+                    AS live_keys, \
+                (SELECT COUNT(*) FROM provider_key k2 \
+                  WHERE k2.provider_id = p.id AND k2.archived_at IS NULL) AS total_keys, \
+                p.key_strategy, p.key_sticky_limit \
            FROM provider p WHERE {where_clause}"
     )
 }
@@ -305,6 +343,8 @@ pub struct ProviderInput {
     /// `None` (or empty) means "no upstream key" — legal for Ollama.
     pub api_key: Option<String>,
     pub headers: Vec<(String, String)>,
+    pub key_strategy: String,
+    pub key_sticky_limit: i64,
 }
 
 /// Lowercase slug used as `provider.name` and `owned_by` in `/v1/models`.
@@ -514,13 +554,48 @@ pub fn validate_provider(
         return Err("Key upstream chứa ký tự điều khiển (xuống dòng?) — kiểm tra lại.".to_string());
     }
     let headers = parse_extra_headers(&raw.extra_headers)?;
+    let key_strategy = validate_key_strategy(&raw.key_strategy)?;
+    let key_sticky_limit = validate_sticky_limit(&raw.key_sticky_limit)?;
     Ok(ProviderInput {
         name,
         display_name,
         base_url,
         api_key: (!key.is_empty()).then(|| key.to_string()),
         headers,
+        key_strategy,
+        key_sticky_limit,
     })
+}
+
+/// `fill_first` (default) or `round_robin`, and nothing else.
+///
+/// The column carries the same `CHECK`; validating here is what turns a bad radio
+/// value into a 400 with a message instead of a raw trigger abort.
+pub fn validate_key_strategy(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "fill_first" => Ok("fill_first".to_string()),
+        "round_robin" => Ok("round_robin".to_string()),
+        other => Err(format!(
+            "Strategy chọn key không hợp lệ ('{other}') — chỉ có fill_first hoặc round_robin."
+        )),
+    }
+}
+
+/// `provider.key_sticky_limit`: 1..=100, default 3 (`docs/routing.md §4`).
+pub fn validate_sticky_limit(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(3);
+    }
+    let value: i64 = trimmed
+        .parse()
+        .map_err(|_| "Sticky limit phải là số nguyên từ 1 đến 100.".to_string())?;
+    if !(1..=100).contains(&value) {
+        return Err(format!(
+            "Sticky limit phải trong khoảng 1..100 (đang là {value})."
+        ));
+    }
+    Ok(value)
 }
 
 fn static_header_names(json: &str) -> Vec<String> {
@@ -572,6 +647,9 @@ struct FormTemplate {
     name: String,
     display_name: String,
     base_url: String,
+    /// Short description of the pool (count + strategy) — the keys themselves are
+    /// never rendered on this page, not even their last4 (that is the key table's
+    /// job, so grep "last4" in one template only).
     key_hint: String,
     extra_header_names: String,
     /// The textarea contents. On a successful GET this is empty: the form only
@@ -582,6 +660,60 @@ struct FormTemplate {
     extra_headers_text: String,
     error: String,
     live_aliases: i64,
+    /// `true` when the provider has an upstream key at all, so the "xoá key"
+    /// checkbox is only shown when there is something to remove.
+    has_pool: bool,
+    /// The key pool, rendered below the form on the edit page
+    /// (`providers/keys.html` is included, not embedded as a nested template, so
+    /// the card always shares this page's `base`/CSRF context).
+    key_pool: Vec<KeyRow>,
+    key_count: usize,
+    keyless: bool,
+    key_error: String,
+    key_notice: String,
+    /// Pool strategy radio (`docs/routing.md §4`, §11.1). Stored on the provider,
+    /// so the key card can post it without a second form.
+    key_strategy: String,
+    key_sticky_limit: i64,
+}
+
+/// Load the key card's data (`docs/routing.md §11.1`).
+///
+/// Pre-computes every string the template prints, so the template never calls a
+/// method on a row that also carries a fingerprint, and `last4` is the only piece
+/// of the credential that ever reaches the markup.
+async fn load_key_rows(state: &AppState, provider_id: i64) -> Result<Vec<KeyRow>, AdminError> {
+    let keys = crate::admin::provider_keys::list_keys(state, provider_id, false).await?;
+    let now = now_ms();
+    let total = keys.len();
+    Ok(keys
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| KeyRow {
+            legacy: row.is_legacy_aad(),
+            first: index == 0,
+            last: index + 1 == total,
+            status: row.status_text(now),
+            last_used: row.last_used_display(),
+            last_error: row
+                .last_error_code
+                .clone()
+                .unwrap_or_else(|| "—".to_string()),
+            row,
+        })
+        .collect())
+}
+
+/// One rendered key. Pre-computes everything the template prints so askama never
+/// needs a method call on a row that also holds a fingerprint.
+struct KeyRow {
+    row: crate::admin::provider_keys::ProviderKey,
+    legacy: bool,
+    first: bool,
+    last: bool,
+    status: String,
+    last_used: String,
+    last_error: String,
 }
 
 /// Fields every provider page passes to `FormTemplate`, preset included.
@@ -634,6 +766,7 @@ impl FormSeed {
 }
 
 impl FormTemplate {
+    /// A blank "Thêm provider" page. No key pool exists yet, so the card is empty.
     fn new_page(base: Base, seed: FormSeed) -> Self {
         Self {
             base,
@@ -653,6 +786,14 @@ impl FormTemplate {
             extra_headers_text: String::new(),
             error: String::new(),
             live_aliases: 0,
+            has_pool: false,
+            key_pool: Vec::new(),
+            key_count: 0,
+            keyless: false,
+            key_error: String::new(),
+            key_notice: String::new(),
+            key_strategy: "fill_first".to_string(),
+            key_sticky_limit: 3,
         }
     }
 }
@@ -678,6 +819,14 @@ pub struct ProviderForm {
     /// Checkbox "xoá key" on the edit form: turn a keyed provider keyless.
     #[serde(default)]
     pub remove_key: String,
+    /// `fill_first` | `round_robin` — the pool strategy radio (`docs/routing.md §4`).
+    /// Absent on a hand-written POST means the default, so the form is still
+    /// usable without JavaScript.
+    #[serde(default)]
+    pub key_strategy: String,
+    /// Consecutive uses one key may take (`round_robin` only), 1..=100.
+    #[serde(default)]
+    pub key_sticky_limit: String,
     /// Which preset the admin picked. Only used to re-render the form — it is
     /// never stored and never affects the created row (T2.12).
     #[serde(default)]
@@ -776,81 +925,90 @@ async fn create(
 
     // No key (Ollama) is `auth_kind='none'` with the three key columns empty —
     // the marker the proxy and the connectivity test read as "do not send
-    // Authorization". The triggers in 0002 reject any half-set combination.
+    // Authorization". Since `0003` a **keyed** provider never stores the
+    // ciphertext in `provider`: the row is created empty and the key goes into
+    // `provider_key` right after (`docs/routing.md §7.1`).
     let auth_kind = if input.api_key.is_some() {
         "bearer"
     } else {
         "none"
     };
-    let (cipher, last4, fingerprint) = match input.api_key.as_deref() {
-        Some(key) => {
-            let bound = crypto::aad(&uid, "api_key");
-            let cipher = crypto::seal(&state.master_key, &bound, key.as_bytes())
-                .map_err(|e| AdminError::Internal(format!("cannot seal the upstream key: {e}")))?;
-            (cipher, tail4(key), crypto::blake3_hex(key))
-        }
-        None => (String::new(), String::new(), String::new()),
-    };
 
     let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
     let now = now_ms();
 
+    // The three `api_key_*` columns are named only because `0001` declared them
+    // `NOT NULL` without a default and SQLite cannot add a default afterwards, so
+    // an insert must supply a value. That value is always the empty string; the
+    // credential is inserted into `provider_key` right after (B2 keeps the columns
+    // blank forever, and nothing in this file ever reads them back).
     let result = sqlx::query(
         "INSERT INTO provider \
             (uid, name, display_name, base_url, auth_kind, api_key_cipher, api_key_last4, \
-             api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?10, ?5, ?6, ?7, ?8, 1, ?9, ?9)",
+             api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at, \
+             key_strategy, key_sticky_limit) \
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9)",
     )
     .bind(&uid)
     .bind(&input.name)
     .bind(&input.display_name)
     .bind(&input.base_url)
-    .bind(&cipher)
-    .bind(&last4)
-    .bind(&fingerprint)
+    .bind(auth_kind)
     .bind(&extra_headers_json)
     .bind(now)
-    .bind(auth_kind)
+    .bind(&input.key_strategy)
+    .bind(input.key_sticky_limit)
     .execute(&state.pool)
     .await;
 
-    match result {
-        Ok(_) => {
-            tracing::info!(
-                provider = %input.name,
-                base_url = %input.base_url,
-                auth_kind,
-                has_key = input.api_key.is_some(),
-                "provider created"
-            );
-            Ok(crate::admin::redirect(
-                "/providers?ok=provider_created",
-                Vec::new(),
-            ))
+    let provider_id = match result {
+        Ok(done) => done.last_insert_rowid(),
+        Err(err) if is_unique_violation(&err) => {
+            return form_error(
+                &state,
+                &session,
+                None,
+                form,
+                "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
+            )
+            .await
         }
-        Err(err) if is_unique_violation(&err) => Ok(form_error(
-            &state,
-            &session,
-            None,
-            form,
-            "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
-        )
-        .await?),
-        Err(err) => Err(err.into()),
+        Err(err) => return Err(err.into()),
+    };
+
+    // The provider row exists but carries no key: `auth_kind='none'` is a legal
+    // interim state, and it is exactly what keeps B1 true if the key insert
+    // below fails. A failure here leaves a keyless provider the admin can fix
+    // by pasting the key again — never a provider that claims to have a key it
+    // does not.
+    if let Some(key) = input.api_key.as_deref() {
+        match promote_none_to_bearer(&state, provider_id, &uid, key).await {
+            Ok(_) => {}
+            Err(err) => {
+                return Err(AdminError::Internal(format!(
+                    "provider #{provider_id} đã tạo nhưng chưa lưu được key: {err:?}"
+                )))
+            }
+        }
     }
+
+    tracing::info!(
+        provider = %input.name,
+        base_url = %input.base_url,
+        auth_kind,
+        has_key = input.api_key.is_some(),
+        "provider created"
+    );
+    Ok(crate::admin::redirect(
+        "/providers?ok=provider_created",
+        Vec::new(),
+    ))
 }
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .map(|db| db.message().to_ascii_lowercase().contains("unique"))
         .unwrap_or(false)
-}
-
-/// Last four characters of a key, for display only.
-fn tail4(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    let start = chars.len().saturating_sub(4);
-    chars[start..].iter().collect()
 }
 
 async fn form_error(
@@ -877,11 +1035,19 @@ async fn form_error(
                 name: form.name,
                 display_name: form.display_name,
                 base_url: form.base_url,
-                key_hint: row.masked_key(),
+                key_hint: pool_hint(row),
                 extra_header_names: row.header_names(),
                 extra_headers_text: form.extra_headers,
                 error: message,
                 live_aliases: row.live_aliases,
+                has_pool: row.total_keys > 0,
+                key_pool: load_key_rows(state, row.id).await?,
+                key_count: row.live_keys as usize,
+                keyless: row.auth_kind == "none",
+                key_error: String::new(),
+                key_notice: String::new(),
+                key_strategy: row.key_strategy.clone(),
+                key_sticky_limit: row.key_sticky_limit,
             }
         }
         None => {
@@ -897,6 +1063,12 @@ async fn form_error(
             } else {
                 form.preset.trim().to_ascii_lowercase()
             };
+            // A blank form has no stored strategy yet: echo what was posted so a
+            // radio choice is not silently reset by a validation error.
+            let (key_strategy, key_sticky_limit) = (
+                validate_key_strategy(&form.key_strategy).unwrap_or_else(|_| "fill_first".into()),
+                validate_sticky_limit(&form.key_sticky_limit).unwrap_or(3),
+            );
             FormTemplate {
                 base,
                 is_new: true,
@@ -918,10 +1090,30 @@ async fn form_error(
                 extra_headers_text: form.extra_headers,
                 error: message,
                 live_aliases: 0,
+                has_pool: false,
+                key_pool: Vec::new(),
+                key_count: 0,
+                keyless: false,
+                key_error: String::new(),
+                key_notice: String::new(),
+                key_strategy,
+                key_sticky_limit,
             }
         }
     };
     Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())
+}
+
+/// One line describing the pool on the provider form: the individual keys live in
+/// their own card, so this only says how many there are and how they are picked.
+fn pool_hint(row: &ProviderRow) -> String {
+    if !row.has_key() {
+        return String::new();
+    }
+    match row.live_keys {
+        0 => "chưa có key khả dụng — thêm ở mục Upstream keys bên dưới".to_string(),
+        n => format!("{n} key khả dụng"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -932,12 +1124,13 @@ async fn edit_form(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
     Path(id): Path<i64>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     let row = load_provider(&state, id).await?;
     let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
     // Read the derived display values before the plain fields are moved into the
     // template struct.
-    let key_hint = row.masked_key();
+    let key_hint = pool_hint(&row);
     let extra_header_names = row.header_names();
     let seed = FormSeed::for_existing(&row);
     let template = FormTemplate {
@@ -950,16 +1143,41 @@ async fn edit_form(
         model_hints: seed.model_hints,
         headers_hint: seed.headers_hint,
         auth_kind: seed.auth_kind,
-        name: row.name,
-        display_name: row.display_name,
-        base_url: row.base_url,
+        name: row.name.clone(),
+        display_name: row.display_name.clone(),
+        base_url: row.base_url.clone(),
         key_hint,
         extra_header_names,
         extra_headers_text: String::new(),
         error: String::new(),
         live_aliases: row.live_aliases,
+        has_pool: row.total_keys > 0,
+        key_pool: load_key_rows(&state, row.id).await?,
+        key_count: row.live_keys as usize,
+        keyless: row.auth_kind == "none",
+        key_error: String::new(),
+        key_notice: key_flash(&query),
+        key_strategy: row.key_strategy.clone(),
+        key_sticky_limit: row.key_sticky_limit,
     };
     Ok(Html(template.render()?).into_response())
+}
+
+/// Flash line for the key card. It reuses the documented `?ok=` / `?err=` codes so
+/// the page keeps the same vocabulary as the rest of the dashboard.
+/// Success notice for the key card, from the `?ok=` code the redirect carries.
+///
+/// Errors do **not** travel this way: every failing key action re-renders the page
+/// at 400 with the reason on the card, so the pool stays on screen while the admin
+/// fixes the input (`key_page_error`).
+fn key_flash(query: &HashMap<String, String>) -> String {
+    match query.get("ok").map(String::as_str) {
+        Some("key_added") => "Đã thêm key — trang này chỉ hiện 4 ký tự cuối.".to_string(),
+        Some("key_toggled") => "Đã đổi trạng thái key.".to_string(),
+        Some("key_moved") => "Đã đổi thứ tự key.".to_string(),
+        Some("key_archived") => "Đã archive key; lịch sử usage vẫn giữ.".to_string(),
+        _ => String::new(),
+    }
 }
 // ---------------------------------------------------------------------------
 // POST /providers/{id}
@@ -980,10 +1198,14 @@ async fn update(
     };
 
     // Three intents on this form, and they must not be ambiguous:
-    //   "xoá key" ticked            → the provider becomes keyless (all NULL);
-    //   key field filled            → replace the sealed key;
-    //   key field empty, no tick    → keep the stored value untouched (AC-4): the
-    //                                 AAD is the provider uid, which never changes.
+    //   "xoá key" ticked            → the provider becomes keyless;
+    //   key field filled            → replace every key in the pool with this one;
+    //   key field empty, no tick    → keep the pool untouched.
+    //
+    // "Remove" and "replace" are pool operations after `0003`, and a replacement
+    // is deliberately *not* additive: an admin pasting a key on this form means
+    // "make this the credential", so the old pool is archived in the same
+    // transaction. Adding a second key has its own form on the same page.
     let remove_key = form.remove_key_flag();
     if remove_key && input.api_key.is_some() {
         return form_error(
@@ -997,31 +1219,8 @@ async fn update(
         .await;
     }
 
-    let (auth_kind, cipher, last4, fingerprint) = if remove_key {
-        ("none", String::new(), String::new(), String::new())
-    } else {
-        match input.api_key.as_deref() {
-            Some(key) => {
-                let bound = crypto::aad(&existing.uid, "api_key");
-                let cipher =
-                    crypto::seal(&state.master_key, &bound, key.as_bytes()).map_err(|e| {
-                        AdminError::Internal(format!("cannot seal the upstream key: {e}"))
-                    })?;
-                ("bearer", cipher, tail4(key), crypto::blake3_hex(key))
-            }
-            // Empty field, no tick: keep the stored key *and* its kind. A
-            // keyless provider stays keyless instead of being forced to bearer.
-            None => (
-                existing.auth_kind.as_str(),
-                existing.api_key_cipher.clone(),
-                existing.api_key_last4.clone(),
-                existing.api_key_fingerprint.clone(),
-            ),
-        }
-    };
-
-    // Same rule for the static headers: an empty textarea keeps the encrypted
-    // set, a non-empty one replaces it (and re-seals every value).
+    // Header set: an empty textarea keeps the encrypted set, a non-empty one
+    // replaces it (and re-seals every value).
     let extra_headers_json = if input.headers.is_empty() {
         existing.extra_headers_json.clone()
     } else {
@@ -1030,50 +1229,65 @@ async fn update(
 
     let result = sqlx::query(
         "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
-                auth_kind = ?10, api_key_cipher = ?5, api_key_last4 = ?6, \
-                api_key_fingerprint = ?7, extra_headers_json = ?8, updated_at = ?9 \
+                extra_headers_json = ?5, updated_at = ?6, key_strategy = ?7, \
+                key_sticky_limit = ?8 \
           WHERE id = ?1 AND archived_at IS NULL",
     )
     .bind(existing.id)
     .bind(&input.name)
     .bind(&input.display_name)
     .bind(&input.base_url)
-    .bind(&cipher)
-    .bind(&last4)
-    .bind(&fingerprint)
     .bind(&extra_headers_json)
     .bind(now_ms())
-    .bind(auth_kind)
+    .bind(&input.key_strategy)
+    .bind(input.key_sticky_limit)
     .execute(&state.pool)
     .await;
 
     match result {
-        Ok(done) if done.rows_affected() == 0 => Ok(crate::admin::redirect(
-            "/providers?err=provider_not_found",
-            Vec::new(),
-        )),
-        Ok(_) => {
-            tracing::info!(
-                provider_id = existing.id,
-                key_replaced = input.api_key.is_some(),
-                key_removed = remove_key,
-                "provider updated"
-            );
-            Ok(crate::admin::redirect(
-                "/providers?ok=provider_updated",
+        Ok(done) if done.rows_affected() == 0 => {
+            return Ok(crate::admin::redirect(
+                "/providers?err=provider_not_found",
                 Vec::new(),
             ))
         }
-        Err(err) if is_unique_violation(&err) => Ok(form_error(
-            &state,
-            &session,
-            Some(&existing),
-            form,
-            "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
-        )
-        .await?),
-        Err(err) => Err(err.into()),
+        Ok(_) => {}
+        Err(err) if is_unique_violation(&err) => {
+            return form_error(
+                &state,
+                &session,
+                Some(&existing),
+                form,
+                "Tên (slug) này đã được dùng bởi một provider đang hoạt động.".to_string(),
+            )
+            .await
+        }
+        Err(err) => return Err(err.into()),
     }
+
+    if remove_key {
+        demote_to_none(&state, &existing).await?;
+    } else if let Some(key) = input.api_key.as_deref() {
+        if existing.auth_kind == "none" {
+            // A keyless provider cannot own a live key (B1), so "paste a key" here
+            // *is* the promotion: sleep the key, flip the kind, enable it — one
+            // transaction, no window where either invariant is false.
+            promote_none_to_bearer(&state, existing.id, &existing.uid, key).await?;
+        } else {
+            replace_pool(&state, &existing, key).await?;
+        }
+    }
+
+    tracing::info!(
+        provider_id = existing.id,
+        key_replaced = input.api_key.is_some(),
+        key_removed = remove_key,
+        "provider updated"
+    );
+    Ok(crate::admin::redirect(
+        "/providers?ok=provider_updated",
+        Vec::new(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1399,7 @@ async fn fetch_models(state: &AppState, row: &ProviderRow) -> ModelFetch {
         .timeout(PROBE_TIMEOUT);
 
     if row.has_key() {
-        match decrypt_key(state, row) {
+        match decrypt_key(state, row).await {
             Ok(key) => request = request.bearer_auth(key),
             Err(report) => {
                 return ModelFetch {
@@ -1444,7 +1658,7 @@ fn describe_transport_error(err: &reqwest::Error) -> String {
 /// idempotent.
 async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
     let key = if row.has_key() {
-        match decrypt_key(state, row) {
+        match decrypt_key(state, row).await {
             Ok(key) => Some(key),
             Err(report) => return report,
         }
@@ -1522,29 +1736,6 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
     }
 }
 
-/// Open the sealed upstream key of `provider.uid` (`docs/schema.md §3`).
-///
-/// Shared by the probe and the proxy so there is exactly one place that decides
-/// which AAD a key was sealed under.
-pub(crate) fn open_upstream_key(
-    state: &AppState,
-    provider_uid: &str,
-    cipher: &str,
-) -> Result<String, String> {
-    let bound = crypto::aad(provider_uid, "api_key");
-    let bytes = crypto::open(&state.master_key, &bound, cipher).map_err(|err| {
-        tracing::error!(
-            error = %err,
-            "cannot decrypt the stored upstream key (wrong ROUTER_MASTER_KEY?)"
-        );
-        "không giải mã được key đã lưu".to_string()
-    })?;
-    String::from_utf8(bytes).map_err(|err| {
-        tracing::error!(error = %err, "stored upstream key is not UTF-8");
-        "không giải mã được key đã lưu".to_string()
-    })
-}
-
 /// Open every sealed static header of `provider.uid`.
 pub(crate) fn open_static_headers(
     state: &AppState,
@@ -1567,13 +1758,363 @@ pub(crate) fn open_static_headers(
     Ok(out)
 }
 
-fn decrypt_key(state: &AppState, row: &ProviderRow) -> Result<String, ProbeReport> {
-    open_upstream_key(state, &row.uid, &row.api_key_cipher)
+/// Open the credential the probe should present: the first usable pool key.
+///
+/// After `0003` the provider row holds no ciphertext at all (B2), so this goes
+/// through the pool exactly like the proxy does — one selection rule, one AAD
+/// decision, and a `bearer` provider with no live key is a configuration fault
+/// rather than "the key is empty".
+async fn decrypt_key(state: &AppState, row: &ProviderRow) -> Result<String, ProbeReport> {
+    let Some(key) = crate::admin::provider_keys::select_fill_first(state, row.id)
+        .await
+        .map_err(|err| {
+            tracing::error!(provider_id = row.id, error = %err, "cannot read the provider key pool");
+            ProbeReport::simple(
+                ProbeOutcome::Unreachable,
+                "không đọc được key của provider".to_string(),
+            )
+        })?
+    else {
+        return Err(ProbeReport::simple(
+            ProbeOutcome::Unreachable,
+            "provider chưa có key khả dụng".to_string(),
+        ));
+    };
+    key.open(state, &row.uid)
         .map_err(|message| ProbeReport::simple(ProbeOutcome::Unreachable, message))
 }
 
 fn decrypt_headers(state: &AppState, row: &ProviderRow) -> Result<Vec<(String, String)>, String> {
     open_static_headers(state, &row.uid, &row.extra_headers_json)
+}
+
+// ---------------------------------------------------------------------------
+// T8 — upstream key pool (`docs/routing.md §4`, §11.1)
+// ---------------------------------------------------------------------------
+
+/// Form for `POST /providers/{id}/keys`.
+#[derive(Debug, Default, Deserialize)]
+struct NewKeyForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    api_key: String,
+}
+
+/// Form for the ↑/↓ buttons.
+#[derive(Debug, Deserialize)]
+struct MoveKeyForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    delta: String,
+}
+
+/// `POST /providers/{id}/keys` — add one key to the pool.
+///
+/// The plaintext exists only in this request's stack frame: it is sealed in
+/// `provider_keys::insert_key` and the redirect back to the page renders the key
+/// table, which knows nothing but `last4` (T8 AC-4).
+async fn add_key(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<NewKeyForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+
+    let input = match crate::admin::provider_keys::validate_new_key(&form.label, &form.api_key) {
+        Ok(input) => input,
+        // A rejected form re-renders the page with the reason: the key itself is
+        // never echoed back, so the admin has to paste it again — the safe
+        // direction for a field that must not leak into HTML.
+        Err(message) => return key_page_error(&state, &session, &row, message).await,
+    };
+
+    // A keyless provider cannot own a live key (B1). Adding one here is the UI's
+    // "switch this provider to bearer" action, so it goes through the promoted
+    // path instead of being refused.
+    let result = if row.auth_kind == "none" {
+        crate::admin::provider_keys::promote_none_to_bearer(
+            &state,
+            row.id,
+            &row.uid,
+            &input.api_key,
+        )
+        .await
+    } else {
+        crate::admin::provider_keys::add_key(&state, &row, &input).await
+    };
+
+    match result {
+        Ok(_) => Ok(crate::admin::redirect(
+            &format!("/providers/{}?ok=key_added", row.id),
+            Vec::new(),
+        )),
+        Err(AdminError::BadRequest(message)) => {
+            key_page_error(&state, &session, &row, message).await
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// Re-render the provider page with an error on the key card (400), so the admin
+/// keeps the pool in view while fixing the input.
+async fn key_page_error(
+    state: &AppState,
+    session: &AdminSession,
+    row: &ProviderRow,
+    message: String,
+) -> Result<Response, AdminError> {
+    let base = Base::load(state, session, Nav::Providers, String::new()).await;
+    let seed = FormSeed::for_existing(row);
+    let template = FormTemplate {
+        base,
+        is_new: false,
+        provider_id: row.id,
+        presets: seed.presets,
+        selected_preset: seed.selected_preset,
+        preset_note: seed.preset_note,
+        model_hints: seed.model_hints,
+        headers_hint: seed.headers_hint,
+        auth_kind: seed.auth_kind,
+        name: row.name.clone(),
+        display_name: row.display_name.clone(),
+        base_url: row.base_url.clone(),
+        key_hint: pool_hint(row),
+        extra_header_names: row.header_names(),
+        extra_headers_text: String::new(),
+        error: String::new(),
+        live_aliases: row.live_aliases,
+        has_pool: row.total_keys > 0,
+        key_pool: load_key_rows(state, row.id).await?,
+        key_count: row.live_keys as usize,
+        keyless: row.auth_kind == "none",
+        key_error: message,
+        key_notice: String::new(),
+        key_strategy: row.key_strategy.clone(),
+        key_sticky_limit: row.key_sticky_limit,
+    };
+    Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())
+}
+
+/// `POST /providers/{id}/keys/{key_id}/toggle`
+///
+/// The last live key of a bearer provider cannot be disabled (B1) — the guard in
+/// `provider_keys::toggle_key` turns that into a 400 with an actionable message
+/// instead of a trigger abort.
+async fn toggle_key(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, key_id)): Path<(i64, i64)>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    match crate::admin::provider_keys::toggle_key(&state, &row, key_id).await {
+        Ok(()) => Ok(crate::admin::redirect(
+            &format!("/providers/{}?ok=key_toggled", row.id),
+            Vec::new(),
+        )),
+        Err(AdminError::BadRequest(message)) => {
+            key_page_error(&state, &session, &row, message).await
+        }
+        Err(AdminError::NotFound(message)) => key_page_error(&state, &session, &row, message).await,
+        Err(other) => Err(other),
+    }
+}
+
+/// `POST /providers/{id}/keys/{key_id}/move` — the ↑/↓ buttons.
+async fn move_key(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, key_id)): Path<(i64, i64)>,
+    Form(form): Form<MoveKeyForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    // Only ±1 is accepted: the buttons cannot express a bigger jump, and a
+    // hand-written delta would let one POST scatter the pool order.
+    let delta = match form.delta.trim() {
+        "-1" | "up" => -1,
+        "1" | "down" => 1,
+        _ => {
+            return Err(AdminError::BadRequest(
+                "Chỉ hỗ trợ dịch một bậc (delta = -1 hoặc 1).".to_string(),
+            ))
+        }
+    };
+    crate::admin::provider_keys::move_key(&state, row.id, key_id, delta).await?;
+    Ok(crate::admin::redirect(
+        &format!("/providers/{}?ok=key_moved", row.id),
+        Vec::new(),
+    ))
+}
+
+/// `POST /providers/{id}/keys/{key_id}/archive` — the "Xoá" button.
+///
+/// Archive, not `DELETE`: `usage_log.provider_key_id` keeps pointing at the row
+/// that earned the cost, and the last live key of a bearer provider is refused.
+async fn archive_key(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, key_id)): Path<(i64, i64)>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    match crate::admin::provider_keys::archive_key(&state, &row, key_id).await {
+        Ok(()) => Ok(crate::admin::redirect(
+            &format!("/providers/{}?ok=key_archived", row.id),
+            Vec::new(),
+        )),
+        Err(AdminError::BadRequest(message)) => {
+            key_page_error(&state, &session, &row, message).await
+        }
+        Err(AdminError::NotFound(message)) => key_page_error(&state, &session, &row, message).await,
+        Err(other) => Err(other),
+    }
+}
+
+/// `POST /providers/{id}/keys/{key_id}/test` — probe with **this** key.
+///
+/// Same two-request protocol as [`probe_upstream`] (anonymous then authenticated),
+/// because OpenRouter-style `/models` answers 200 without credentials; the point of
+/// the per-key button is to tell a dead key from a live one, so both statuses are
+/// reported. The key is never part of the response.
+async fn test_key(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, key_id)): Path<(i64, i64)>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    let key = crate::admin::provider_keys::load_key(&state, row.id, key_id).await?;
+    if key.archived_at.is_some() {
+        return Err(AdminError::BadRequest(
+            "Key này đã bị archive — không test được.".to_string(),
+        ));
+    }
+
+    let started = Instant::now();
+    let report = probe_one_key(&state, &row, &key).await;
+    let elapsed_ms = started.elapsed().as_millis();
+
+    tracing::info!(
+        provider_id = row.id,
+        key_id = key.id,
+        result = report.outcome.as_str(),
+        elapsed_ms = elapsed_ms as u64,
+        "provider key probe"
+    );
+
+    let (class, label) = match report.outcome {
+        ProbeOutcome::Ok => ("badge ok", "key hoạt động"),
+        ProbeOutcome::Unauthorized => ("badge danger", "upstream từ chối key này"),
+        ProbeOutcome::Unreachable => ("badge danger", "không tới được upstream"),
+        ProbeOutcome::Timeout => ("badge danger", "upstream không phản hồi kịp"),
+    };
+    let mut html = format!(
+        "<span class=\"{class}\" data-result=\"{result}\">{label} · {detail} · {elapsed_ms} ms</span>",
+        result = report.outcome.as_str(),
+        detail = report.detail,
+    );
+    if !report.warning().is_empty() {
+        html.push_str(&format!(
+            "<div class=\"footnote warn-note\" data-warning=\"public-models\">{}</div>",
+            report.warning()
+        ));
+    }
+
+    let mut response = Html(html).into_response();
+    if let Ok(value) = axum::http::HeaderValue::from_str(report.outcome.as_str()) {
+        response
+            .headers_mut()
+            .insert("x-provider-test-result", value);
+    }
+    Ok(response)
+}
+
+/// Probe `/models` with one specific pool key.
+///
+/// A key of a keyless provider cannot exist (B1), so this is only reached for a
+/// bearer provider. The anonymous request is still sent first: it is what
+/// distinguishes "the key works" from "/models is public".
+async fn probe_one_key(
+    state: &AppState,
+    row: &ProviderRow,
+    key: &crate::admin::provider_keys::ProviderKey,
+) -> ProbeReport {
+    // `load_key` does not select the ciphertext (the dashboard never needs it), so
+    // read it for this one probe.
+    let cipher: Option<String> =
+        sqlx::query_scalar("SELECT api_key_cipher FROM provider_key WHERE id = ?1")
+            .bind(key.id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+    let Some(cipher) = cipher else {
+        return ProbeReport::simple(
+            ProbeOutcome::Unreachable,
+            "không đọc được key đã lưu".to_string(),
+        );
+    };
+    let secret = match crate::admin::provider_keys::open_key(state, &row.uid, key, &cipher) {
+        Ok(secret) => secret,
+        Err(message) => return ProbeReport::simple(ProbeOutcome::Unreachable, message),
+    };
+
+    let headers = match decrypt_headers(state, row) {
+        Ok(headers) => headers,
+        Err(detail) => return ProbeReport::simple(ProbeOutcome::Unreachable, detail),
+    };
+
+    let send = |bearer: Option<String>| {
+        let headers = headers.clone();
+        let url = format!("{}/models", row.base_url);
+        async move {
+            let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
+            if let Some(key) = bearer {
+                request = request.bearer_auth(key);
+            }
+            for (name, value) in headers {
+                if let (Ok(name), Ok(value)) = (
+                    axum::http::HeaderName::try_from(name.as_str()),
+                    axum::http::HeaderValue::from_str(&value),
+                ) {
+                    request = request.header(name, value);
+                }
+            }
+            request.send().await
+        }
+    };
+
+    let anonymous_status = match send(None).await {
+        Ok(response) => response.status().as_u16(),
+        Err(err) => {
+            tracing::warn!(provider_id = row.id, key_id = key.id, error = %err, "key probe failed");
+            return ProbeReport::simple(transport_outcome(&err), describe_transport_error(&err));
+        }
+    };
+    let authenticated_status = match send(Some(secret)).await {
+        Ok(response) => response.status().as_u16(),
+        Err(err) => {
+            tracing::warn!(provider_id = row.id, key_id = key.id, error = %err, "key probe failed");
+            return ProbeReport::simple(transport_outcome(&err), describe_transport_error(&err));
+        }
+    };
+
+    let outcome = classify_probe(authenticated_status);
+    ProbeReport {
+        outcome,
+        detail: format!("HTTP {authenticated_status} (không auth: {anonymous_status})"),
+        public_models: outcome == ProbeOutcome::Ok && (200..=299).contains(&anonymous_status),
+    }
 }
 
 #[cfg(test)]
@@ -1590,6 +2131,8 @@ mod tests {
             extra_headers: String::new(),
             remove_key: String::new(),
             preset: String::new(),
+            key_strategy: String::new(),
+            key_sticky_limit: String::new(),
         }
     }
 
@@ -1862,7 +2405,56 @@ mod tests {
     }
 
     #[test]
+    fn the_key_strategy_is_one_of_the_two_documented_values() {
+        // An absent radio (hand-written POST, no JS) must land on the documented
+        // default rather than an error.
+        assert_eq!(validate_key_strategy("").unwrap(), "fill_first");
+        assert_eq!(validate_key_strategy("  ").unwrap(), "fill_first");
+        assert_eq!(validate_key_strategy("fill_first").unwrap(), "fill_first");
+        assert_eq!(validate_key_strategy("round_robin").unwrap(), "round_robin");
+        // The column CHECK would refuse these anyway; a 400 with a message is a
+        // better answer than a raw trigger abort.
+        assert!(validate_key_strategy("rr").is_err());
+        assert!(validate_key_strategy("ROUND_ROBIN").is_err());
+        assert!(validate_key_strategy("random").is_err());
+    }
+
+    #[test]
+    fn the_sticky_limit_is_bounded_and_defaults_to_three() {
+        assert_eq!(validate_sticky_limit("").unwrap(), 3);
+        assert_eq!(validate_sticky_limit("  ").unwrap(), 3);
+        assert_eq!(validate_sticky_limit("1").unwrap(), 1);
+        assert_eq!(validate_sticky_limit("100").unwrap(), 100);
+        assert_eq!(validate_sticky_limit(" 7 ").unwrap(), 7);
+        // The column CHECK is `BETWEEN 1 AND 100`; anything else is a 400.
+        assert!(validate_sticky_limit("0").is_err());
+        assert!(validate_sticky_limit("101").is_err());
+        assert!(validate_sticky_limit("-3").is_err());
+        assert!(validate_sticky_limit("2.5").is_err());
+        assert!(validate_sticky_limit("many").is_err());
+    }
+
+    #[test]
+    fn the_provider_form_carries_the_pool_strategy() {
+        let mut f = form("ok-provider", "https://example.com/v1");
+        let input = validate_provider(&f, false).unwrap();
+        assert_eq!(
+            input.key_strategy, "fill_first",
+            "the default is fill_first"
+        );
+        assert_eq!(input.key_sticky_limit, 3);
+
+        f.key_strategy = "round_robin".into();
+        f.key_sticky_limit = "5".into();
+        let input = validate_provider(&f, false).unwrap();
+        assert_eq!(input.key_strategy, "round_robin");
+        assert_eq!(input.key_sticky_limit, 5);
+    }
+
+    #[test]
     fn tail4_takes_last_four_chars_safely() {
+        // The helper moved into the key-pool module with the key itself.
+        use crate::admin::provider_keys::tail4;
         assert_eq!(tail4("sk-upstream-test-key-1234"), "1234");
         assert_eq!(tail4("ab"), "ab");
         assert_eq!(tail4(""), "");
@@ -1887,18 +2479,21 @@ mod tests {
             display_name: "P".into(),
             base_url: "https://example.com/v1".into(),
             auth_kind: "bearer".into(),
-            api_key_cipher: "v1:abcdef".into(),
-            api_key_last4: "9f2c".into(),
-            api_key_fingerprint: "deadbeef".into(),
             extra_headers_json: r#"{"X-Title":"v1:secret"}"#.into(),
             enabled: 1,
             created_at: 0,
             updated_at: 0,
             live_aliases: 0,
+            live_keys: 1,
+            total_keys: 1,
+            key_strategy: "fill_first".into(),
+            key_sticky_limit: 3,
         };
         assert!(row.has_key());
-        assert_eq!(row.masked_key(), "…9f2c");
+        // The provider list shows the pool *size* after `0003`; the individual
+        // last4 values live in the key table, so this row can never leak one.
+        assert_eq!(row.masked_key(), "1 key");
         assert_eq!(row.header_names(), "X-Title");
-        assert!(!row.masked_key().contains("abcdef"));
+        assert!(!row.masked_key().contains("9f2c"));
     }
 }

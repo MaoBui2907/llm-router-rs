@@ -1,13 +1,15 @@
 # Schema dữ liệu — SQLite (WAL)
 
-Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính cost/chặn quota; khi mâu thuẫn thì migration thắng.
+Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`,
+`0003_provider_keys.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
+cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
-> **Đã chốt spec, chưa migrate: `docs/routing.md` (HYP-352).** Provider sẽ sở hữu **nhiều** upstream key
-> (`provider_key`) và alias sẽ trỏ tới **nhiều** target `(provider, upstream_model)`
-> (`model_alias_target`). Khi `migrations/0003_*.sql` land, `provider.api_key_*` thành cột rỗng không
-> dùng, `model_alias.provider_id/upstream_model/price_*` thành bản mirror của target nhỏ nhất, và
-> `usage_log` thêm `provider_key_id`, `provider_key_hint`, `model_alias_target_id`, `attempt_count`,
-> `attempt_trail`. Đọc `docs/routing.md §7` trước khi sửa DDL hoặc code proxy.
+> **Đã migrate ở `0003` (T8/HYP-354).** Provider sở hữu **nhiều** upstream key (`provider_key`) và alias
+> trỏ tới **nhiều** target `(provider, upstream_model)` (`model_alias_target`). `provider.api_key_*` thành
+> cột rỗng vĩnh viễn (trigger B2), `model_alias.provider_id/upstream_model/price_*` là bản mirror của target
+> live nhỏ nhất `(priority, id)` (trigger B3), `usage_log` có `provider_key_id`, `provider_key_hint`,
+> `model_alias_target_id`, `attempt_count`, `attempt_trail`. Chi tiết DDL + lý do: `docs/routing.md §7`;
+> backfill giữ nguyên AAD cũ nên key đã lưu vẫn giải mã được mà không cần nhập lại.
 
 ## Quy ước chung
 
@@ -22,7 +24,7 @@ Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_in
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
 | Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo |
 
-Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `provider_key` → `model_alias` → `model_alias_target` → `client_key` → `quota_window` → `usage_log` → `setting` (`provider_key`/`model_alias_target` sẽ thêm ở `0003`, xem `docs/routing.md §7`).
+Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `provider_key` → `model_alias` → `model_alias_target` → `client_key` → `quota_window` → `usage_log` → `setting` (`provider_key`/`model_alias_target` thêm ở `0003` — 10 bảng + view `v_usage_daily`, xem `docs/routing.md §7`).
 
 ## 1. `admin_user`
 
@@ -67,9 +69,11 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `display_name` | TEXT | |
 | `base_url` | TEXT | `https://host/v1` (bỏ `/` cuối). `http` chỉ cho loopback / IP private literal / **đúng** tên `localhost`, `host.docker.internal` (**không** wildcard `*.localhost`); host công khai phải https trừ `ROUTER_ALLOW_INSECURE_UPSTREAM=1`. Bảng validate đầy đủ: `docs/providers.md` §4.2 |
 | `auth_kind` | TEXT NOT NULL DEFAULT `'bearer'` | `'bearer'` (có upstream key) hoặc `'none'` (Ollama/LM Studio/vLLM local — không auth). Thêm ở `migrations/0002_provider_auth_kind.sql` bằng `ALTER TABLE ADD COLUMN` |
-| `api_key_cipher` | TEXT | `v1:base64(nonce12‖ct‖tag16)`, AAD = `<uid>\|api_key`. **Rỗng `''` khi `auth_kind='none'`** |
-| `api_key_last4` | TEXT | hiển thị UI; rỗng khi `auth_kind='none'` |
-| `api_key_fingerprint` | TEXT | `blake3(plaintext)` hex — phát hiện "key đã đổi", audit; không thể đảo; rỗng khi `auth_kind='none'` |
+| `api_key_cipher` | TEXT NOT NULL | **Luôn `''` sau `0003`** — key chuyển sang `provider_key`. Cột còn lại vì `0001` khai `NOT NULL` và bỏ được nó thì phải rebuild bảng (xem đoạn dưới); trigger `provider_no_inline_key_*` chặn mọi giá trị khác rỗng |
+| `api_key_last4` | TEXT NOT NULL | **Luôn `''`** sau `0003`, cùng lý do |
+| `api_key_fingerprint` | TEXT NOT NULL | **Luôn `''`** sau `0003`, cùng lý do |
+| `key_strategy` | TEXT NOT NULL DEFAULT `'fill_first'` | `'fill_first'` (key live nhỏ nhất `(priority, id)`) hoặc `'round_robin'` (key `last_used_at` cũ nhất). `docs/routing.md §4` |
+| `key_sticky_limit` | INTEGER NOT NULL DEFAULT `3` | `round_robin` giữ key vừa dùng bao nhiêu lần liên tiếp; `CHECK BETWEEN 1 AND 100` |
 | `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
@@ -78,12 +82,21 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
 
-**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` + cả 3 cột key để **chuỗi rỗng**. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
+**Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` và **không có hàng
+`provider_key`** nào. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
 
-> **Sẽ đổi ở `0003` (`docs/routing.md §7`):** bất biến "`'bearer'` ⇒ 3 cột khác rỗng" chấm dứt vì key
-> chuyển sang bảng `provider_key` (1 provider → N key). Hai trigger của `0002` bị bỏ, thay bằng nhóm
-> trigger giữ "1 provider không tự giữ key" + "`auth_kind='bearer'` phải có ≥1 key live". Ở trạng thái
-> hôm nay (trước `0003`) mô tả ở đoạn này vẫn **đúng nguyên văn**.
+Bất biến sau `0003` (cưỡng chế bằng trigger, `src/admin/provider_keys.rs` biến cùng lỗi thành 400):
+
+| # | Bất biến | Trigger |
+|---|---|---|
+| B1 | `auth_kind='bearer'` ⇔ có ≥ 1 `provider_key` live-enabled | `provider_key_keep_one_live_upd/del`, `provider_bearer_needs_key`, `provider_key_insert_guard` |
+| B2 | `provider` **không bao giờ** giữ key: cả 3 cột `api_key_*` rỗng | `provider_no_inline_key_ins/upd` |
+| B3 | `model_alias.provider_id/upstream_model/price_*/context_window` = bản mirror của target live nhỏ nhất `(priority, id)` | `model_alias_mirror_ins/upd/del` |
+
+Chuyển `none → bearer` cần một hàng key **ngủ** (`enabled=0`) làm bàn đạp: insert-guard cấm key live
+trên provider `none`, còn bearer-guard cấm `bearer` khi chưa có key live — hai điều kiện khoá lẫn nhau
+trong cùng một transaction. `provider_keys::promote_none_to_bearer` làm đúng thứ tự
+insert-ngủ → flip `auth_kind` → enable trong **một** transaction.
 
 **Vì sao không dùng NULL / không rebuild bảng:** bỏ `NOT NULL` đòi rebuild bảng (cách "chuẩn" của SQLite), mà rebuild cần `PRAGMA foreign_keys=OFF` **ngoài** transaction — trong transaction pragma đó là no-op, `defer_foreign_keys` vẫn fail ở `COMMIT` vì `model_alias`/`usage_log` trỏ tới bảng bị `DROP`, và driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction (`-- no-transaction` chỉ Postgres tôn trọng). Đã đo trên SQLite 3.40: cả hai đường đều `FOREIGN KEY constraint failed`. `ALTER TABLE … ADD COLUMN` với DEFAULT hằng là thao tác O(1) metadata, hợp lệ trong transaction, không đụng FK/AUTOINCREMENT/index.
 
@@ -101,10 +114,65 @@ Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archi
 | `price_cached_in_micro_per_mtok` | INTEGER ≥0 NULL | NULL = **không giảm giá cached** (tính theo `price_in`); `0` = cached miễn phí; >0 = giá cached riêng |
 | `price_out_micro_per_mtok` | INTEGER ≥0 | completion |
 | `context_window` | INTEGER NULL | advisory, hiện ở UI + `/v1/models` |
+| `target_strategy` | TEXT NOT NULL DEFAULT `'fallback'` | `'fallback'` (target đầu tiên còn dùng được) hoặc `'round_robin'`. Thêm ở `0003` |
+| `sticky_limit` | INTEGER NOT NULL DEFAULT `1` | `round_robin` giữ target vừa dùng bao nhiêu lần liên tiếp; `CHECK BETWEEN 1 AND 100` |
+| `rotation_cursor` | INTEGER NOT NULL DEFAULT `0` | con trỏ xoay vòng của `round_robin` |
+| `rotation_served` | INTEGER NOT NULL DEFAULT `0` | đã phục vụ bao nhiêu request kể từ lần đổi target gần nhất |
 | `enabled`, `archived_at`, `created_at`, `updated_at` | | |
+
+`provider_id`/`upstream_model`/`price_*`/`context_window` từ `0003` là **bản mirror** của target live nhỏ
+nhất `(priority, id)` — trigger `model_alias_mirror_*` ghi đè mọi giá trị khác, nên đó là nguồn sự thật
+duy nhất cho "alias này hiện trỏ đâu" ở những chỗ chưa biết target (list, `/v1/models`). Thêm/bớt target:
+`docs/routing.md §7.2`.
 
 Index: `ux_model_alias_live(alias) WHERE archived_at IS NULL`; `ix_model_alias_provider(provider_id)`.
 Giá **không** có bảng lịch sử: giá đúng tại thời điểm request được **snapshot** vào `usage_log`, nên log cũ luôn tái lập được cost (xem §7).
+
+## 4a. `provider_key` — pool upstream credential của một provider (`0003`)
+
+| Cột | Kiểu | Ghi chú |
+|---|---|---|
+| `id` | INTEGER PK | |
+| `uid` | TEXT UNIQUE | uuid v7 app-side **trước** INSERT; chủ AAD của key tạo sau `0003` |
+| `provider_id` | FK → `provider(id)` ON DELETE CASCADE | |
+| `label` | TEXT | admin đặt ("personal", "team", "key #2") — hiện ở UI, không phải secret |
+| `api_key_cipher` | TEXT NOT NULL | `v1:base64(nonce12‖ct‖tag16)` |
+| `api_key_last4` | TEXT NOT NULL | UI chỉ hiện `••••last4`, **không bao giờ** plaintext/ciphertext |
+| `api_key_fingerprint` | TEXT NOT NULL | `blake3(plaintext)` hex — chặn nạp trùng, không thể đảo |
+| `aad_kind` | TEXT `provider_uid\|provider_key_uid` | **chỉ** chọn uid nào được đưa vào AAD; nó không thêm miền tách riêng. Hàng copy từ `provider` (backfill `0003`) giữ `'provider_uid'`, hàng tạo sau dùng `'provider_key_uid'` |
+| `priority` | INTEGER | thứ tự admin đặt (`0,10,20…`); hoà thì tie-break `id` |
+| `enabled` | INTEGER 0/1 | |
+| `last_used_at` | INTEGER NULL | NULL = chưa dùng; `round_robin` ưu tiên NULL |
+| `consecutive_use_count` | INTEGER ≥0 | phục vụ cho `key_sticky_limit` |
+| `cooldown_until` | INTEGER NULL | NULL = đang dùng được |
+| `backoff_level`, `consecutive_failures`, `last_error_code`, `last_error_at` | | trạng thái retry của T10 |
+| `archived_at` | INTEGER NULL | archive thay xoá, để `usage_log.provider_key_id` giữ lịch sử |
+| `created_at`, `updated_at` | INTEGER | |
+
+Index: `ux_provider_key_fingerprint(provider_id, api_key_fingerprint) WHERE archived_at IS NULL` (chặn nạp
+trùng cùng key vào cùng provider); `ix_provider_key_pool(provider_id, enabled, archived_at)`.
+
+Chọn key (`docs/routing.md §4`): `fill_first` → key live-enabled nhỏ nhất `(priority, id)`; `round_robin` →
+`last_used_at` cũ nhất (NULL trước), giữ nguyên key đang dùng cho tới `key_sticky_limit` lần liên tiếp.
+
+## 4b. `model_alias_target` — alias trỏ tới N cặp `(provider, upstream_model)` (`0003`)
+
+| Cột | Kiểu | Ghi chú |
+|---|---|---|
+| `id` | INTEGER PK | |
+| `model_alias_id` | FK → `model_alias(id)` ON DELETE CASCADE | |
+| `provider_id` | FK → `provider(id)` ON DELETE RESTRICT | không xoá provider còn target live |
+| `upstream_model` | TEXT | |
+| `priority` | INTEGER | nhỏ hơn = thử trước; hoà thì tie-break `id` |
+| `price_in_micro_per_mtok`, `price_cached_in_micro_per_mtok`, `price_out_micro_per_mtok` | INTEGER, `CHECK BETWEEN 0 AND 1e9` | cùng ngữ nghĩa §4 |
+| `context_window` | INTEGER NULL | advisory |
+| `enabled` | INTEGER 0/1 | |
+| `archived_at` | INTEGER NULL | archive thay xoá |
+| `last_error_code`, `last_error_at` | | UI hiện "mapping này đang lỗi gì" |
+| `created_at`, `updated_at` | INTEGER | |
+
+Index: `ix_mat_alias(model_alias_id, enabled, archived_at)`; `ix_mat_provider(provider_id)`;
+`ux_mat_triple(model_alias_id, provider_id, upstream_model) WHERE archived_at IS NULL`.
 
 ## 5. `client_key`
 
@@ -169,6 +237,11 @@ Bất biến: `used_micro_usd = Σ usage_log.cost_micro_usd` của key trong k�
 | `usage_source` | TEXT `upstream\|missing` | minh bạch: số liệu có thật hay không |
 | `error_code` | TEXT | mã lỗi của mình hoặc `error.code` upstream |
 | `upstream_request_id` | TEXT | `x-request-id` của upstream nếu có |
+| `provider_key_id` | FK → `provider_key` ON DELETE SET NULL (`0003`) | key đã phục vụ |
+| `provider_key_hint` | TEXT (`0003`) | last4 snapshot — sống sót khi key bị archive/xoá |
+| `model_alias_target_id` | FK → `model_alias_target` ON DELETE SET NULL (`0003`) | target đã phục vụ |
+| `attempt_count` | INTEGER DEFAULT 1, CHECK 1..20 (`0003`) | số lần thử (T10) |
+| `attempt_trail` | TEXT (`0003`) | JSON ≤8 entry; NULL khi `attempt_count = 1` |
 | `created_at` | INTEGER | |
 
 Index (đều DESC trên `ts` để dashboard lấy "mới nhất" rẻ):

@@ -1,0 +1,745 @@
+//! Provider key pool through the admin UI (T8 AC-3, AC-4, AC-6).
+//!
+//! Every assertion here is about the *behaviour* the operator sees: add a key,
+//! reorder, disable, archive, and never — under any of those — a plaintext key or
+//! ciphertext in the page. The database-level invariants (B1/B2/B3) are covered by
+//! `tests/migrations_0003.rs`; this file covers the HTTP surface on top of them.
+
+mod common;
+
+use common::*;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const KEY_A: &str = "sk-pool-FIXTURE-aaaa-11112222";
+const KEY_B: &str = "sk-pool-FIXTURE-bbbb-33334444";
+const KEY_C: &str = "sk-pool-FIXTURE-cccc-5555";
+const LAST4_A: &str = "2222";
+const LAST4_B: &str = "4444";
+const LAST4_C: &str = "5555";
+
+/// Reach a state the UI cannot produce, without tripping the guards: a
+/// `bearer` provider whose only key is disabled.
+///
+/// The B1 triggers are order-sensitive by design — the key-last guard counts the
+/// provider's *current* `auth_kind`, and the bearer guard only needs a
+/// non-archived row — so "kind → none, disable, kind → bearer" is the one legal
+/// sequence, inside a single transaction.
+async fn disable_the_whole_pool(state: &llm_router::AppState, provider_id: i64) {
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("UPDATE provider SET auth_kind = 'none' WHERE id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE provider_key SET enabled = 0 WHERE provider_id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE provider SET auth_kind = 'bearer' WHERE id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The mirror of the above: empty the pool legally, for a test that then reuses
+/// the provider as a keyless one.
+async fn empty_the_pool(state: &llm_router::AppState, provider_id: i64) {
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("UPDATE provider SET auth_kind = 'none' WHERE id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM provider_key WHERE provider_id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A provider with one key, created through the normal form.
+async fn provider_with_one_key(harness: &Harness, browser: &mut Browser) -> i64 {
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "pooled"),
+                ("display_name", "Pooled"),
+                ("base_url", "https://pooled.test/v1"),
+                ("api_key", KEY_A),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    provider_row(&harness.state, "pooled").await.id
+}
+
+async fn add_key(browser: &mut Browser, provider_id: i64, label: &str, key: &str) -> Reply {
+    let csrf = browser.csrf(&format!("/providers/{provider_id}")).await;
+    browser
+        .post_form(
+            &format!("/providers/{provider_id}/keys"),
+            &[("label", label), ("api_key", key), ("_csrf", &csrf)],
+        )
+        .await
+}
+
+#[tokio::test]
+async fn adding_a_key_shows_only_the_last_four_characters() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let reply = add_key(&mut browser, id, "team", KEY_B).await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(
+        reply.header("location").map(str::to_string),
+        Some(format!("/providers/{id}?ok=key_added"))
+    );
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("team"), "the label is shown");
+    assert!(
+        page.body.contains(&format!("••••{LAST4_B}")),
+        "the new key is masked to its last 4 characters"
+    );
+    // AC-4: never the plaintext, never a fragment longer than last4.
+    assert!(!page.body.contains(KEY_B), "plaintext key in HTML");
+    assert!(!page.body.contains("FIXTURE"), "key fragment in HTML");
+    assert!(!page.body.contains("v1:"), "ciphertext in HTML");
+
+    // …and the storage layer holds a sealed envelope, not the key.
+    let stored: String = sqlx::query_scalar(
+        "SELECT api_key_cipher FROM provider_key WHERE provider_id = ?1 AND label = 'team'",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert!(stored.starts_with("v1:"));
+    assert!(!stored.contains(KEY_B));
+    assert_eq!(key_count(&harness.state, "pooled").await, 2);
+}
+
+#[tokio::test]
+async fn a_duplicate_key_in_the_same_provider_is_refused_with_a_message() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let reply = add_key(&mut browser, id, "again", KEY_A).await;
+    // Re-rendered in place at 400, so the pool stays visible while the admin fixes
+    // the input — and the rejected key is never echoed back into the field.
+    assert_eq!(reply.status, 400, "duplicate: {}", reply.body);
+    assert!(
+        reply.body.contains("đã có key trùng"),
+        "the admin is told why: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains(KEY_A),
+        "the rejected key is not echoed"
+    );
+    assert!(!reply.body.contains("FIXTURE"), "not even a fragment");
+    assert_eq!(key_count(&harness.state, "pooled").await, 1, "no new row");
+}
+
+#[tokio::test]
+async fn keys_can_be_reordered_and_the_database_follows() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+    assert_eq!(add_key(&mut browser, id, "second", KEY_B).await.status, 302);
+
+    let labels_in_order = |rows: Vec<(String, i64)>| {
+        let mut rows = rows;
+        rows.sort_by_key(|(_, priority)| *priority);
+        rows.into_iter().map(|(label, _)| label).collect::<Vec<_>>()
+    };
+    let pool = |state: &llm_router::AppState| {
+        let pool = state.pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT label, priority FROM provider_key \
+                  WHERE provider_id = ?1 AND archived_at IS NULL ORDER BY priority, id",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    assert_eq!(
+        labels_in_order(pool(&harness.state).await),
+        vec!["default".to_string(), "second".to_string()],
+        "a new key is appended"
+    );
+
+    // Move "second" up: the two priorities swap, so the order is strictly
+    // reversed rather than merely renumbered.
+    let key = key_snapshot(&harness.state, "pooled").await;
+    assert_eq!(key.label, "default", "the first key is `default`");
+    let second_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM provider_key WHERE provider_id = ?1 AND label = 'second'",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{second_id}/move"),
+            &[("delta", "-1"), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(
+        labels_in_order(pool(&harness.state).await),
+        vec!["second".to_string(), "default".to_string()],
+        "↑ swaps the row above"
+    );
+
+    // At the top edge "up" is a no-op, not an error and not a renumbering.
+    let before = pool(&harness.state).await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{second_id}/move"),
+            &[("delta", "-1"), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302);
+    assert_eq!(
+        pool(&harness.state).await,
+        before,
+        "moving the top key up changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_last_live_key_cannot_be_disabled_or_archived() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let key = key_snapshot(&harness.state, "pooled").await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{}/toggle", key.id),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("key bật cuối cùng"),
+        "the reason is actionable: {}",
+        reply.body
+    );
+    // B1 survives the round trip: the key is still enabled.
+    assert_eq!(
+        key_snapshot(&harness.state, "pooled").await.enabled,
+        1,
+        "a bearer provider keeps its last live key"
+    );
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{}/archive", key.id),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(reply.body.contains("key bật cuối cùng"));
+    assert_eq!(
+        key_snapshot(&harness.state, "pooled").await.enabled,
+        1,
+        "archive of the last key is refused too"
+    );
+    assert_eq!(key_count(&harness.state, "pooled").await, 1);
+}
+
+#[tokio::test]
+async fn a_second_key_can_be_disabled_archived_and_re_enabled() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+    assert_eq!(add_key(&mut browser, id, "spare", KEY_B).await.status, 302);
+
+    let spare: i64 = sqlx::query_scalar(
+        "SELECT id FROM provider_key WHERE provider_id = ?1 AND label = 'spare'",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+
+    // Disable: still in the pool, not selectable.
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{spare}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(
+        reply.header("location").map(str::to_string),
+        Some(format!("/providers/{id}?ok=key_toggled"))
+    );
+    let enabled: i64 = sqlx::query_scalar("SELECT enabled FROM provider_key WHERE id = ?1")
+        .bind(spare)
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(enabled, 0);
+    assert_eq!(
+        key_snapshot(&harness.state, "pooled").await.label,
+        "default",
+        "the disabled key is not handed out"
+    );
+
+    // Re-enable, then archive.
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    browser
+        .post_form(
+            &format!("/providers/{id}/keys/{spare}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{spare}/archive"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(
+        reply.header("location").map(str::to_string),
+        Some(format!("/providers/{id}?ok=key_archived"))
+    );
+
+    // Arc hived, not deleted: usage history still points at this row.
+    let archived: Option<i64> =
+        sqlx::query_scalar("SELECT archived_at FROM provider_key WHERE id = ?1")
+            .bind(spare)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert!(archived.is_some(), "archive keeps the row");
+    assert_eq!(key_count(&harness.state, "pooled").await, 2);
+    assert_eq!(
+        key_snapshot(&harness.state, "pooled").await.label,
+        "default"
+    );
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert!(
+        !page.body.contains(&format!("••••{LAST4_B}")),
+        "an archived key is no longer listed"
+    );
+    assert!(
+        !page.body.contains(KEY_B),
+        "no plaintext for an archived key"
+    );
+}
+
+#[tokio::test]
+async fn moving_a_key_that_is_not_in_this_provider_is_a_404_page() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/999999/move"),
+            &[("delta", "-1"), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+    assert!(
+        reply.body.contains("Key không tồn tại trong provider này"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn a_keyless_provider_can_gain_its_first_key_and_becomes_bearer() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "local"),
+                ("display_name", "Local"),
+                ("base_url", "https://local.test/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let row = provider_row(&harness.state, "local").await;
+    assert_eq!(row.auth_kind, "none");
+
+    // The add form is also the "switch to bearer" action: `promote_none_to_bearer`
+    // inserts the key sleeping, flips the kind and enables it in one transaction,
+    // because insert-guard and bearer-guard would deadlock in any other order.
+    let reply = add_key(&mut browser, row.id, "first", KEY_C).await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(
+        reply.header("location").map(str::to_string),
+        Some(format!("/providers/{}?ok=key_added", row.id))
+    );
+    let row = provider_row(&harness.state, "local").await;
+    assert_eq!(row.auth_kind, "bearer", "promoted by adding its first key");
+    let key = key_snapshot(&harness.state, "local").await;
+    assert_eq!(key.enabled, 1);
+    assert_eq!(key.api_key_last4, LAST4_C);
+    assert_eq!(key.aad_kind, "provider_key_uid");
+
+    // …and the provider form can do the same thing from scratch.
+    empty_the_pool(&harness.state, row.id).await;
+    let csrf = browser.csrf(&format!("/providers/{}", row.id)).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{}", row.id),
+            &[
+                ("name", "local"),
+                ("display_name", "Local"),
+                ("base_url", "https://local.test/v1"),
+                ("api_key", KEY_C),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let row = provider_row(&harness.state, "local").await;
+    assert_eq!(row.auth_kind, "bearer", "the provider is promoted");
+    let key = key_snapshot(&harness.state, "local").await;
+    assert_eq!(key.enabled, 1);
+    assert_eq!(key.api_key_last4, LAST4_C);
+    assert_eq!(key.aad_kind, "provider_key_uid");
+
+    let page = browser.get(&format!("/providers/{}", row.id)).await;
+    assert!(page.body.contains(&format!("••••{LAST4_C}")));
+    assert!(!page.body.contains(KEY_C), "no plaintext after promotion");
+}
+
+#[tokio::test]
+async fn removing_the_key_turns_the_provider_keyless_and_archives_the_pool() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+    assert_eq!(add_key(&mut browser, id, "second", KEY_B).await.status, 302);
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "pooled"),
+                ("display_name", "Pooled"),
+                ("base_url", "https://pooled.test/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("remove_key", "on"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let row = provider_row(&harness.state, "pooled").await;
+    assert_eq!(row.auth_kind, "none");
+    assert_eq!(row.api_key_cipher, "", "the provider row is still blank");
+    let live: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_key WHERE provider_id = ?1 AND archived_at IS NULL",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0, "the whole pool is archived");
+    assert_eq!(key_count(&harness.state, "pooled").await, 2, "rows survive");
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert!(page.body.contains("không dùng key"), "the UI says so");
+    assert!(!page.body.contains(KEY_A) && !page.body.contains(KEY_B));
+}
+
+#[tokio::test]
+async fn replacing_the_key_on_the_provider_form_archives_the_old_one() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "pooled"),
+                ("display_name", "Pooled"),
+                ("base_url", "https://pooled.test/v1"),
+                ("api_key", KEY_B),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let key = key_snapshot(&harness.state, "pooled").await;
+    assert_eq!(key.api_key_last4, LAST4_B, "the new key is live");
+    assert_eq!(
+        key_count(&harness.state, "pooled").await,
+        2,
+        "the superseded key is archived, not deleted"
+    );
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert!(page.body.contains(&format!("••••{LAST4_B}")));
+    assert!(
+        !page.body.contains(&format!("••••{LAST4_A}")),
+        "the archived key is gone from the page"
+    );
+    assert!(!page.body.contains(KEY_B), "no plaintext after replacement");
+}
+
+#[tokio::test]
+async fn testing_one_key_reports_the_upstream_verdict_inline() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    // `/models` answers 401 without credentials and 200 with a bearer token —
+    // the shape that proves the key is what unlocked the endpoint.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(wiremock::matchers::header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":[]}"#))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    sqlx::query("UPDATE provider SET base_url = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(format!("{}/v1", server.uri()))
+        .execute(&harness.state.pool)
+        .await
+        .unwrap();
+
+    let key = key_snapshot(&harness.state, "pooled").await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{}/test", key.id),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "the probe answers inline: {}",
+        reply.body
+    );
+    assert_eq!(reply.header("x-provider-test-result"), Some("ok"));
+    assert!(
+        reply.body.contains("HTTP 200"),
+        "the fragment names the status: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains(KEY_A),
+        "the probe never echoes the key"
+    );
+}
+
+#[tokio::test]
+async fn a_bearer_provider_with_no_live_key_reports_a_configuration_fault() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    // Reachable only through hand-written SQL (B1 blocks it from the UI): the
+    // pool is disabled but the provider still claims `bearer`.
+    disable_the_whole_pool(&harness.state, id).await;
+
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.header("x-provider-test-result"), Some("unreachable"));
+    assert!(
+        reply.body.contains("chưa có key khả dụng"),
+        "the operator is told the pool is empty, not that the network failed: {}",
+        reply.body
+    );
+}
+
+/// The provider form must not carry the pool inside a hidden field: an empty key
+/// input is the only way to say "keep the keys".
+#[tokio::test]
+async fn the_provider_form_never_posts_a_key_back() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains(r#"autocomplete="new-password""#),
+        "the key input is a password field the browser must not fill"
+    );
+    assert!(
+        !page.body.contains(&format!("value=\"{KEY_A}\"")),
+        "the key is never put back into a form value"
+    );
+}
+
+#[tokio::test]
+async fn the_pool_strategy_is_saved_from_the_key_card_and_out_of_range_is_a_400() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    // The card renders both radios and the documented default.
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert!(page.body.contains(r#"value="fill_first""#), "{}", page.body);
+    assert!(page.body.contains(r#"value="round_robin""#));
+    assert!(
+        page.body.contains(r#"name="key_sticky_limit""#),
+        "the sticky limit input is on the card"
+    );
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "pooled"),
+                ("display_name", "Pooled"),
+                ("base_url", "https://pooled.test/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("key_strategy", "round_robin"),
+                ("key_sticky_limit", "5"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let stored: (String, i64) =
+        sqlx::query_as("SELECT key_strategy, key_sticky_limit FROM provider WHERE id = ?1")
+            .bind(id)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, ("round_robin".to_string(), 5));
+    // …and the pool itself was left alone: an empty key field means "keep".
+    assert_eq!(key_count(&harness.state, "pooled").await, 1);
+    assert_eq!(
+        key_snapshot(&harness.state, "pooled").await.api_key_last4,
+        LAST4_A
+    );
+
+    // The selected radio is the stored one — assert on the attributes that follow
+    // the `round_robin` value rather than on the template's whitespace.
+    let page = browser.get(&format!("/providers/{id}")).await;
+    let at = page
+        .body
+        .find(r#"value="round_robin""#)
+        .expect("the round_robin radio is on the page");
+    assert!(
+        page.body[at..at + 120].contains("checked"),
+        "the saved strategy is selected again: {}",
+        &page.body[at..at + 120]
+    );
+    assert!(
+        page.body.contains(r#"value="5""#),
+        "the stored sticky limit is shown"
+    );
+
+    // Out of range is a 400 from the form validator, not a raw trigger abort.
+    for bad in ["0", "101", "many"] {
+        let csrf = browser.csrf(&format!("/providers/{id}")).await;
+        let reply = browser
+            .post_form(
+                &format!("/providers/{id}"),
+                &[
+                    ("name", "pooled"),
+                    ("display_name", "Pooled"),
+                    ("base_url", "https://pooled.test/v1"),
+                    ("api_key", ""),
+                    ("extra_headers", ""),
+                    ("key_strategy", "round_robin"),
+                    ("key_sticky_limit", bad),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 400, "sticky limit {bad}: {}", reply.body);
+        assert!(
+            reply.body.contains("Sticky limit"),
+            "the message names the field: {}",
+            reply.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_key_strategy_is_refused_with_a_message() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "pooled"),
+                ("display_name", "Pooled"),
+                ("base_url", "https://pooled.test/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("key_strategy", "random"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(reply.body.contains("fill_first"), "{}", reply.body);
+
+    // The stored value is untouched.
+    let stored: String = sqlx::query_scalar("SELECT key_strategy FROM provider WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "fill_first");
+}

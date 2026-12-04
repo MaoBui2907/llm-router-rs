@@ -191,7 +191,17 @@ async fn a_provider_outside_the_preset_list_still_saves() {
 
     let row = provider_row(&harness.state, "my-own-gateway").await;
     assert_eq!(row.auth_kind, "bearer");
-    assert!(row.api_key_cipher.starts_with("v1:"));
+    // The key lands in the pool, and the provider row keeps no ciphertext (B2).
+    assert_eq!(row.api_key_cipher, "", "0003: no key on the provider row");
+    let stored: String = sqlx::query_scalar(
+        "SELECT api_key_cipher FROM provider_key \
+          WHERE provider_id = ?1 AND archived_at IS NULL ORDER BY priority, id LIMIT 1",
+    )
+    .bind(row.id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert!(stored.starts_with("v1:"));
 
     let list = page(&mut browser, "/providers").await;
     assert!(list.body.contains("my-own-gateway"));
