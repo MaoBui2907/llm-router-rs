@@ -217,7 +217,7 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 11 | Delete provider/alias | **archive** (`archived_at`), không hard delete | `usage_log` FK giữ lịch sử |
 | 12 | Admin session | DB-backed, sha256(token), TTL 12 h + CSRF | Revoke được, không cần JWT secret |
 | 13 | Rate limit | per-key RPM, in-memory bucket | 1 instance; HA ngoài phạm vi |
-| 14 | Retry upstream | **Không retry** cho MVP (kể cả connect/timeout trước byte đầu) | POST không idempotent; timeout không chứng minh upstream chưa xử lý → retry = double-charge. Chỉ thêm khi có idempotency key của upstream |
+| 14 | Retry upstream | **Không retry** cho MVP (kể cả connect/timeout trước byte đầu) — **nới có kiểm soát ở `docs/routing.md §5.1` (HYP-352, chưa code)**: chỉ retry khi có bằng chứng upstream chưa xử lý (connect chưa xong, hoặc đã có response 4xx/5xx **trước** byte đầu tới client), trần `ROUTER_MAX_ATTEMPTS`/`ROUTER_RETRY_DEADLINE_MS`; timeout và lỗi sau byte đầu vẫn không retry | POST không idempotent; timeout không chứng minh upstream chưa xóa → retry = double-charge. Nới khi có bằng chứng, không nới bằng niềm tin |
 | 15 | License | **MIT** | Đơn giản, tương thích; không copy code AGPL/GPL |
 | 16 | Migration | `sqlx::migrate!` nhúng, chạy lúc boot, forward-only | Image tự nâng schema khi deploy |
 | 17 | Test upstream | `wiremock` (in-process) + fixture OpenAI/DeepSeek | Test contract không cần key thật, chạy được CI |
@@ -228,7 +228,11 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 
 ## 10. Ngoài phạm vi nhưng đã thiết kế để mở
 
+- **Routing 2 tầng (key pool + target pool):** đã chốt spec ở **`docs/routing.md`** (HYP-352) — `provider_key`
+  (1 provider → N key, `fill_first`/`round_robin`, cooldown, backoff) + `model_alias_target` (1 alias → N
+  cặp provider/model có `priority`, `fallback`/`round_robin`). Implement theo T8–T12 (`docs/tasks.md`).
 - Reservation quota cứng (v1.1): thêm `reserved_micro_usd` vào `quota_window`.
-- Fallback provider theo alias phụ (thêm bảng `model_alias_fallback`).
+- Weighted routing (`provider_key.weight` / target weight), cooldown theo `(key, model)` thay vì theo key.
+- Capability-aware reorder (vision/pdf) và sticky-session theo client — 9router có, ta để v1.1.
 - Rotate `ROUTER_MASTER_KEY`: prefix `v2` + lệnh `router reencrypt`.
 - Export usage CSV, Prometheus `/metrics`.
