@@ -215,6 +215,64 @@ async fn set_key_strategy(
     assert_eq!(reply.status, 302, "provider edit: {}", reply.body);
 }
 
+/// `POST /providers/{id}` keeping whatever `key_sticky_limit` the row holds —
+/// the path a user takes when they only flip the strategy radio button.
+async fn set_key_strategy_keeping_sticky(
+    harness: &Harness,
+    browser: &mut Browser,
+    provider_id: i64,
+    strategy: &str,
+) -> i64 {
+    let sticky: i64 = sqlx::query_scalar("SELECT key_sticky_limit FROM provider WHERE id = ?1")
+        .bind(provider_id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("provider key_sticky_limit");
+    set_key_strategy(harness, browser, provider_id, strategy, sticky).await;
+    sticky
+}
+
+/// The sequence of `last4` hints the upstream actually saw, in request order.
+fn key_sequence(requests: &[UpstreamRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .map(|request| {
+            let auth = auth_of(request);
+            let key = auth.strip_prefix("Bearer ").unwrap_or(&auth);
+            last4(key)
+        })
+        .collect()
+}
+
+/// Assert the sequence is `sticky` back-to-back hits per key, never interleaved.
+fn assert_sticky_runs(sequence: &[String], sticky: usize, keys: usize) {
+    assert_eq!(
+        sequence.len() % sticky,
+        0,
+        "the sequence must be whole runs: {sequence:?}"
+    );
+    let mut runs: Vec<Vec<&str>> = Vec::new();
+    for chunk in sequence.chunks(sticky) {
+        assert!(
+            chunk.windows(2).all(|pair| pair[0] == pair[1]),
+            "sticky_limit = {sticky}: a run must stay on one key: {sequence:?}"
+        );
+        runs.push(chunk.iter().map(String::as_str).collect());
+    }
+    for pair in runs.windows(2) {
+        assert_ne!(
+            pair[0][0], pair[1][0],
+            "sticky_limit = {sticky}: consecutive runs must use different keys: {sequence:?}"
+        );
+    }
+    let distinct: std::collections::BTreeSet<&str> = sequence.iter().map(String::as_str).collect();
+    assert_eq!(
+        distinct.len(),
+        keys,
+        "sticky_limit = {sticky}: every key must take part: {sequence:?}"
+    );
+}
+
 /// `POST /models/{id}/targets` — one additional `(provider, model)` mapping.
 async fn add_target(
     harness: &Harness,
@@ -492,6 +550,139 @@ async fn ac2_round_robin_over_three_keys_distributes_4_3_3() {
     assert!(
         keys.iter().all(|key| key.2 == 1),
         "AC-2: `sticky_limit = 1` leaves every count at 1: {keys:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC-2 (continued) — `sticky_limit ≥ 2` must still rotate. This is the default
+// `provider.key_sticky_limit` (3, `migrations/0003_provider_keys.sql`), so a
+// counter that never climbs past 1 would quietly turn round-robin into
+// fill-first for every provider that was never hand-tuned.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn ac2b_round_robin_with_the_default_sticky_limit_serves_every_key() {
+    let clock = clock();
+    let harness = Harness::start_fixed_clock(clock.clone()).await;
+    let mut browser = harness.admin().await;
+    let server = sequenced(vec![json_ok()]).await;
+    let (provider_id, _) = provider_and_alias(
+        &harness,
+        &mut browser,
+        &server,
+        "ds-flash",
+        &[KEY_A, KEY_B, KEY_C],
+    )
+    .await;
+
+    // Switch only the strategy: `key_sticky_limit` keeps its DDL default.
+    let sticky = set_key_strategy_keeping_sticky(&harness, &mut browser, provider_id, "round_robin")
+        .await as usize;
+    assert_eq!(
+        sticky, 3,
+        "the DDL default is what an untouched provider runs with"
+    );
+    let (client_key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // 9 requests = exactly three runs of `sticky`.
+    for _ in 0..9 {
+        clock.advance(1_000);
+        let reply = harness
+            .client()
+            .post_json(
+                "/v1/chat/completions",
+                &chat_body("ds-flash"),
+                Some(&client_key),
+            )
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 9, "one attempt per request");
+    let sequence = key_sequence(&requests);
+    assert_sticky_runs(&sequence, sticky, 3);
+
+    let mut counts = std::collections::BTreeMap::new();
+    for hint in &sequence {
+        *counts.entry(hint.clone()).or_insert(0usize) += 1;
+    }
+    assert_eq!(
+        counts.values().copied().collect::<Vec<_>>(),
+        vec![3, 3, 3],
+        "AC-2: 9 requests over 3 keys with sticky_limit = 3 is 3/3/3, not 9/0/0: {counts:?}"
+    );
+    for key in [KEY_A, KEY_B, KEY_C] {
+        assert!(
+            counts.contains_key(&last4(key)),
+            "AC-2: {key:?} never got a request: {counts:?}"
+        );
+    }
+
+    // `usage_log` must agree, and the stored counter is the cursor: each key
+    // ended its last run at `sticky_limit`.
+    let rows = harness.usage_rows().await;
+    let mut stored = std::collections::BTreeMap::new();
+    for row in &rows {
+        let hint = row
+            .provider_key_hint
+            .clone()
+            .expect("AC-2: every row names the key it used");
+        *stored.entry(hint).or_insert(0usize) += 1;
+    }
+    assert_eq!(
+        stored.values().copied().collect::<Vec<_>>(),
+        vec![3, 3, 3],
+        "AC-2: the stored distribution matches: {stored:?}"
+    );
+    let keys = key_rows(&harness, provider_id).await;
+    assert_eq!(
+        keys.iter().map(|key| key.2).collect::<Vec<_>>(),
+        vec![3, 3, 3],
+        "AC-2: `consecutive_use_count` must climb to `sticky_limit`, not stop at 1: {keys:?}"
+    );
+}
+
+#[tokio::test]
+async fn ac2c_round_robin_sticky_two_holds_each_key_for_two_requests() {
+    let clock = clock();
+    let harness = Harness::start_fixed_clock(clock.clone()).await;
+    let mut browser = harness.admin().await;
+    let server = sequenced(vec![json_ok()]).await;
+    let (provider_id, _) =
+        provider_and_alias(&harness, &mut browser, &server, "ds-flash", &[KEY_A, KEY_B]).await;
+    set_key_strategy(&harness, &mut browser, provider_id, "round_robin", 2).await;
+    let (client_key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // One full cycle is `keys × sticky = 4` requests, so 8 is exactly two cycles.
+    for _ in 0..8 {
+        clock.advance(1_000);
+        let reply = harness
+            .client()
+            .post_json(
+                "/v1/chat/completions",
+                &chat_body("ds-flash"),
+                Some(&client_key),
+            )
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+
+    let sequence = key_sequence(&received(&server).await);
+    assert_eq!(sequence.len(), 8);
+    assert_sticky_runs(&sequence, 2, 2);
+    let mut counts = std::collections::BTreeMap::new();
+    for hint in &sequence {
+        *counts.entry(hint.clone()).or_insert(0usize) += 1;
+    }
+    assert_eq!(
+        counts.values().copied().collect::<Vec<_>>(),
+        vec![4, 4],
+        "AC-2: 8 requests, 2 keys, sticky_limit = 2 is two cycles of 4/4: {counts:?}"
     );
 }
 

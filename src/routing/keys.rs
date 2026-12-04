@@ -185,13 +185,11 @@ async fn select_in(
     };
 
     // Stamp the choice in the same transaction: this is the round-robin cursor.
-    let consecutive = if chosen.consecutive_use_count >= pool.sticky_limit
-        && pool.strategy == KeyStrategy::RoundRobin
-    {
-        1
-    } else {
-        chosen.consecutive_use_count.saturating_add(1)
-    };
+    let consecutive = next_consecutive(
+        chosen.consecutive_use_count,
+        pool.sticky_limit,
+        pool.strategy,
+    );
     sqlx::query(
         "UPDATE provider_key SET last_used_at = ?2, consecutive_use_count = ?3 WHERE id = ?1",
     )
@@ -236,6 +234,22 @@ fn choose_round_robin<'a>(available: &'a mut [&'a PoolRow], sticky_limit: i64) -
         return most_recent;
     }
     available[0]
+}
+
+/// The round-robin cursor's counter: how many back-to-back requests the chosen
+/// key has served.
+///
+/// [`select_in`] is its **only** writer. It resets to 1 exactly when the key has
+/// already served `sticky_limit` requests in a row, which is what makes
+/// `choose_round_robin` move on at the next call. Anything else that resets this
+/// column (a success handler, for instance) caps it at 1 and pins the pool to a
+/// single key — the B1 defect of HYP-356.
+fn next_consecutive(current: i64, sticky_limit: i64, strategy: KeyStrategy) -> i64 {
+    if strategy == KeyStrategy::RoundRobin && current >= sticky_limit {
+        1
+    } else {
+        current.saturating_add(1)
+    }
 }
 
 fn is_ready(row: &PoolRow, now_ms: i64) -> bool {
@@ -307,11 +321,18 @@ pub async fn record_failure(
 ///
 /// Without this a key that hit one 429 would keep its `backoff_level` forever and
 /// escalate straight to a 300 s cooldown on its next single 429.
+///
+/// It deliberately **leaves `consecutive_use_count` alone**. That counter is the
+/// round-robin cursor and [`select_in`] is its only writer: it stamps the key it
+/// picks and resets the count to 1 when it wraps. Resetting the counter here as
+/// well would cap it at 1 forever, and `choose_round_robin` would then keep the
+/// same key for every request whenever `key_sticky_limit >= 2` — which is the
+/// **default** of 3 (`migrations/0003_provider_keys.sql`).
 pub async fn record_success(state: &AppState, key_id: i64, now_ms: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE provider_key \
             SET cooldown_until = NULL, backoff_level = 0, consecutive_failures = 0, \
-                consecutive_use_count = 1, updated_at = ?2 \
+                updated_at = ?2 \
           WHERE id = ?1",
     )
     .bind(key_id)
@@ -411,6 +432,79 @@ mod tests {
         ];
         let mut available: Vec<&PoolRow> = rows.iter().collect();
         assert_eq!(choose_round_robin(&mut available, 1).id, 2);
+    }
+
+    /// Drive the cursor protocol on an in-memory pool: choose, stamp, repeat.
+    /// This is `select_in` minus the database, so the sequence spec §4 promises
+    /// is asserted where a future edit to `record_success` would break it.
+    fn picks(keys: usize, sticky_limit: i64, requests: usize, strategy: KeyStrategy) -> Vec<i64> {
+        let mut pool: Vec<PoolRow> = (1..=keys as i64).map(|id| row(id, None, 0)).collect();
+        let mut picks = Vec::new();
+        let mut clock = 0;
+        for _ in 0..requests {
+            clock += 1;
+            let chosen = {
+                let mut available: Vec<&PoolRow> = pool.iter().collect();
+                match strategy {
+                    KeyStrategy::FillFirst => choose_fill_first(&mut available).id,
+                    KeyStrategy::RoundRobin => choose_round_robin(&mut available, sticky_limit).id,
+                }
+            };
+            let slot = pool
+                .iter_mut()
+                .find(|row| row.id == chosen)
+                .expect("chosen");
+            slot.consecutive_use_count =
+                next_consecutive(slot.consecutive_use_count, sticky_limit, strategy);
+            slot.last_used_at = Some(clock);
+            picks.push(chosen);
+        }
+        picks
+    }
+
+    #[test]
+    fn the_key_cursor_walks_sticky_limit_requests_per_key() {
+        // Spec §4, verbatim: `sticky_limit = 2` over two keys is `0,0,1,1` and
+        // then it wraps.
+        assert_eq!(
+            picks(2, 2, 6, KeyStrategy::RoundRobin),
+            vec![1, 1, 2, 2, 1, 1]
+        );
+        // `sticky_limit = 1` never repeats a key.
+        assert_eq!(
+            picks(3, 1, 6, KeyStrategy::RoundRobin),
+            vec![1, 2, 3, 1, 2, 3]
+        );
+        // The DDL default of 3 (`migrations/0003_provider_keys.sql`): every key
+        // must still get its turn — this is the case B1 broke.
+        assert_eq!(
+            picks(3, 3, 9, KeyStrategy::RoundRobin),
+            vec![1, 1, 1, 2, 2, 2, 3, 3, 3]
+        );
+        // `fill_first` never rotates, whatever the sticky limit says.
+        assert_eq!(picks(3, 3, 4, KeyStrategy::FillFirst), vec![1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn a_sticky_limit_below_one_cannot_pin_the_pool() {
+        // `pool_from_row` clamps to the DDL range, so a 0 read from an old row
+        // can never make `next_consecutive` wrap on every request.
+        let pool = pool_from_row("round_robin", 0, 1);
+        assert_eq!(
+            next_consecutive(0, pool.sticky_limit, pool.strategy),
+            1,
+            "first use of a fresh key"
+        );
+        assert_eq!(
+            next_consecutive(1, pool.sticky_limit, pool.strategy),
+            1,
+            "at the limit the counter restarts"
+        );
+        assert_eq!(
+            next_consecutive(7, 1, KeyStrategy::FillFirst),
+            8,
+            "fill-first keeps counting; the counter is unused there"
+        );
     }
 
     #[test]
