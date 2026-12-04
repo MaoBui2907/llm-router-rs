@@ -21,7 +21,7 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
 - Retry: **không retry** ở MVP. POST `/v1/chat/completions` không idempotent — timeout trước byte đầu **không** chứng minh upstream chưa xử lý/trừ tiền, retry = double-charge. Chỉ thêm khi upstream có idempotency key.
   - Ngoại lệ duy nhất đã triển khai (T4, HYP-308): **connect failure** (TCP/TLS handshake chưa xong — request chưa hề được gửi đi) được thử lại **1 lần**. Đây không phải timeout, nên không có nguy cơ double-charge. Timeout vẫn **không** retry.
-  - **Đã chốt spec, chưa code: `docs/routing.md §5–§6` (HYP-352).** Khi T9 land, retry được mở rộng sang target/key khác **chỉ khi** có bằng chứng upstream chưa xử lý (connect chưa xong, hoặc đã có response 4xx/5xx và chưa có byte nào tới client), trần `ROUTER_MAX_ATTEMPTS` (mặc định 5) + `ROUTER_RETRY_DEADLINE_MS`; timeout và mọi lỗi sau byte đầu vẫn **không** retry. `ROUTER_MAX_ATTEMPTS=1` tắt sạch, về đúng hành vi hôm nay. Phần này **không** mô tả code hiện tại.
+  - **Đã triển khai ở T10 (HYP-356), theo `docs/routing.md §5–§6`:** retry mở rộng sang target/key khác **chỉ khi** có bằng chứng upstream chưa xử lý (connect chưa xong, hoặc đã có response 4xx/5xx và chưa có byte nào tới client), trần `ROUTER_MAX_ATTEMPTS` (mặc định 5) + `ROUTER_RETRY_DEADLINE_MS` (mặc định 60000); timeout và mọi lỗi sau byte đầu vẫn **không** retry. `ROUTER_MAX_ATTEMPTS=1` tắt sạch, về đúng hành vi trước T10. Mỗi cặp `(target, key)` chỉ thử một lần cho một request khách.
 
 Ví dụ (không stream):
 
@@ -117,10 +117,12 @@ Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):
 | 413 | `payload_too_large` | `invalid_request_error` | body > 10 MB |
 | 429 | `quota_exceeded` | `insufficient_quota` | `used_micro_usd >= quota_limit_micro_usd`; thêm `x-quota-*` |
 | 429 | `rate_limited` | `rate_limit_error` | vượt `rpm_limit`; có `retry-after` |
+| 429 | `all_keys_cooling` | `rate_limit_error` | mọi key của mọi target đang cooldown nên **không** attempt nào chạm upstream; `retry-after` = cooldown gần hết nhất (`docs/routing.md §6.1`) |
 | 499 | – | – | client đóng kết nối (không trả gì); chỉ ghi `usage_log.outcome='client_closed'` |
 | 500 | `internal_error` | `server_error` | lỗi DB/crypto nội bộ |
-| 502 | `upstream_unavailable` | `upstream_error` | connect/TLS/timeout tới upstream, upstream trả 5xx không phải JSON lỗi |
+| 502 | `upstream_unavailable` | `upstream_error` | connect/TLS thất bại, upstream trả 5xx không phải JSON lỗi, hoặc attempt cuối là lỗi cấu hình key/header |
 | 502 | `upstream_error` | `upstream_error` | upstream trả JSON lỗi (status giữ nguyên nếu 4xx) |
+| 504 | `upstream_timeout` | `upstream_error` | attempt cuối timeout; timeout **không** bao giờ được retry (`docs/routing.md §5.1`) |
 
 Khi upstream trả lỗi: **status và body upstream được forward nguyên văn** (client cần thấy lý do thật); router chỉ thêm `x-request-id` và ghi `usage_log` (`outcome='upstream_error'`, `error_code` = `error.code` nếu parse được). Điều này áp dụng cho **mọi** status upstream `>= 400`, **kể cả 4xx**: 4xx mà upstream trả về là `upstream_error`, không phải `client_error` — `client_error` chỉ dành cho 4xx do chính router sinh ra (`404 model_not_found`, `403 provider_disabled`). Chỉ khi router không lấy được response upstream hợp lệ mới tự sinh lỗi `upstream_*`.
 

@@ -90,6 +90,20 @@ pub struct UsageRecord {
     pub alias: Option<String>,
     pub provider_id: Option<i64>,
     pub provider_name: Option<String>,
+    /// The `(provider, model)` target that served (or last failed) the request
+    /// (`docs/routing.md §8`): with retries, the provider alone no longer says
+    /// which mapping was used.
+    pub model_alias_target_id: Option<i64>,
+    /// The pool key that served (or last failed) the request.
+    pub provider_key_id: Option<i64>,
+    /// `api_key_last4` snapshot — survives the key being archived, and is the only
+    /// part of a credential this table may ever hold.
+    pub provider_key_hint: Option<String>,
+    /// Attempts spent on the request, `1` when no retry happened (AC-7).
+    pub attempt_count: i64,
+    /// JSON trail of the **failed** attempts, `None` when `attempt_count = 1`
+    /// (`docs/routing.md §7.1`).
+    pub attempt_trail: Option<String>,
     pub upstream_model: Option<String>,
     /// Status returned to the client.
     pub status_code: i64,
@@ -308,8 +322,10 @@ async fn insert(conn: &mut sqlx::SqliteConnection, row: &UsageRecord) -> Result<
              prompt_tokens, completion_tokens, cached_tokens, total_tokens,
              price_in_snapshot, price_cached_in_snapshot, price_out_snapshot,
              cost_micro_usd, latency_ms, ttft_ms, usage_source, error_code,
-             upstream_request_id, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             upstream_request_id, created_at,
+             model_alias_target_id, provider_key_id, provider_key_hint,
+             attempt_count, attempt_trail
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&row.request_id)
     .bind(row.ts)
@@ -337,6 +353,11 @@ async fn insert(conn: &mut sqlx::SqliteConnection, row: &UsageRecord) -> Result<
     .bind(row.error_code.as_deref())
     .bind(row.upstream_request_id.as_deref())
     .bind(row.created_at)
+    .bind(row.model_alias_target_id)
+    .bind(row.provider_key_id)
+    .bind(row.provider_key_hint.as_deref())
+    .bind(row.attempt_count.clamp(1, 20))
+    .bind(row.attempt_trail.as_deref())
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -362,6 +383,11 @@ mod tests {
             alias: Some("ds-flash".to_string()),
             provider_id: None,
             provider_name: Some("deepseek".to_string()),
+            model_alias_target_id: None,
+            provider_key_id: None,
+            provider_key_hint: None,
+            attempt_count: 1,
+            attempt_trail: None,
             upstream_model: Some("deepseek-chat".to_string()),
             status_code: 200,
             outcome: Outcome::Ok,

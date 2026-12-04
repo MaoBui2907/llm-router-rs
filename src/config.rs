@@ -30,6 +30,8 @@ pub mod var {
     pub const SESSION_TTL_HOURS: &str = "ROUTER_SESSION_TTL_HOURS";
     pub const UPSTREAM_TIMEOUT_SECS: &str = "ROUTER_UPSTREAM_TIMEOUT_SECS";
     pub const USAGE_FLUSH_MS: &str = "ROUTER_USAGE_FLUSH_MS";
+    pub const MAX_ATTEMPTS: &str = "ROUTER_MAX_ATTEMPTS";
+    pub const RETRY_DEADLINE_MS: &str = "ROUTER_RETRY_DEADLINE_MS";
     pub const COOKIE_SECURE: &str = "ROUTER_COOKIE_SECURE";
     pub const ALLOW_INSECURE_UPSTREAM: &str = "ROUTER_ALLOW_INSECURE_UPSTREAM";
     pub const LOG_FORMAT: &str = "LOG_FORMAT";
@@ -225,6 +227,13 @@ pub struct Config {
     pub session_ttl: Duration,
     pub upstream_timeout: Duration,
     pub usage_flush: Duration,
+    /// Attempt cap for one client request (`ROUTER_MAX_ATTEMPTS`,
+    /// `docs/routing.md §10`). `1` disables every retry, restoring the
+    /// pre-routing behaviour exactly.
+    pub max_attempts: i64,
+    /// Wall-clock budget for the whole attempt chain, measured from the arrival of
+    /// the request (`ROUTER_RETRY_DEADLINE_MS`).
+    pub retry_deadline: Duration,
     pub cookie_secure: bool,
     /// Permit `http://` upstreams. Tests and local wiremock need this; it is off
     /// by default so a real deployment cannot silently send keys in clear.
@@ -299,6 +308,16 @@ impl Config {
                 86_400,
             )?),
             usage_flush: Duration::from_millis(num(env, var::USAGE_FLUSH_MS, 250, 1, 60_000)?),
+            // The DDL checks `usage_log.attempt_count BETWEEN 1 AND 20`, so the cap
+            // is bounded there: a bigger value could never be recorded.
+            max_attempts: i64::try_from(num(env, var::MAX_ATTEMPTS, 5, 1, 20)?).unwrap_or(5),
+            retry_deadline: Duration::from_millis(num(
+                env,
+                var::RETRY_DEADLINE_MS,
+                60_000,
+                1,
+                600_000,
+            )?),
             cookie_secure: flag(env, var::COOKIE_SECURE, false)?,
             allow_insecure_upstream: flag(env, var::ALLOW_INSECURE_UPSTREAM, false)?,
             log_format,

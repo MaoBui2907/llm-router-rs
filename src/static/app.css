@@ -329,6 +329,22 @@ input[readonly] {
   gap: 16px;
 }
 
+/* Four across: one target row's prices + context (`models/form.html`). Narrower
+   tracks than .grid-3 because these are all short numeric inputs. */
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px 16px;
+}
+
+/* Separator between target rows in the alias target list. Each row is its own
+   <form>, and a row that reads as one block is what makes ↑/↓ obvious. */
+form.stack > hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0 0;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -490,9 +506,16 @@ button.tiny,
   margin: 0;
 }
 
+@media (max-width: 1080px) {
+  .grid-4 {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 @media (max-width: 760px) {
   .grid-2,
-  .grid-3 {
+  .grid-3,
+  .grid-4 {
     grid-template-columns: 1fr;
   }
 

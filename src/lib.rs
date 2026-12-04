@@ -59,6 +59,7 @@ pub mod maintenance;
 pub mod proxy;
 pub mod quota;
 pub mod ratelimit;
+pub mod routing;
 pub mod settings;
 pub mod state;
 

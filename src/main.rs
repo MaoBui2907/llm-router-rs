@@ -69,6 +69,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let db_path = config.db_path.clone();
     let bootstrap_email = config.bootstrap_admin_email.clone();
     let upstream_timeout = config.upstream_timeout;
+    let max_attempts = config.max_attempts;
+    let retry_deadline = config.retry_deadline;
 
     let state = AppState::bootstrap(config).await?;
 
@@ -98,6 +100,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
         db = %db_path.display(),
         log_format = ?state.config.log_format,
         upstream_timeout_secs = upstream_timeout.as_secs(),
+        max_attempts,
+        retry_deadline_ms = retry_deadline.as_millis(),
         "llm-router listening"
     );
 
