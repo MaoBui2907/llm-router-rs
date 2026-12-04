@@ -541,13 +541,27 @@ pub async fn demote_to_none(
 }
 
 /// Flip `enabled` on one key, refusing to take a bearer provider's pool to zero
-/// (B1). Enabling is always allowed.
+/// (B1) and refusing an archived row altogether.
+///
+/// Archived keys are terminal: [`archive_key`] deletes nothing so `usage_log`
+/// keeps its `provider_key_id`, but the row must never come back to life. The UI
+/// cannot reach a toggle for an archived row (the template lists live rows only),
+/// so this guard is about the invariant, not about a button: a hand-written POST
+/// used to flip `enabled` back to 1 while `archived_at` stayed set — a row that is
+/// present in the table, listed nowhere, and selectable by nothing.
 pub async fn toggle_key(
     state: &AppState,
     provider: &crate::admin::providers::ProviderRow,
     key_id: i64,
 ) -> Result<(), AdminError> {
     let key = load_key(state, provider.id, key_id).await?;
+    if key.archived_at.is_some() {
+        return Err(AdminError::NotFound(
+            "Key này đã bị archive — không bật/tắt được nữa. Thêm key mới nếu cần \
+             credential khác."
+                .to_string(),
+        ));
+    }
     if key.enabled()
         && provider.auth_kind == "bearer"
         && live_key_count(state, provider.id).await? <= 1

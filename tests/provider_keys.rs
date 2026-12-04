@@ -356,6 +356,76 @@ async fn a_second_key_can_be_disabled_archived_and_re_enabled() {
 }
 
 #[tokio::test]
+async fn an_archived_key_cannot_be_toggled_back_to_life() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+    assert_eq!(add_key(&mut browser, id, "spare", KEY_B).await.status, 302);
+    // A third key, so the pool still has two live keys after the archive below.
+    // That is what isolates this guard: with one live key left, the *last-key*
+    // guard would refuse the toggle as well and the test could not tell them
+    // apart.
+    assert_eq!(add_key(&mut browser, id, "third", KEY_C).await.status, 302);
+
+    let third: i64 = sqlx::query_scalar(
+        "SELECT id FROM provider_key WHERE provider_id = ?1 AND label = 'third'",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{third}/archive"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    // Archive is terminal. The UI does not offer the button for an archived row,
+    // so this exercise a hand-written POST: flipping `enabled` on it would
+    // produce a row that exists, is listed nowhere, and is selectable by nothing.
+    let before: (i64, Option<i64>) =
+        sqlx::query_as("SELECT enabled, archived_at FROM provider_key WHERE id = ?1")
+            .bind(third)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys/{third}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    // `key_page_error` re-renders the provider page (400) so the admin keeps the
+    // pool in view — the same shape the last-live-key guard uses. The message has
+    // to name the archive: the last-key message would otherwise pass this test.
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("đã bị archive"),
+        "the reason names the archive: {}",
+        reply.body
+    );
+    let after: (i64, Option<i64>) =
+        sqlx::query_as("SELECT enabled, archived_at FROM provider_key WHERE id = ?1")
+            .bind(third)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before, "the refused toggle changed nothing at all");
+    assert!(after.1.is_some(), "the row stays archived");
+
+    // The two live keys still serve; the archived one is out of the rotation.
+    assert_eq!(
+        key_count(&harness.state, "pooled").await,
+        3,
+        "archive keeps the row for usage history"
+    );
+}
+
+#[tokio::test]
 async fn moving_a_key_that_is_not_in_this_provider_is_a_404_page() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
@@ -742,4 +812,152 @@ async fn an_unknown_key_strategy_is_refused_with_a_message() {
         .await
         .unwrap();
     assert_eq!(stored, "fill_first");
+}
+
+// ---------------------------------------------------------------------------
+// N2 — the pool order is a promise, not an implementation detail
+// ---------------------------------------------------------------------------
+//
+// `select_fill_first` is what the proxy calls to pick the credential
+// (`src/proxy/mod.rs`), so `ORDER BY priority, id` is the behaviour the ↑/↓
+// buttons and T10's strategy matrix are built on. A test that only reads
+// `provider_key` back cannot catch a flipped sort — it has to watch the key that
+// actually leaves for the upstream.
+
+/// A wiremock upstream that accepts any chat completion, so the test can read the
+/// `Authorization` header it received.
+async fn upstream_chat() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(
+                serde_json::json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "pong" },
+                        "finish_reason": "stop",
+                    }],
+                    "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+                })
+                .to_string(),
+                "application/json",
+            ),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The bearer token of the last upstream request.
+async fn last_authorization(server: &MockServer) -> String {
+    let requests = server.received_requests().await.unwrap_or_default();
+    let last = requests.last().expect("the upstream was called");
+    last.headers
+        .get("authorization")
+        .expect("the proxy sends an Authorization header to a bearer provider")
+        .to_str()
+        .unwrap()
+        .trim_start_matches("Bearer ")
+        .to_string()
+}
+
+/// One chat completion for `alias`, returning the reply so a caller can assert on
+/// the status when it is about something else.
+async fn chat(harness: &Harness, alias: &str, key: &str) -> Reply {
+    harness
+        .client()
+        .post_raw(
+            "/v1/chat/completions",
+            format!(r#"{{"model":"{alias}","messages":[{{"role":"user","content":"ping"}}]}}"#)
+                .into_bytes(),
+            &[
+                ("content-type", "application/json"),
+                ("authorization", &format!("Bearer {key}")),
+            ],
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_key_with_the_smallest_priority_is_the_one_sent_upstream() {
+    let server = upstream_chat().await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Provider A: two keys, the second one appended (priority 10).
+    let a = harness
+        .create_provider(&mut browser, "aaa", &format!("{}/v1", server.uri()), KEY_A)
+        .await;
+    assert_eq!(add_key(&mut browser, a, "second", KEY_B).await.status, 302);
+    assert_eq!(
+        harness
+            .create_alias(&mut browser, "ds-flash", a, "mock-model", 100, None, 200)
+            .await
+            .status,
+        302
+    );
+
+    let (client_key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // Plain order: the first key wins. This is the default the operator never
+    // has to think about.
+    assert_eq!(chat(&harness, "ds-flash", &client_key).await.status, 200);
+    assert_eq!(
+        last_authorization(&server).await,
+        KEY_A,
+        "fill_first must hand out `(priority, id)` smallest — key #1"
+    );
+
+    // Move the second key up through the UI, exactly as an operator would.
+    let second: i64 = sqlx::query_scalar(
+        "SELECT id FROM provider_key WHERE provider_id = ?1 AND label = 'second'",
+    )
+    .bind(a)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{a}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{a}/keys/{second}/move"),
+            &[("delta", "-1"), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    // ↑ is not cosmetic: the very next request carries the other key.
+    assert_eq!(chat(&harness, "ds-flash", &client_key).await.status, 200);
+    assert_eq!(
+        last_authorization(&server).await,
+        KEY_B,
+        "after ↑ the moved key is the one the proxy decrypts and sends"
+    );
+
+    // Disabling a key removes it from the rotation, not just from the page.
+    let first: i64 = sqlx::query_scalar(
+        "SELECT id FROM provider_key WHERE provider_id = ?1 AND label = 'default'",
+    )
+    .bind(a)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{a}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{a}/keys/{first}/toggle"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(chat(&harness, "ds-flash", &client_key).await.status, 200);
+    assert_eq!(
+        last_authorization(&server).await,
+        KEY_B,
+        "the disabled key is skipped, so the enabled one keeps serving"
+    );
 }

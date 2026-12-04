@@ -149,6 +149,44 @@ docker compose pull && docker compose up -d
 DB SQLite trong `./data` giữ nguyên khi đổi tag. Migration đã chạy bởi bản mới vẫn nằm trong DB —
 rollback về bản cũ hơn schema hiện tại chỉ an toàn khi bản mới không đổi schema.
 
+#### Riêng migration `0003` (key pool): rollback **bắt buộc** có snapshot
+
+`0003_provider_keys.sql` **di chuyển dữ liệu**: mọi upstream key rời `provider.api_key_cipher`
+sang bảng `provider_key`, và `provider.api_key_*` bị xoá về rỗng (trigger B2 cấm ghi lại). Vì vậy
+với riêng bước này **không còn** đường "chỉ đổi `ROUTER_IMAGE` về `sha-*` cũ": binary cũ sẽ đọc
+`provider.api_key_cipher = ''` và chết ngay khi boot:
+
+```
+migration 3 was previously applied but is missing in the resolved migrations
+```
+
+App tự tạo snapshot **trước** khi chạy `0003` (`VACUUM INTO`, `docs/routing.md §7.4`) — không phải
+thao tác tay:
+
+```
+./data/backup/pre-migrate-0003-<YYYYMMDDTHHMMSS>.db    # giữ 2 bản gần nhất, bản cũ hơn bị xoá
+```
+
+Một lần boot trên volume đã ở schema cũ tạo **đúng một** file; boot lại không tạo thêm. Thư mục
+`./data/backup` phải ghi được, nếu không app **dừng boot** thay vì migrate không có đường lùi.
+
+Đường lùi đầy đủ:
+
+```bash
+docker compose down
+ls -1 ./data/backup/pre-migrate-0003-*.db        # chọn bản ngay trước lần migrate hỏng
+cp ./data/router.db ./data/router.db.broken      # giữ lại để điều tra, không bắt buộc
+cp ./data/backup/pre-migrate-0003-<ts>.db ./data/router.db
+rm -f ./data/router.db-wal ./data/router.db-shm   # WAL của DB mới không dùng được cho bản cũ
+export ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:sha-<12 hex cũ>
+docker compose pull && docker compose up -d
+```
+
+Snapshot là bản **trước** `0003`, nên nó khôi phục cả dữ liệu lẫn key: ciphertext cũ vẫn mã hoá
+bằng AAD `<provider.uid>|api_key` như bản cũ mong đợi. Không có down-migration, và mọi thao tác
+key/quota/usage phát sinh **sau** lần migrate đó sẽ mất — đó là đánh đổi có chủ ý để không tồn tại
+hai nguồn secret (`docs/routing.md §7.4` mục 3).
+
 ### Kiến trúc: chỉ `linux/amd64`
 
 Image hiện build **một kiến trúc duy nhất** là `linux/amd64`. Host x86_64 (gần như mọi VPS/

@@ -324,7 +324,56 @@ Tổng hợp theo `(ngày UTC, client_key, alias)`: requests, prompt/completion/
 ## 10. Toàn vẹn & vận hành
 
 - `PRAGMA foreign_keys=ON` bắt buộc mỗi connection (sqlx: `after_connect`).
-- Không có trigger: `updated_at` do repository set (`now_ms()`), dễ test hơn trigger.
+- **Trigger:** `updated_at` **không** có trigger — repository set bằng `now_ms()`, dễ test hơn. Nhưng
+  schema **có** 9 trigger, tất cả để cưỡng chế bất biến B1/B2/B3 ở §3 (xem bảng ngay dưới). Đừng đọc
+  câu này thành "DB không có trigger".
 - Backup: `VACUUM INTO '/data/backup-<ts>.db'` hằng ngày (job trong process, giữ 7 bản) — an toàn với WAL, không cần dừng service.
 - Rotate `ROUTER_MASTER_KEY`: thêm key mới dạng `v1:<id>:…` ở v1.1 (`api_key_cipher` đã có prefix version nên đổi format là tương thích tiến); lệnh `router reencrypt` đọc/ghi lại toàn bộ provider. Trước v1.1: rotate = nhập lại upstream key qua UI (giá trị cũ không đọc được nếu mất khoá).
 - Ước lượng dung lượng: 1 request ≈ 180 byte → 1 triệu request ≈ 180 MB; retention 90 ngày giữ DB ở mức vài trăm MB với tải cá nhân/tổ chức nhỏ.
+
+### 10.1 Danh sách trigger hiện có (9, do `0003`)
+
+`grep -c '^CREATE TRIGGER' migrations/0003_provider_keys.sql` → 9. Bất biến mà mỗi cái giữ: bảng ở §3
+(B1/B2/B3).
+
+| Trigger | Loại | Bất biến |
+|---|---|---|
+| `provider_no_inline_key_ins` | BEFORE INSERT ON `provider` | B2 |
+| `provider_no_inline_key_upd` | BEFORE UPDATE ON `provider` | B2 |
+| `provider_key_insert_guard` | BEFORE INSERT ON `provider_key` | B1 (provider `none` không được có key live) |
+| `provider_key_keep_one_live_upd` | BEFORE UPDATE OF `enabled, archived_at` ON `provider_key` | B1 (bearer phải còn ≥1 key live) |
+| `provider_key_keep_one_live_del` | BEFORE DELETE ON `provider_key` | B1 (cùng luật, cho đường xoá) |
+| `provider_bearer_needs_key` | BEFORE UPDATE OF `auth_kind` ON `provider` | B1 (`none → bearer` cần key) |
+| `model_alias_mirror_ins` | AFTER INSERT ON `model_alias_target` | B3 |
+| `model_alias_mirror_upd` | AFTER UPDATE OF `provider_id, upstream_model, priority, price_*, context_window, archived_at` ON `model_alias_target` | B3 |
+| `model_alias_mirror_del` | AFTER DELETE ON `model_alias_target` | B3 |
+
+Vì sao 9 chứ không phải 8 như spec §7.3: SQLite không có trigger `FOR EACH STATEMENT`, nên
+`provider_key_keep_one_live` phải tách thành `_upd` + `_del` mới chặn được cả hai đường. Nội dung
+bảo vệ không đổi.
+
+### 10.2 Snapshot trước `0003` — đường lùi bắt buộc
+
+`0003` **di chuyển dữ liệu** (key rời `provider` sang `provider_key`, rồi `provider.api_key_*` bị xoá
+về rỗng) nên nó là migration đầu tiên mà **rollback không thể chỉ là đổi image**: binary cũ đọc
+`api_key_cipher = ''` và boot fail bằng `migration 3 was previously applied but is missing in the
+resolved migrations`.
+
+Vì vậy trước khi áp `0003` app tự chạy `VACUUM INTO` (`src/db/mod.rs`,
+`SNAPSHOT_MIGRATIONS = [3]`) tạo:
+
+```
+<db_dir>/backup/pre-migrate-0003-<YYYYMMDDTHHMMSS>.db      # container: /data/backup/…
+```
+
+- Chỉ tạo khi `0003` **đang chờ** áp: volume mới tinh (chưa có `_sqlx_migrations`) bỏ qua, DB đã
+  migrate boot lại cũng bỏ qua. Một lần migrate = một file.
+- Giữ **2** bản gần nhất của `0003` (`SNAPSHOTS_KEPT`); bản cũ hơn bị xoá khi tạo bản mới.
+- Ghi snapshot fail ⇒ **dừng boot**, không migrate: thà không chạy còn hơn chạy mà không có đường lùi.
+- `VACUUM INTO` là cách copy nhất quán duy nhất khi DB đang chạy WAL (copy file thường mất WAL).
+
+Đường lùi: `docker compose down` → chép `pre-migrate-0003-<ts>.db` đè `data/router.db` (xoá kèm
+`router.db-wal` / `router.db-shm`) → chạy image `sha-*` cũ. Bản snapshot là dữ liệu **trước** `0003`,
+nên key cũ giải mã được bằng binary cũ; mọi thay đổi phát sinh sau lần migrate đó mất. Không có
+down-migration (`docs/routing.md §7.4`). Lệnh cụ thể: `README.md` → *Rollback*.
+
