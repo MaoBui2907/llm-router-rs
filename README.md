@@ -117,6 +117,18 @@ Mỗi lần push lên `main`, workflow `.github/workflows/cd.yml` build và push
 [`docs/ci.md`](docs/ci.md). Đây **không** phải auto-deploy: không SSH, không secret deploy —
 mỗi lần push chỉ để lại một image sẵn sàng để bạn pull về bằng tay.
 
+**Một lần merge vào `main` = đúng một run `cd.yml`** (2 job: `publish` + `prune`, ≈2,5 phút,
+≈2,4 job-min). `ci.yml` chỉ có trigger `pull_request`, nên merge không chạy lại fmt/clippy/test.
+Hệ quả: **không có gate nào chạy trên `main`** — commit push thẳng lên `main` được publish mà
+không qua kiểm. Chỗ kiểm là PR sinh ra nó.
+
+Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đầy đủ + URL run):
+
+| Đường | Trước HYP-402 | Sau HYP-402 |
+|---|---|---|
+| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
+| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push |
+
 > ⚠️ **Không còn lớp kiểm image trước merge.** Dockerfile, `HEALTHCHECK`, schema WAL và
 > đường backup `VACUUM INTO` **không** được kiểm tự động nữa. Sau mỗi deploy phải chạy tay
 > 3 bước trong [`docs/ci.md § Lớp kiểm đã bỏ`](docs/ci.md) — boot + healthcheck, schema/WAL/backup,

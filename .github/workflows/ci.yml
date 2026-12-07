@@ -10,19 +10,20 @@ name: CI
 # HEALTHCHECK, the WAL schema and the `VACUUM INTO` backup path are no longer
 # verified before merge. They are verified by hand after deploy.
 on:
-  # `push` is limited to `main` + release tags on purpose. With `branches: ["**"]`
-  # every commit on a branch with a PR started *two* runs (one `push`, one
-  # `pull_request`) — the same work twice, for the same evidence. PR feedback
-  # comes from `pull_request` alone.
+  # `pull_request` ONLY. There is deliberately no `push:` trigger: a merge into
+  # `main` must cost exactly one workflow run (`cd.yml` = build + push) and no
+  # tests — "chỉ build và push image". Keeping `push: branches: [main]` here made
+  # every merge start a second run of the full suite (~8.5 min, 10.6 job-min) on
+  # top of the publish, which is what this issue exists to remove.
   #
-  # The `main` push run is still useful: `cd.yml` is triggered by it and GitHub
-  # reads the workflow files from the commit being pushed, so a hand-merged or
-  # direct push to `main` gets its image built from a tree this workflow has seen.
-  push:
-    branches: [main]
-    # `branches` does not match a tag push, so without `tags` a release tag would
-    # run no CI at all. `v*` is also what `cd.yml` reads to produce semver tags.
-    tags: ["v*"]
+  # Consequence, stated so nobody is surprised: no gate runs on `main` itself. A
+  # commit pushed straight to `main` (or a hand-resolved merge) is published
+  # without any check; the PR that produced it is where the checks ran. Release
+  # tags publish through `cd.yml` (`tags: ["v*"]` there), not through this file.
+  #
+  # Dedupe: with `pull_request` alone, one commit on a branch with an open PR
+  # produces exactly one run. The old `push: branches: ["**"]` made it two (one
+  # `push`, one `pull_request`) — the same work twice, for the same evidence.
   pull_request:
 
 env:
@@ -30,14 +31,20 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # The only Rust job on the PR path: the gate asked for is "short unit tests",
-  # so a branch with an open PR costs one ~2 min job and nothing else.
+  # The only Rust job on the PR path.
   #
-  # `fmt` and `clippy` stay — they are seconds each and, with no `--release`
-  # build left, clippy is the only compile/warning gate before merge.
+  # `fmt` and `clippy` stay — with no `--release` build left, clippy is the only
+  # compile/warning gate before merge.
   # `cargo build --release` is gone: it was ~2.5 min of the run to prove that a
   # profile the PR does not ship compiles. `cd.yml` builds the real image, which
   # is that same check on the exact Dockerfile flags.
+  #
+  # Cost, measured on run 47853222230 (see `docs/ci.md` for the full table):
+  # `cargo test --all-targets` 6.4-7.8 min and `clippy` ~1.8-2.2 min dominate a
+  # ~8.5-10 min job. `--all-targets` is kept on purpose: after the `compose` and
+  # `smoke` jobs were removed it is the only safety net left for the integration
+  # suite (proxy pass-through, SSE, quota, routing). Cutting it to `--lib`
+  # (~11 s) would buy ~4 min and lose 190 tests — a bad trade for this project.
   check:
     name: fmt + clippy + test
     runs-on: ubuntu-latest
