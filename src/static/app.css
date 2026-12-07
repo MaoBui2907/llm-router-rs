@@ -1165,11 +1165,34 @@ input[aria-invalid="true"] {
 
 .provider-grid {
   display: grid;
+  /* Bảng breakpoint của §7 (1200/1024/768) là hợp đồng với QA, nên số cột
+     được chốt tường minh thay vì để `auto-fill` tự quyết: `auto-fill` cho
+     4 cột ở 1296px và 3 cột từ 964px, lệch hẳn spec và lệch mọi grid khác
+     trong file. `auto-fill` vẫn là baseline để khoảng 769–1023 rơi về 2 cột
+     một cách tự nhiên khi card không đủ 300px. */
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: var(--sp-4);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+@media (min-width: 1200px) {
+  .provider-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .provider-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1023px) {
+  .provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .provider-card {

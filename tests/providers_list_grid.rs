@@ -342,3 +342,54 @@ async fn a_keyless_provider_says_so_in_words_on_its_card() {
         "and its key field shows a dash rather than an empty gap: {card}"
     );
 }
+
+/// Column counts are a design-system contract (`docs/ui.md` §7), so pin the
+/// breakpoints at the source of truth: the served stylesheet. A real viewport
+/// measurement is the QA gate's job; this test only stops the rules from being
+/// deleted or renamed while the doc keeps claiming 4/3/2/1.
+#[tokio::test]
+async fn the_grid_pins_the_documented_breakpoints_in_css() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let css = browser.get("/static/app.css").await;
+    assert_eq!(css.status, 200);
+
+    for (query, cols) in [
+        ("(min-width: 1200px)", 4),
+        ("(min-width: 1024px) and (max-width: 1199px)", 3),
+        ("(min-width: 769px) and (max-width: 1023px)", 2),
+    ] {
+        let block_start = css
+            .body
+            .find(&format!("@media {query}"))
+            .unwrap_or_else(|| panic!("breakpoint {query} is declared"));
+        let block = &css.body[block_start..];
+        let block = &block[..block.find("}\n}").map(|i| i + 2).unwrap_or(block.len())];
+        assert!(
+            block.contains(".provider-grid")
+                && block.contains(&format!("repeat({cols}, minmax(0, 1fr))")),
+            "breakpoint {query} gives .provider-grid {cols} columns: {block}"
+        );
+    }
+
+    // The single-column fallback for ≤768 lives inside the shared narrow-screen
+    // rule, which is the `max-width: 768px` block containing `.provider-grid`.
+    let narrow_ok = css
+        .body
+        .match_indices("@media (max-width: 768px)")
+        .any(|(at, _)| {
+            let rest = &css.body[at..];
+            let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
+            let block = &rest[..end];
+            block.contains(".provider-grid") && block.contains("grid-template-columns: 1fr")
+        });
+    assert!(
+        narrow_ok,
+        "a max-width: 768px rule collapses .provider-grid to one column"
+    );
+
+    assert!(
+        css.body.contains("repeat(auto-fill, minmax(300px, 1fr))"),
+        "the grid keeps a fluid baseline for widths no breakpoint covers"
+    );
+}

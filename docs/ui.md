@@ -653,10 +653,11 @@ PROVIDER                                                      [+ Thêm provider]
 └───────────────────────────────────────┘ └───────────────────────────────────────┘
 ```
 
-**Grid.** `.provider-grid` = `repeat(auto-fill, minmax(300px, 1fr))`, `gap`
-`--sp-4`; 1440px cho 4 cột, 1024px 3 cột, 768px 2 cột, ≤767px 1 cột (§7). Card
-là `<li>` trong `<ul class="provider-grid">` — không phải `<div>`, vì danh sách
-provider là một danh sách.
+**Grid.** `.provider-grid` = `repeat(auto-fill, minmax(300px, 1fr))` làm baseline,
+nhưng số cột được chốt tường minh theo breakpoint §7: 4 cột ≥1200, 3 cột
+1024–1199, 2 cột 769–1023, 1 cột ≤768. `gap` `--sp-4`. Card là `<li>` trong
+`<ul class="provider-grid">` — không phải `<div>`, vì danh sách provider là một
+danh sách.
 
 **Thứ tự thông tin trên card** (không đổi thứ tự này khi sửa CSS):
 
@@ -707,10 +708,25 @@ và chuỗi `không lấy được danh sách model` trong vùng probe.
 (chữ), `header_names()` (tên header). Không plaintext key, không ciphertext `v1:`,
 không fingerprint, không giá trị header. Test pin: `tests/providers_list_grid.rs`.
 
-**Responsive.** ≥1200: 4 cột · 1024–1199: `auto-fill` cho 3 · 768–1023: 2 ·
-≤767: 1 cột full-width (`.provider-grid` được thêm vào nhóm `grid-template-columns: 1fr`
-của §7). Ở 360px: card 1 cột, không tràn ngang — `base_url` và slug wrap trong card,
-không có `min-width` cứng nào.
+**Responsive.** Số cột chốt theo đúng breakpoint §7, không phó cho `auto-fill`:
+≥1200: **4 cột** · 1024–1199: **3** · 769–1023: **2** · ≤768: **1 cột** full-width.
+`.provider-grid` có baseline `repeat(auto-fill, minmax(300px, 1fr))` để khoảng hẹp
+lạ tự rơi về cột đơn, rồi 3 `@media` chốt số cột (`repeat(4|3|2, minmax(0, 1fr))`)
+— `minmax(0, …)` để card không bị đẩy tràn khi `base_url` dài. Lý do không để
+`auto-fill` một mình: đo thật trên trang đang chạy, `auto-fill` cho 4 cột mãi từ
+1296px và 3 cột từ 964px, lệch hẳn bảng §7 và nên không so sánh được với
+`.grid-2`/`.grid-3`.
+
+Số đo trên binary đang chạy (Playwright, `main` = 1352px ở ≥1440):
+
+| `innerWidth` | 360 | 480 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
+|---|---|---|---|---|---|---|---|---|---|
+| cột | 1 | 1 | 1 | 2 | 2 | 3 | 3 | 4 | 4 |
+| `scrollWidth` | 360 | 480 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
+
+`scrollWidth == innerWidth` ở cả 9 mốc ⇒ **không tràn ngang** ở bất kỳ bề rộng
+nào, kể cả 360px. Ở 360px card 328px, `base_url` và slug wrap trong card, không
+có `min-width` cứng nào.
 
 **Trạng thái key trên card** (thay 3 cột `KEY UPSTREAM`/`HEADER PHỤ`/`ALIAS` của bảng):
 
