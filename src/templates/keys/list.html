@@ -3,84 +3,106 @@
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">Truy cập /v1</span>
     <h1>Client key</h1>
     <p class="lede">Key cấp cho client gọi <code>/v1/chat/completions</code>. Plaintext chỉ hiện <strong>một lần</strong> khi tạo/rotate; DB chỉ giữ hash argon2id.</p>
   </div>
-  <div class="actions">
+  <div class="toolbar">
     <a class="button" href="/keys/new">Tạo key</a>
   </div>
 </div>
 
 {% if keys.is_empty() %}
   <div class="empty">
-    Chưa có client key nào. <a href="/keys/new">Tạo key đầu tiên</a> rồi cấu hình client với
-    <code>Authorization: Bearer sk-lr-…</code>.
+    <p class="empty-title">Chưa có client key nào</p>
+    <p class="empty-text">Key là thứ client gửi trong <code>Authorization: Bearer sk-lr-…</code>. Secret chỉ hiện một lần khi tạo.</p>
+    <ol class="empty-steps">
+      <li><span>Tạo key, đặt hạn mức theo ngày hoặc theo tháng.</span></li>
+      <li><span>Sao chép secret ngay — DB chỉ lưu hash, không xem lại được.</span></li>
+      <li><span>Cấu hình client và gọi <code>/v1/chat/completions</code>.</span></li>
+    </ol>
+    <p class="empty-action"><a class="button" href="/keys/new">Tạo key đầu tiên</a></p>
   </div>
 {% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Nhãn</th>
-      <th>Key (công khai)</th>
-      <th>Kỳ / hạn mức</th>
-      <th class="num">Đã dùng</th>
-      <th class="num">Request</th>
-      <th class="num">Rate limit</th>
-      <th>Hạn dùng</th>
-      <th>Lần dùng cuối</th>
-      <th>Trạng thái</th>
-      <th></th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for k in keys %}
-    <tr>
-      <td><a href="/keys/{{ k.row.id }}"><strong>{{ k.row.label }}</strong></a></td>
-      <td class="mono">{{ k.row.public_id() }}</td>
-      <td>
-        {{ k.row.period().label() }} · {{ k.row.quota_display() }}
-        {% if k.row.quota_limit_micro_usd.is_some() %}
-          <div class="hint">đã dùng {{ k.used_percent() }}% — cảnh báo ở {{ k.warn_at() }}%</div>
-        {% endif %}
-      </td>
-      <td class="num">{{ k.used_display() }}</td>
-      <td class="num">{{ k.usage.used_requests }}</td>
-      <td class="num">{{ k.row.rpm_display() }}</td>
-      <td>{{ k.row.expires_display() }}</td>
-      <td>{{ k.row.last_used_display() }}</td>
-      <td>
-        {% if k.status == "active" %}
-          {% if k.warning %}
-            <span class="badge warn">gần hạn mức</span>
+<p class="summary">{{ self.summary_line() }}</p>
+<div class="table-wrap">
+  <table class="table-sticky-first table-sub-wrap">
+    <caption>{{ keys.len() }} client key · số đã dùng là của kỳ hiện tại (micro-USD)</caption>
+    <thead>
+      <tr>
+        <th scope="col">Key</th>
+        <th scope="col">Kỳ / hạn mức</th>
+        <th scope="col">Đã dùng</th>
+        <th scope="col" class="num">Request</th>
+        <th scope="col" class="num">Rate limit</th>
+        <th scope="col">Hạn dùng</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"><span class="sr-only">Hành động</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for k in keys %}
+      <tr>
+        <td>
+          <a class="cell-primary" href="/keys/{{ k.row.id }}">{{ k.row.label }}</a>
+          <span class="cell-sub mono">{{ k.row.public_id() }} · {{ k.row.last_used_display() }}</span>
+        </td>
+        <td>
+          <span>{{ k.row.period().label() }} · {{ k.row.quota_display() }}</span>
+          {% if k.row.quota_limit_micro_usd.is_some() %}
+            <span class="cell-sub">cảnh báo ở {{ k.warn_at() }}%</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if k.row.quota_limit_micro_usd.is_some() %}
+            <div class="quota">
+              <progress class="quota-bar{% if k.used_percent() >= 100 %} danger{% else if k.used_percent() >= k.warn_at() %} warn{% endif %}"
+                        value="{{ k.used_percent() }}" max="100">{{ k.used_percent() }}%</progress>
+              <span class="quota-meta"><span class="pct">{{ k.used_percent() }}%</span> {{ k.used_display() }}</span>
+            </div>
           {% else %}
-            <span class="badge ok">hoạt động</span>
+            <span class="quota-meta">{{ k.used_display() }}</span>
           {% endif %}
-        {% else if k.status == "revoked" %}
-          <span class="badge">đã thu hồi</span>
-        {% else %}
-          <span class="badge">hết hạn</span>
-        {% endif %}
-      </td>
-      <td>
-        <div class="actions">
-          <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/rotate"
-                onsubmit="return confirm('Rotate key {{ k.row.label }}? Secret cũ mất hiệu lực ngay.');">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny secondary" type="submit">Rotate</button>
-          </form>
-          {% if k.row.revoked_at.is_none() %}
-          <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/revoke"
-                onsubmit="return confirm('Thu hồi key {{ k.row.label }}? Client dùng key này sẽ nhận 401 ngay.');">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny danger" type="submit">Thu hồi</button>
-          </form>
+        </td>
+        <td class="num mono">{{ k.usage.used_requests }}</td>
+        <td class="num mono">{{ k.row.rpm_display() }}</td>
+        <td class="mono">{{ k.row.expires_display() }}</td>
+        <td>
+          {% if k.status == "active" %}
+            {% if k.used_percent() >= 100 %}
+              <span class="badge danger"><span class="badge-dot" aria-hidden="true"></span>vượt hạn mức</span>
+            {% else if k.warning %}
+              <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>gần hạn mức</span>
+            {% else %}
+              <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>hoạt động</span>
+            {% endif %}
+          {% else if k.status == "revoked" %}
+            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>đã thu hồi</span>
+          {% else %}
+            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>hết hạn</span>
           {% endif %}
-        </div>
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-<p class="footnote">Số đã dùng là của <strong>kỳ hiện tại</strong> theo đơn vị micro-USD (1 USD = 1.000.000 micro-USD), đúng như header <code>x-quota-used-micro-usd</code>.</p>
+        </td>
+        <td>
+          <div class="cell-actions">
+            <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/rotate"
+                  onsubmit="return confirm('Rotate key {{ k.row.label }}? Secret cũ mất hiệu lực ngay.');">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny secondary" type="submit">Rotate</button>
+            </form>
+            {% if k.row.revoked_at.is_none() %}
+            <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/revoke"
+                  onsubmit="return confirm('Thu hồi key {{ k.row.label }}? Client dùng key này sẽ nhận 401 ngay.');">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny danger" type="submit">Thu hồi</button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="footnote">1 USD = 1.000.000 micro-USD, đúng header <code>x-quota-used-micro-usd</code>. Key đã thu hồi vẫn xem được hạn mức nhưng mọi request trả <code>401 key_revoked</code>.</p>
 {% endif %}
 {% endblock %}

@@ -7,80 +7,96 @@
       * a key can be entered here, and only ever shown back as `••••` + last4;
       * the add form is a `type=password` input with `autocomplete=new-password`
         so a browser does not offer to save or autofill a pool key;
-      * no ciphertext, no plaintext, no fingerprint in the markup. -#}
+      * no ciphertext, no plaintext, no fingerprint in the markup.
+
+    Layout follows `docs/ui.md` v2 (§4 tokens, §5 components): the card owns a
+    `.card-head`, the pool table carries a `<caption>` + `scope` + a scrolling
+    `.table-scroll` region, and the row actions use `.cell-actions` (never
+    `.actions`, which belongs to a page header). -#}
 <div class="card" id="provider-keys">
-  <div class="page-head">
-    <div>
-      <h2>Upstream keys <span class="badge accent">{{ key_count }}</span></h2>
-      <p class="lede">
-        Mỗi provider giữ một pool key. Router dùng key theo thứ tự dưới đây; tắt/archive key
-        không xoá lịch sử usage.
-      </p>
-    </div>
+  <div class="card-head">
+    <h2>Upstream keys <span class="badge accent">{{ key_count }}</span></h2>
+    <span class="section-note">Router dùng key theo thứ tự dưới đây</span>
   </div>
+  <p class="lede">
+    Mỗi provider giữ một pool key. Tắt/archive key không xoá lịch sử usage.
+  </p>
 
   {% if !key_error.is_empty() %}
-    <div class="banner error" role="alert">{{ key_error }}</div>
+    <div class="banner error" role="alert">
+      <span class="banner-icon" aria-hidden="true">!</span>
+      <div class="banner-body"><p>{{ key_error }}</p></div>
+    </div>
   {% endif %}
   {% if !key_notice.is_empty() %}
-    <div class="banner ok" role="status">{{ key_notice }}</div>
+    <div class="banner ok" role="status">
+      <span class="banner-icon" aria-hidden="true">✓</span>
+      <div class="banner-body"><p>{{ key_notice }}</p></div>
+    </div>
   {% endif %}
 
   {% if key_pool.is_empty() %}
     <div class="empty">
-      Provider này chưa có key nào. Thêm key đầu tiên ở form bên dưới.
+      <p class="empty-title">Provider này chưa có key nào</p>
+      <p class="empty-text">Thêm key đầu tiên ở form bên dưới. Key được mã hoá at-rest ngay khi lưu.</p>
     </div>
   {% else %}
-    <div class="table-wrap">
+    <div class="table-wrap table-scroll" role="region" tabindex="0"
+         aria-label="Upstream key của provider, theo thứ tự dùng">
       <table>
+        <caption>{{ key_count }} key · thứ tự là thứ tự thử; key tắt/archive vẫn giữ lịch sử usage</caption>
         <thead>
           <tr>
-            <th>Nhãn</th>
-            <th>Key</th>
-            <th class="num">Thứ tự</th>
-            <th>Trạng thái</th>
-            <th>Dùng lần cuối</th>
-            <th>Lỗi cuối</th>
-            <th></th>
+            <th scope="col">Nhãn</th>
+            <th scope="col">Key</th>
+            <th scope="col" class="num">Thứ tự</th>
+            <th scope="col">Trạng thái</th>
+            <th scope="col">Dùng lần cuối</th>
+            <th scope="col">Lỗi cuối</th>
+            <th scope="col"><span class="sr-only">Hành động</span></th>
           </tr>
         </thead>
         <tbody>
           {% for k in key_pool %}
           <tr>
             <td>
-              <strong>{{ k.row.label }}</strong>
+              <span class="cell-primary">{{ k.row.label }}</span>
               {% if k.legacy %}
-                <br><span class="badge warn" title="Key được tạo trước khi có key pool — dùng AAD của provider. Nhập lại key để nâng cấp.">legacy</span>
+                <span class="cell-sub">
+                  <span class="tag" title="Key được tạo trước khi có key pool — dùng AAD của provider. Nhập lại key để nâng cấp.">legacy</span>
+                </span>
               {% endif %}
             </td>
             <td class="mono">{{ k.row.masked() }}</td>
             <td class="num">
-              <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
-                <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                <input type="hidden" name="delta" value="-1">
-                <button class="tiny secondary" type="submit" {% if k.first %}disabled{% endif %}
-                        title="Đưa key lên trước">↑</button>
-              </form>
-              <span class="mono">{{ k.row.priority }}</span>
-              <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
-                <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                <input type="hidden" name="delta" value="1">
-                <button class="tiny secondary" type="submit" {% if k.last %}disabled{% endif %}
-                        title="Đưa key xuống sau">↓</button>
-              </form>
+              <div class="cell-actions">
+                <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <input type="hidden" name="delta" value="-1">
+                  <button class="tiny secondary" type="submit" {% if k.first %}disabled{% endif %}
+                          title="Đưa key lên trước">↑</button>
+                </form>
+                <span class="mono">{{ k.row.priority }}</span>
+                <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <input type="hidden" name="delta" value="1">
+                  <button class="tiny secondary" type="submit" {% if k.last %}disabled{% endif %}
+                          title="Đưa key xuống sau">↓</button>
+                </form>
+              </div>
             </td>
             <td>
               {% if k.row.enabled() %}
-                <span class="badge ok">bật</span>
+                <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
               {% else %}
-                <span class="badge">tắt</span>
+                <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
               {% endif %}
-              <br><span class="footnote">{{ k.status }}</span>
+              <span class="cell-sub">{{ k.status }}</span>
             </td>
             <td class="mono">{{ k.last_used }}</td>
             <td class="mono">{{ k.last_error }}</td>
             <td>
-              <div class="actions">
+              <div class="cell-actions">
                 <button class="tiny secondary" type="button"
                         hx-post="/providers/{{ provider_id }}/keys/{{ k.row.id }}/test"
                         hx-vals='{"_csrf":"{{ base.csrf }}"}'
@@ -96,7 +112,7 @@
                   <button class="tiny danger" type="submit">Xoá</button>
                 </form>
               </div>
-              <div id="key-probe-{{ k.row.id }}" class="footnote"></div>
+              <div id="key-probe-{{ k.row.id }}" class="probe-result" role="status"></div>
             </td>
           </tr>
           {% endfor %}
@@ -114,67 +130,76 @@
     <input type="hidden" name="base_url" value="{{ base_url }}">
     <input type="hidden" name="extra_headers" value="">
     <input type="hidden" name="api_key" value="">
-    <div class="grid-2">
-      <div class="field">
-        <label>Chọn key</label>
-        <label class="check" for="key_strategy_fill">
-          <input id="key_strategy_fill" name="key_strategy" type="radio" value="fill_first"
-                 {% if key_strategy != "round_robin" %}checked{% endif %}>
-          <code>fill_first</code> — luôn dùng key đầu tiên còn dùng được
-        </label>
-        <label class="check" for="key_strategy_rr">
-          <input id="key_strategy_rr" name="key_strategy" type="radio" value="round_robin"
-                 {% if key_strategy == "round_robin" %}checked{% endif %}>
-          <code>round_robin</code> — xoay vòng theo lần dùng cuối
-        </label>
-        <span class="hint">
-          Thứ tự dưới đây là thứ tự <code>fill_first</code> dùng. <code>round_robin</code> xoay vòng
-          nhưng vẫn giữ thứ tự này khi các key hoà nhau.
-        </span>
+    <fieldset class="fieldset">
+      <legend>Chọn key</legend>
+      <div class="grid-2">
+        <div class="field">
+          <span class="field-label">Chiến lược chọn key</span>
+          <label class="check" for="key_strategy_fill">
+            <input id="key_strategy_fill" name="key_strategy" type="radio" value="fill_first"
+                   {% if key_strategy != "round_robin" %}checked{% endif %}>
+            <code>fill_first</code> — luôn dùng key đầu tiên còn dùng được
+          </label>
+          <label class="check" for="key_strategy_rr">
+            <input id="key_strategy_rr" name="key_strategy" type="radio" value="round_robin"
+                   {% if key_strategy == "round_robin" %}checked{% endif %}>
+            <code>round_robin</code> — xoay vòng theo lần dùng cuối
+          </label>
+          <span class="hint">
+            Thứ tự trên bảng là thứ tự <code>fill_first</code> dùng. <code>round_robin</code> xoay vòng
+            nhưng vẫn giữ thứ tự này khi các key hoà nhau.
+          </span>
+        </div>
+        <div class="field">
+          <label for="key_sticky_limit">Sticky limit</label>
+          <input id="key_sticky_limit" name="key_sticky_limit" type="number" min="1" max="100"
+                 value="{{ key_sticky_limit }}" autocomplete="off">
+          <span class="hint">
+            Chỉ dùng cho <code>round_robin</code>: số lần liên tiếp một key được phục vụ trước khi
+            nhảy sang key khác. Mặc định 3.
+          </span>
+        </div>
       </div>
-      <div class="field">
-        <label for="key_sticky_limit">Sticky limit</label>
-        <input id="key_sticky_limit" name="key_sticky_limit" type="number" min="1" max="100"
-               value="{{ key_sticky_limit }}" autocomplete="off">
-        <span class="hint">
-          Chỉ dùng cho <code>round_robin</code>: số lần liên tiếp một key được phục vụ trước khi
-          nhảy sang key khác. Mặc định 3.
-        </span>
-      </div>
-    </div>
-    <div class="actions">
+    </fieldset>
+    <div class="form-actions">
       <button class="secondary" type="submit">Lưu strategy</button>
     </div>
   </form>
 
   {% if keyless %}
-    <div class="banner info">
-      Provider đang ở chế độ <strong>không dùng key</strong>. Nhập key bên dưới để thêm — provider sẽ tự
-      chuyển sang <code>bearer</code>.
+    <div class="banner info" role="status">
+      <span class="banner-icon" aria-hidden="true">i</span>
+      <div class="banner-body">
+        <p>Provider đang ở chế độ <strong>không dùng key</strong>. Nhập key bên dưới để thêm — provider sẽ tự
+        chuyển sang <code>bearer</code>.</p>
+      </div>
     </div>
   {% endif %}
 
   <form class="stack" method="post" action="/providers/{{ provider_id }}/keys">
     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-    <div class="grid-2">
-      <div class="field">
-        <label for="key_label">Nhãn</label>
-        <input id="key_label" name="label" type="text" maxlength="40" autocomplete="off"
-               placeholder="personal, team, key #2…">
-        <span class="hint">Để trống thì dùng nhãn mặc định <code>key</code>.</span>
+    <fieldset class="fieldset">
+      <legend>Thêm key</legend>
+      <div class="grid-2">
+        <div class="field">
+          <label for="key_label">Nhãn</label>
+          <input id="key_label" name="label" type="text" maxlength="40" autocomplete="off"
+                 placeholder="personal, team, key #2…">
+          <span class="hint">Để trống thì dùng nhãn mặc định <code>key</code>.</span>
+        </div>
+        <div class="field">
+          <label for="key_api_key">Key upstream</label>
+          <input id="key_api_key" name="api_key" type="password" required
+                 autocomplete="new-password" spellcheck="false"
+                 placeholder="chỉ dán key, không dán cả header Bearer">
+          <span class="hint">
+            Key được mã hoá at-rest ngay khi lưu; sau đó trang này chỉ hiện 4 ký tự cuối.
+            Không nhập trùng một key hai lần trong cùng provider.
+          </span>
+        </div>
       </div>
-      <div class="field">
-        <label for="key_api_key">Key upstream</label>
-        <input id="key_api_key" name="api_key" type="password" required
-               autocomplete="new-password" spellcheck="false"
-               placeholder="chỉ dán key, không dán cả header Bearer">
-        <span class="hint">
-          Key được mã hoá at-rest ngay khi lưu; sau đó trang này chỉ hiện 4 ký tự cuối.
-          Không nhập trùng một key hai lần trong cùng provider.
-        </span>
-      </div>
-    </div>
-    <div class="actions">
+    </fieldset>
+    <div class="form-actions">
       <button type="submit">Thêm key</button>
     </div>
   </form>

@@ -5,32 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
   <title>{% block title %}{{ base.site_name }}{% endblock %} · {{ base.site_name }}</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Tới nội dung chính</a>
   <header class="topbar">
-    <div class="brand">{{ base.site_name }} <span>· admin</span></div>
-    <nav>
-      <a href="/" {% if base.nav == "dashboard" %}aria-current="page"{% endif %}>Tổng quan</a>
-      <a href="/providers" {% if base.nav == "providers" %}aria-current="page"{% endif %}>Provider</a>
-      <a href="/models" {% if base.nav == "models" %}aria-current="page"{% endif %}>Model alias</a>
-      <a href="/keys" {% if base.nav == "keys" %}aria-current="page"{% endif %}>Client key</a>
-      <a href="/usage" {% if base.nav == "usage" %}aria-current="page"{% endif %}>Usage</a>
-      <a href="/settings" {% if base.nav == "settings" %}aria-current="page"{% endif %}>Cài đặt</a>
-      <a href="/sessions" {% if base.nav == "sessions" %}aria-current="page"{% endif %}>Phiên</a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>{{ base.site_name }} <span class="brand-sub">· admin</span></a>
+    <nav aria-label="Chính">
+      <span class="nav-group">
+        <a href="/" {% if base.nav == "dashboard" %}aria-current="page"{% endif %}>Tổng quan</a>
+        <a href="/usage" {% if base.nav == "usage" %}aria-current="page"{% endif %}>Usage</a>
+      </span>
+      <span class="nav-group">
+        <a href="/providers" {% if base.nav == "providers" %}aria-current="page"{% endif %}>Provider</a>
+        <a href="/models" {% if base.nav == "models" %}aria-current="page"{% endif %}>Model alias</a>
+        <a href="/keys" {% if base.nav == "keys" %}aria-current="page"{% endif %}>Client key</a>
+      </span>
+      <span class="nav-group secondary">
+        <a href="/settings" {% if base.nav == "settings" %}aria-current="page"{% endif %}>Cài đặt</a>
+        <a href="/sessions" {% if base.nav == "sessions" %}aria-current="page"{% endif %}>Phiên</a>
+      </span>
     </nav>
-    <span class="who">{{ base.admin_email }} · {{ base.admin_role }}</span>
-    <form method="post" action="/logout">
-      <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-      <button class="link" type="submit">Đăng xuất</button>
-    </form>
+    <div class="topbar-meta">
+      <span class="who"><strong>{{ base.admin_email }}</strong> · {{ base.admin_role }}</span>
+      <form method="post" action="/logout">
+        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+        <button class="link" type="submit">Đăng xuất</button>
+      </form>
+    </div>
   </header>
-  <main>
-    {% if !base.flash.is_empty() %}
-      <div class="banner info">{{ base.flash }}</div>
-    {% endif %}
-    {% block content %}{% endblock %}
+  <main id="main">
+    <div class="{% block container_class %}container{% endblock %}">
+      {% if !base.flash.is_empty() %}
+        <div class="banner {{ base.flash.level }}" role="{% if base.flash.level == "error" %}alert{% else %}status{% endif %}">
+          <span class="banner-icon" aria-hidden="true">{% if base.flash.level == "error" %}!{% else %}✓{% endif %}</span>
+          <div class="banner-body"><p>{{ base.flash.text }}</p></div>
+        </div>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </div>
   </main>
 </body>
 </html>

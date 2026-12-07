@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{% if is_new %}Thêm provider{% else %}Sửa provider{% endif %}{% endblock %}
+{% block container_class %}container{% if is_new %} form-screen{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">Provider{% if is_new %} · mới{% else %} · {{ name }}{% endif %}</span>
     <h1>{% if is_new %}Thêm provider{% else %}Sửa provider{% endif %}</h1>
     <p class="lede">
       {% if is_new %}
@@ -12,115 +14,146 @@
       {% endif %}
     </p>
   </div>
-  <div class="actions">
+  <div class="toolbar">
     <a class="button secondary" href="/providers">Quay lại danh sách</a>
   </div>
 </div>
 
 {% if !error.is_empty() %}
-  <div class="banner error" role="alert">{{ error }}</div>
+  <div class="banner error" role="alert">
+    <span class="banner-icon" aria-hidden="true">!</span>
+    <div class="banner-body"><p>{{ error }}</p></div>
+  </div>
 {% endif %}
 
 {% if !is_new && live_aliases > 0 %}
   <div class="banner warn">
-    Provider này đang có {{ live_aliases }} alias hoạt động — phải archive các alias đó trước khi archive provider.
+    <span class="banner-icon" aria-hidden="true">!</span>
+    <div class="banner-body"><p>Provider này đang có <strong>{{ live_aliases }} alias</strong> hoạt động — phải archive các alias đó trước khi archive provider.</p></div>
   </div>
 {% endif %}
 
+<div class="{% if is_new %}stack{% else %}grid-side{% endif %}">
 <form class="stack card" method="post"
       action="{% if is_new %}/providers{% else %}/providers/{{ provider_id }}{% endif %}">
   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
 
   {% if is_new %}
-    <div class="field">
-      <label for="preset">Preset</label>
-      <select id="preset" name="preset" onchange="window.location='/providers/new?preset='+encodeURIComponent(this.value)">
-        {% for p in presets %}
-          <option value="{{ p.slug }}" {% if p.slug == selected_preset %}selected{% endif %}>{{ p.display_name }}</option>
-        {% endfor %}
-        <option value="custom" {% if selected_preset == "custom" %}selected{% endif %}>Khác (tự điền)</option>
-      </select>
-      <span class="hint">
-        Preset chỉ điền sẵn form — không tạo provider và không ràng buộc gì.
-        {% if !preset_note.is_empty() %}<br>{{ preset_note }}{% endif %}
-        {% if !headers_hint.is_empty() %}<br>Gợi ý header: <span class="mono">{{ headers_hint }}</span>{% endif %}
-        {% if !model_hints.is_empty() %}<br>Model gợi ý: <span class="mono">{{ model_hints }}</span> — giá vẫn phải nhập tay.{% endif %}
-      </span>
-    </div>
+    <fieldset class="fieldset">
+      <legend>Preset</legend>
+      <div class="field">
+        <label for="preset">Điền sẵn theo upstream</label>
+        <select id="preset" name="preset" onchange="window.location='/providers/new?preset='+encodeURIComponent(this.value)">
+          {% for p in presets %}
+            <option value="{{ p.slug }}" {% if p.slug == selected_preset %}selected{% endif %}>{{ p.display_name }}</option>
+          {% endfor %}
+          <option value="custom" {% if selected_preset == "custom" %}selected{% endif %}>Khác (tự điền)</option>
+        </select>
+        <span class="hint">
+          Preset chỉ điền sẵn form — không tạo provider và không ràng buộc gì.
+          {% if !preset_note.is_empty() %}<br>{{ preset_note }}{% endif %}
+          {% if !headers_hint.is_empty() %}<br>Gợi ý header: <span class="mono">{{ headers_hint }}</span>{% endif %}
+          {% if !model_hints.is_empty() %}<br>Model gợi ý: <span class="mono">{{ model_hints }}</span> — giá vẫn phải nhập tay.{% endif %}
+        </span>
+      </div>
+    </fieldset>
   {% endif %}
 
-  <div class="grid-2">
-    <div class="field">
-      <label for="name">Tên (slug)</label>
-      <input id="name" name="name" type="text" value="{{ name }}" required
-             pattern="[a-z0-9][a-z0-9_-]*" maxlength="40" autocomplete="off">
-      <span class="hint">Chữ thường a-z, số, <code>-</code>, <code>_</code>. Dùng làm <code>owned_by</code> trong <code>/v1/models</code>.</span>
+  <fieldset class="fieldset">
+    <legend>Nhận diện</legend>
+    <div class="grid-2">
+      <div class="field">
+        <label for="name">Tên (slug) <span class="req" aria-hidden="true">*</span></label>
+        <input id="name" name="name" type="text" value="{{ name }}" required
+               pattern="[a-z0-9][a-z0-9_-]*" maxlength="40" autocomplete="off">
+        <span class="hint">Chữ thường a-z, số, <code>-</code>, <code>_</code>. Dùng làm <code>owned_by</code> trong <code>/v1/models</code>.</span>
+      </div>
+      <div class="field">
+        <label for="display_name">Tên hiển thị <span class="req" aria-hidden="true">*</span></label>
+        <input id="display_name" name="display_name" type="text" value="{{ display_name }}"
+               required maxlength="80" autocomplete="off">
+      </div>
     </div>
     <div class="field">
-      <label for="display_name">Tên hiển thị</label>
-      <input id="display_name" name="display_name" type="text" value="{{ display_name }}"
-             required maxlength="80" autocomplete="off">
+      <label for="base_url">Base URL <span class="req" aria-hidden="true">*</span></label>
+      <input id="base_url" name="base_url" type="url" value="{{ base_url }}" required
+             placeholder="https://api.deepseek.com/v1" autocomplete="off">
+      <span class="hint">
+        <code>https://</code> cho host công khai. <code>http://</code> chỉ cho loopback
+        (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), <code>host.docker.internal</code>
+        và IP private (<code>10/8</code>, <code>172.16/12</code>, <code>192.168/16</code>) — đủ cho Ollama local.
+        Host công khai muốn <code>http://</code> phải bật <code>ROUTER_ALLOW_INSECURE_UPSTREAM=1</code>.
+        Không có dấu <code>/</code> ở cuối.
+      </span>
     </div>
-  </div>
+  </fieldset>
 
-  <div class="field">
-    <label for="base_url">Base URL</label>
-    <input id="base_url" name="base_url" type="url" value="{{ base_url }}" required
-           placeholder="https://api.deepseek.com/v1" autocomplete="off">
-    <span class="hint">
-      <code>https://</code> cho host công khai. <code>http://</code> chỉ cho loopback
-      (<code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), <code>host.docker.internal</code>
-      và IP private (<code>10/8</code>, <code>172.16/12</code>, <code>192.168/16</code>) — đủ cho Ollama local.
-      Host công khai muốn <code>http://</code> phải bật <code>ROUTER_ALLOW_INSECURE_UPSTREAM=1</code>.
-      Không có dấu <code>/</code> ở cuối.
-    </span>
-  </div>
-
-  <div class="field">
-    <label for="api_key">Key upstream <span class="opt">(tuỳ chọn)</span></label>
-    {% if !is_new && auth_kind == "none" %}
-      <p class="footnote">Đang ở chế độ <strong>không dùng key</strong> (<code>auth_kind='none'</code>) — router không gửi header
-        <code>Authorization</code>. Nhập key bên dưới (hoặc ở mục Upstream keys) để chuyển sang <code>bearer</code>.</p>
-    {% endif %}
-    <input id="api_key" name="api_key" type="password" value="" autocomplete="new-password"
-           placeholder="{% if is_new %}bỏ trống nếu upstream không cần key (Ollama){% else %}để trống = giữ nguyên key hiện tại{% endif %}">
-    <span class="hint">
-      {% if is_new %}
-        Bỏ trống nếu upstream không cần auth (Ollama, LM Studio, vLLM local): provider được lưu với
-        <code>auth_kind='none'</code> và router <strong>không</strong> gửi header <code>Authorization</code>.
-        Có key thì key được mã hoá at-rest (<code>auth_kind='bearer'</code>) và không bao giờ hiện lại đầy đủ.
-      {% else %}
-        Pool hiện tại: <span class="mono">{{ key_hint }}</span> — quản lý từng key ở mục
-        <strong>Upstream keys</strong> bên dưới. Nhập key mới ở đây sẽ <em>thay toàn bộ</em> pool bằng key đó;
-        để trống thì pool giữ nguyên.
+  <fieldset class="fieldset">
+    <legend>Xác thực</legend>
+    <div class="field">
+      <label for="api_key">Key upstream <span class="opt">(tuỳ chọn)</span></label>
+      {% if !is_new && auth_kind == "none" %}
+        <p class="footnote">Đang ở chế độ <strong>không dùng key</strong> (<code>auth_kind='none'</code>) — router không gửi header
+          <code>Authorization</code>. Nhập key bên dưới (hoặc ở mục Upstream keys) để chuyển sang <code>bearer</code>.</p>
       {% endif %}
-    </span>
-    {% if !is_new && has_pool %}
-      <label class="check" for="remove_key">
-        <input id="remove_key" name="remove_key" type="checkbox" value="1">
-        Xoá toàn bộ key — chuyển provider này thành không cần auth
-      </label>
-    {% endif %}
-  </div>
-
-  <div class="field">
-    <label for="extra_headers">Header phụ (tuỳ chọn)</label>
-    <textarea id="extra_headers" name="extra_headers" rows="3"
-              placeholder="X-Title: llm-router&#10;HTTP-Referer: https://example.com">{{ extra_headers_text }}</textarea>
-    <span class="hint">
-      Mỗi dòng một header dạng <code>Tên: giá trị</code>. Giá trị được mã hoá at-rest; giao diện chỉ hiện tên header.
-      {% if !is_new && !extra_header_names.is_empty() %}
-        Đang lưu: <span class="mono">{{ extra_header_names }}</span> — để trống để giữ nguyên, nhập để thay toàn bộ.
+      <input id="api_key" name="api_key" type="password" value="" autocomplete="new-password"
+             placeholder="{% if is_new %}bỏ trống nếu upstream không cần key (Ollama){% else %}để trống = giữ nguyên key hiện tại{% endif %}">
+      <span class="hint">
+        {% if is_new %}
+          Bỏ trống nếu upstream không cần auth (Ollama, LM Studio, vLLM local): provider được lưu với
+          <code>auth_kind='none'</code> và router <strong>không</strong> gửi header <code>Authorization</code>.
+          Có key thì key được mã hoá at-rest (<code>auth_kind='bearer'</code>) và không bao giờ hiện lại đầy đủ.
+        {% else %}
+          Pool hiện tại: <span class="mono">{{ key_hint }}</span> — quản lý từng key ở mục
+          <strong>Upstream keys</strong> bên dưới. Nhập key mới ở đây sẽ <em>thay toàn bộ</em> pool bằng key đó;
+          để trống thì pool giữ nguyên.
+        {% endif %}
+      </span>
+      {% if !is_new && has_pool %}
+        <label class="check" for="remove_key">
+          <input id="remove_key" name="remove_key" type="checkbox" value="1">
+          Xoá toàn bộ key — chuyển provider này thành không cần auth
+        </label>
       {% endif %}
-    </span>
-  </div>
+    </div>
 
-  <div class="actions">
+    <div class="field">
+      <label for="extra_headers">Header phụ <span class="opt">(tuỳ chọn)</span></label>
+      <textarea id="extra_headers" name="extra_headers" rows="3"
+                placeholder="X-Title: llm-router&#10;HTTP-Referer: https://example.com">{{ extra_headers_text }}</textarea>
+      <span class="hint">
+        Mỗi dòng một header dạng <code>Tên: giá trị</code>. Giá trị được mã hoá at-rest; giao diện chỉ hiện tên header.
+        {% if !is_new && !extra_header_names.is_empty() %}
+          Đang lưu: <span class="mono">{{ extra_header_names }}</span> — để trống để giữ nguyên, nhập để thay toàn bộ.
+        {% endif %}
+      </span>
+    </div>
+  </fieldset>
+
+  <div class="form-actions">
     <button type="submit">{% if is_new %}Tạo provider{% else %}Lưu thay đổi{% endif %}</button>
     <a class="button secondary" href="/providers">Huỷ</a>
   </div>
 </form>
 
+{% if !is_new %}
+  <aside class="card">
+    <div class="card-head"><h2>Trạng thái</h2></div>
+    <dl class="dl">
+      <dt>Alias live</dt>
+      <dd class="mono">{{ live_aliases }}</dd>
+      <dt>Key</dt>
+      <dd>{% if auth_kind == "none" %}<span class="badge neutral">không dùng key</span>{% else %}bearer · <span class="mono">{{ key_hint }}</span>{% endif %}</dd>
+      <dt>Header phụ</dt>
+      <dd class="mono">{{ extra_header_names }}</dd>
+    </dl>
+    <p class="footnote">Đổi trạng thái và archive nằm ở <a href="/providers">danh sách provider</a> — không lặp lại trong form.</p>
+  </aside>
+{% endif %}
+</div>
+
+{#- T8 key pool (`docs/routing.md §11.1`): a pool belongs to one provider, so the
+    card only exists once the provider does. -#}
 {% if !is_new %}
   {% include "providers/keys.html" %}
 {% endif %}

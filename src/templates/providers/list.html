@@ -3,73 +3,85 @@
 {% block content %}
 <div class="page-head">
   <div>
+    <span class="eyebrow">Cấu hình upstream</span>
     <h1>Provider</h1>
-    <p class="lede">Upstream OpenAI-compatible. Key upstream được mã hoá at-rest (AES-256-GCM); giao diện chỉ hiện 4 ký tự cuối.</p>
+    <p class="lede">Upstream OpenAI-compatible. Key upstream mã hoá at-rest (AES-256-GCM) và chỉ hiện 4 ký tự cuối.</p>
   </div>
-  <div class="actions">
+  <div class="toolbar">
     <a class="button" href="/providers/new">Thêm provider</a>
   </div>
 </div>
 
 {% if providers.is_empty() %}
   <div class="empty">
-    Chưa có provider nào. <a href="/providers/new">Thêm provider đầu tiên</a>.
+    <p class="empty-title">Chưa có provider nào</p>
+    <p class="empty-text">Một provider là một upstream OpenAI-compatible: base URL, key (mã hoá at-rest) và các alias trỏ tới nó.</p>
+    <ol class="empty-steps">
+      <li><span>Thêm provider, chọn preset nếu upstream có trong danh sách.</span></li>
+      <li><span>Dán key upstream — key được mã hoá ngay khi lưu.</span></li>
+      <li><span>Tạo model alias trỏ tới model thật của provider đó.</span></li>
+    </ol>
+    <p class="empty-action"><a class="button" href="/providers/new">Thêm provider đầu tiên</a></p>
   </div>
 {% else %}
-<table>
-  <thead>
-    <tr>
-      <th>Tên</th>
-      <th>Base URL</th>
-      <th>Key</th>
-      <th>Header phụ</th>
-      <th class="num">Alias live</th>
-      <th>Trạng thái</th>
-      <th>Cập nhật</th>
-      <th></th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for p in providers %}
-    <tr>
-      <td>
-        <a href="/providers/{{ p.id }}"><strong>{{ p.display_name }}</strong></a><br>
-        <span class="mono">{{ p.name }}</span>
-      </td>
-      <td class="mono">{{ p.base_url }}</td>
-      <td class="mono">
-        {{ p.masked_key() }}
-        {% if !p.has_key() %}<br><span class="badge">không dùng key</span>{% endif %}
-      </td>
-      <td class="mono">{{ p.header_names() }}</td>
-      <td class="num">{{ p.live_aliases }}</td>
-      <td>
-        {% if p.enabled() %}<span class="badge ok">bật</span>{% else %}<span class="badge">tắt</span>{% endif %}
-      </td>
-      <td class="mono">{{ p.updated_display() }}</td>
-      <td>
-        <div class="actions">
-          <button class="tiny secondary" type="button"
-                  hx-post="/providers/{{ p.id }}/test"
-                  hx-vals='{"_csrf":"{{ base.csrf }}"}'
-                  hx-target="#probe-{{ p.id }}"
-                  hx-swap="innerHTML">Test kết nối</button>
-          <form class="inline-form" method="post" action="/providers/{{ p.id }}/toggle">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny secondary" type="submit">{% if p.enabled() %}Tắt{% else %}Bật{% endif %}</button>
-          </form>
-          <form class="inline-form" method="post" action="/providers/{{ p.id }}/archive"
-                onsubmit="return confirm('Archive provider {{ p.name }}? Alias đang trỏ tới nó phải được archive trước.');">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny danger" type="submit">Archive</button>
-          </form>
-        </div>
-        <div id="probe-{{ p.id }}" class="footnote"></div>
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
+<div class="table-wrap">
+  <table class="table-sticky-first">
+    <caption>{{ providers.len() }} provider đang hoạt động · archive không xoá lịch sử usage</caption>
+    <thead>
+      <tr>
+        <th scope="col">Provider</th>
+        <th scope="col">Base URL</th>
+        <th scope="col">Key upstream</th>
+        <th scope="col">Header phụ</th>
+        <th scope="col" class="num">Alias<span class="th-unit">đang bật</span></th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col">Cập nhật</th>
+        <th scope="col"><span class="sr-only">Hành động</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in providers %}
+      <tr>
+        <td><a class="cell-primary" href="/providers/{{ p.id }}">{{ p.display_name }}</a><span class="cell-sub mono">{{ p.name }}</span></td>
+        <td class="mono wrap-any">{{ p.base_url }}</td>
+        <td class="mono">
+          {{ p.masked_key() }}
+          {% if !p.has_key() %}<span class="badge neutral">không dùng key</span>{% endif %}
+        </td>
+        <td class="mono">{{ p.header_names() }}</td>
+        <td class="num mono">{{ p.live_aliases }}</td>
+        <td>
+          {% if p.enabled() %}
+            <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
+          {% else %}
+            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
+          {% endif %}
+        </td>
+        <td class="mono">{{ p.updated_display() }}</td>
+        <td>
+          <div class="cell-actions">
+            <button class="tiny secondary" type="button"
+                    hx-post="/providers/{{ p.id }}/test"
+                    hx-vals='{"_csrf":"{{ base.csrf }}"}'
+                    hx-target="#probe-{{ p.id }}"
+                    hx-swap="innerHTML">Test kết nối</button>
+            <form class="inline-form" method="post" action="/providers/{{ p.id }}/toggle">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny secondary" type="submit">{% if p.enabled() %}Tắt{% else %}Bật{% endif %}</button>
+            </form>
+            <form class="inline-form" method="post" action="/providers/{{ p.id }}/archive"
+                  onsubmit="return confirm('Archive provider {{ p.name }}? Alias đang trỏ tới nó phải được archive trước.');">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="tiny danger" type="submit">Archive</button>
+            </form>
+          </div>
+          <div id="probe-{{ p.id }}" class="probe-result" role="status"></div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
 <p class="footnote">Danh sách chỉ gồm provider đang hoạt động (chưa archive). Archive không xoá dữ liệu: lịch sử usage vẫn giữ nguyên.</p>
 {% endif %}
 {% endblock %}

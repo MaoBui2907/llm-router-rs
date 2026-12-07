@@ -3,18 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
   <title>{{ status }} · {{ title }}</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <main class="narrow">
+  <a class="skip-link" href="#main">Tới nội dung chính</a>
+  <main class="narrow" id="main">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>{{ site_name }} <span class="brand-sub">· admin</span></div>
     <div class="card">
+      <span class="eyebrow">HTTP {{ status }}</span>
       <h1>{{ title }}</h1>
       <p class="lede">{{ message }}</p>
-      <p class="footnote">Mã lỗi HTTP {{ status }}.</p>
-      <div class="actions">
-        <a class="button secondary" href="/">Về tổng quan</a>
+      <div class="banner info">
+        <span class="banner-icon" aria-hidden="true">i</span>
+        <div class="banner-body"><p>Đây là trang lỗi của dashboard quản trị, không phải lỗi của <code>/v1</code>.</p></div>
       </div>
+      <div class="actions">
+        <a class="button" href="/">Về tổng quan</a>
+      </div>
+      <p class="footnote">Mã lỗi HTTP {{ status }}.</p>
     </div>
   </main>
 </body>

@@ -772,6 +772,24 @@ struct FormTemplate {
     provider_missing: bool,
 }
 
+impl FormTemplate {
+    /// Read-only `≈ USD` echo under the create form's price inputs (spec §6.6):
+    /// the operator types micro-USD and sees the dollars without doing the 1000×
+    /// in their head. Blank/invalid input renders `—`; a blank cached price means
+    /// "billed at the uncached price".
+    pub fn price_in_usd(&self) -> String {
+        price_echo(&self.price_in)
+    }
+
+    pub fn price_out_usd(&self) -> String {
+        price_echo(&self.price_out)
+    }
+
+    pub fn price_cached_usd(&self) -> String {
+        cached_price_echo(&self.price_cached_in)
+    }
+}
+
 /// What the target form(s) should show when a page is rendered.
 ///
 /// Kept as strings so a rejected submission is echoed back verbatim — a typo in
@@ -817,6 +835,27 @@ impl TargetSeed {
             price_out: form.price_out.clone(),
             context_window: form.context_window.clone(),
         }
+    }
+}
+
+/// `200000` → `0.200000 USD`; anything unparsable → `—` so a half-typed number
+/// never looks like a price.
+fn price_echo(raw: &str) -> String {
+    match raw.trim().parse::<i64>() {
+        Ok(value) if value >= 0 => format!("{} USD", view::micro_usd(value)),
+        _ => "—".to_string(),
+    }
+}
+
+/// Cached-price echo: blank means the cached tokens are billed at the uncached
+/// price, `0` means they are free, anything else is a normal micro-USD echo.
+fn cached_price_echo(raw: &str) -> String {
+    match raw.trim() {
+        "" => "theo giá input".to_string(),
+        raw => match raw.parse::<i64>() {
+            Ok(0) => "0 (miễn phí)".to_string(),
+            _ => price_echo(raw),
+        },
     }
 }
 
@@ -899,13 +938,7 @@ async fn list(
     let aliases = sqlx::query_as::<_, AliasRow>(&alias_select("1 = 1 ORDER BY a.alias"))
         .fetch_all(&state.pool)
         .await?;
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Models,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
+    let base = Base::load(&state, &session, Nav::Models, view::flash_from(&query)).await;
     Ok(Html(ListTemplate { base, aliases }.render()?).into_response())
 }
 
@@ -913,7 +946,7 @@ async fn new_form(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(&state, &session, Nav::Models, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
     let seed = TargetSeed::empty(&providers);
     Ok(Html(
@@ -939,7 +972,7 @@ async fn edit_form(
     Path(id): Path<i64>,
 ) -> Result<Response, AdminError> {
     let row = load_alias(&state, id).await?;
-    let base = Base::load(&state, &session, Nav::Models, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
     let seed = TargetSeed::empty(&providers);
     Ok(Html(
@@ -1731,7 +1764,7 @@ async fn new_page_error(
     form: AliasForm,
     message: String,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(state, session, Nav::Models, String::new()).await;
+    let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(state).await?;
     let seed = TargetSeed::from_alias_form(&form);
     let template = build_form(
@@ -1766,7 +1799,7 @@ async fn edit_page_error(
     message: String,
 ) -> Result<Response, AdminError> {
     let row = load_alias(state, id).await?;
-    let base = Base::load(state, session, Nav::Models, String::new()).await;
+    let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(state).await?;
     let template = render_edit(state, base, &row, providers, seed, message).await?;
     Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())

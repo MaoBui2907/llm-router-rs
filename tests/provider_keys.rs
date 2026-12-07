@@ -744,10 +744,18 @@ async fn the_pool_strategy_is_saved_from_the_key_card_and_out_of_range_is_a_400(
         .body
         .find(r#"value="round_robin""#)
         .expect("the round_robin radio is on the page");
+    // The window ends at the end of the tag, not at a fixed byte count: a fixed
+    // `at + 120` slice panics (`byte index … is not a char boundary`) as soon as
+    // the surrounding copy is Vietnamese and the cut lands inside a multi-byte
+    // char — and it also silently changes meaning whenever the copy length does.
+    let tag_end = at
+        + page.body[at..]
+            .find('>')
+            .expect("the round_robin radio tag is closed");
     assert!(
-        page.body[at..at + 120].contains("checked"),
+        page.body[at..tag_end].contains("checked"),
         "the saved strategy is selected again: {}",
-        &page.body[at..at + 120]
+        &page.body[at..tag_end]
     );
     assert!(
         page.body.contains(r#"value="5""#),

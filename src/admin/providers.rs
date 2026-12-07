@@ -865,13 +865,7 @@ async fn list(
             .fetch_all(&state.pool)
             .await?;
 
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Providers,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
+    let base = Base::load(&state, &session, Nav::Providers, view::flash_from(&query)).await;
     Ok(Html(ListTemplate { base, providers }.render()?).into_response())
 }
 
@@ -884,7 +878,7 @@ async fn new_form(
     Extension(session): Extension<AdminSession>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Providers, view::Flash::NONE).await;
     let requested = query.get("preset").map(String::as_str).unwrap_or_default();
     // A preset only pre-fills the form; the admin can override every field and
     // saving creates an ordinary `provider` row. `?preset=custom` pre-fills
@@ -1018,7 +1012,7 @@ async fn form_error(
     form: ProviderForm,
     message: String,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(state, session, Nav::Providers, String::new()).await;
+    let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
     let template = match existing {
         Some(row) => {
             let seed = FormSeed::for_existing(row);
@@ -1127,7 +1121,7 @@ async fn edit_form(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     let row = load_provider(&state, id).await?;
-    let base = Base::load(&state, &session, Nav::Providers, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Providers, view::Flash::NONE).await;
     // Read the derived display values before the plain fields are moved into the
     // template struct.
     let key_hint = pool_hint(&row);
@@ -1869,7 +1863,7 @@ async fn key_page_error(
     row: &ProviderRow,
     message: String,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(state, session, Nav::Providers, String::new()).await;
+    let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
     let seed = FormSeed::for_existing(row);
     let template = FormTemplate {
         base,

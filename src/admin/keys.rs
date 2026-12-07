@@ -408,6 +408,35 @@ struct ListTemplate {
     keys: Vec<KeyView>,
 }
 
+impl ListTemplate {
+    /// The one-line tally above the table (spec §6.7): total, still usable, and
+    /// how many sit in each quota band. Counted from the rows already loaded, so
+    /// the page adds no query.
+    pub fn summary_line(&self) -> String {
+        let active = self
+            .keys
+            .iter()
+            .filter(|k| k.status == "active")
+            .collect::<Vec<_>>();
+        let over = active.iter().filter(|k| k.used_percent() >= 100).count();
+        let near = active
+            .iter()
+            .filter(|k| k.warning && k.used_percent() < 100)
+            .count();
+        let mut parts = vec![
+            format!("{} client key", self.keys.len()),
+            format!("{} còn hiệu lực", active.len()),
+        ];
+        if near > 0 {
+            parts.push(format!("{near} gần hạn mức"));
+        }
+        if over > 0 {
+            parts.push(format!("{over} vượt hạn mức"));
+        }
+        parts.join(" · ")
+    }
+}
+
 #[derive(Template)]
 #[template(path = "keys/form.html")]
 struct FormTemplate {
@@ -424,6 +453,27 @@ struct FormTemplate {
     revoked: bool,
     error: String,
     max_quota: i64,
+}
+
+impl FormTemplate {
+    /// Read-only `≈ USD` echo beside the micro-USD field: `5000000` →
+    /// `5.000000 USD`. Blank while the field is blank, so "để trống = không
+    /// giới hạn" stays legible.
+    pub fn quota_limit_usd(&self) -> String {
+        match self.quota_limit.trim().parse::<i64>() {
+            Ok(value) if value >= 0 => format!("{} USD", view::micro_usd(value)),
+            _ => "không giới hạn".to_string(),
+        }
+    }
+
+    /// True when the typed value is above the ceiling, so the echo can flag it
+    /// before the POST round-trip.
+    pub fn quota_limit_over(&self) -> bool {
+        matches!(
+            self.quota_limit.trim().parse::<i64>(),
+            Ok(value) if value > self.max_quota
+        )
+    }
 }
 
 impl FormTemplate {
@@ -588,13 +638,7 @@ async fn list(
         })
         .collect();
 
-    let base = Base::load(
-        &state,
-        &session,
-        Nav::Keys,
-        view::flash_from(&query).to_string(),
-    )
-    .await;
+    let base = Base::load(&state, &session, Nav::Keys, view::flash_from(&query)).await;
     Ok(Html(ListTemplate { base, keys }.render()?).into_response())
 }
 
@@ -602,7 +646,7 @@ async fn new_form(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Keys, view::Flash::NONE).await;
     let warn_ratio_pct = crate::settings::warn_ratio_pct(&state.pool).await;
     Ok(Html(FormTemplate::new_page(base, warn_ratio_pct).render()?).into_response())
 }
@@ -613,7 +657,7 @@ async fn edit_form(
     Path(id): Path<i64>,
 ) -> Result<Response, AdminError> {
     let row = load_key(&state, id).await?;
-    let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Keys, view::Flash::NONE).await;
     Ok(Html(FormTemplate::from_row(base, &row).render()?).into_response())
 }
 
@@ -631,7 +675,7 @@ async fn create(
     let input = match validate_key_form(&form, now_ms, warn_ratio_pct) {
         Ok(input) => input,
         Err(message) => {
-            let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
+            let base = Base::load(&state, &session, Nav::Keys, view::Flash::NONE).await;
             let mut template = FormTemplate::new_page(base, warn_ratio_pct);
             template.label = form.label;
             template.quota_period = form.quota_period;
@@ -722,7 +766,7 @@ async fn update(
     let input = match validate_key_form(&form, now_ms, warn_ratio_default) {
         Ok(input) => input,
         Err(message) => {
-            let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
+            let base = Base::load(&state, &session, Nav::Keys, view::Flash::NONE).await;
             let mut template = FormTemplate::from_row(base, &existing);
             template.label = form.label;
             template.quota_period = form.quota_period;
@@ -844,7 +888,7 @@ async fn reveal(
         ));
     };
     let row = load_key(&state, key_row_id).await?;
-    let base = Base::load(&state, &session, Nav::Keys, String::new()).await;
+    let base = Base::load(&state, &session, Nav::Keys, view::Flash::NONE).await;
     let template = RevealTemplate {
         base,
         label: row.label.clone(),
