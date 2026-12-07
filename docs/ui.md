@@ -655,7 +655,7 @@ PROVIDER                                                      [+ Thêm provider]
 
 **Grid.** `.provider-grid` = `repeat(auto-fill, minmax(300px, 1fr))` làm baseline,
 nhưng số cột được chốt tường minh theo breakpoint §7: 4 cột ≥1200, 3 cột
-1024–1199, 2 cột 769–1023, 1 cột ≤768. `gap` `--sp-4`. Card là `<li>` trong
+1024–1199, 2 cột 768–1023, 1 cột ≤767. `gap` `--sp-4`. Card là `<li>` trong
 `<ul class="provider-grid">` — không phải `<div>`, vì danh sách provider là một
 danh sách.
 
@@ -709,7 +709,7 @@ và chuỗi `không lấy được danh sách model` trong vùng probe.
 không fingerprint, không giá trị header. Test pin: `tests/providers_list_grid.rs`.
 
 **Responsive.** Số cột chốt theo đúng breakpoint §7, không phó cho `auto-fill`:
-≥1200: **4 cột** · 1024–1199: **3** · 769–1023: **2** · ≤768: **1 cột** full-width.
+≥1200: **4 cột** · 1024–1199: **3** · 768–1023: **2** · ≤767: **1 cột** full-width.
 `.provider-grid` có baseline `repeat(auto-fill, minmax(300px, 1fr))` để khoảng hẹp
 lạ tự rơi về cột đơn, rồi 3 `@media` chốt số cột (`repeat(4|3|2, minmax(0, 1fr))`)
 — `minmax(0, …)` để card không bị đẩy tràn khi `base_url` dài. Lý do không để
@@ -719,12 +719,12 @@ lạ tự rơi về cột đơn, rồi 3 `@media` chốt số cột (`repeat(4|3
 
 Số đo trên binary đang chạy (Playwright, `main` = 1352px ở ≥1440):
 
-| `innerWidth` | 360 | 480 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
-|---|---|---|---|---|---|---|---|---|---|
-| cột | 1 | 1 | 1 | 2 | 2 | 3 | 3 | 4 | 4 |
-| `scrollWidth` | 360 | 480 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
+| `innerWidth` | 360 | 480 | 767 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| cột | 1 | 1 | 1 | 2 | 2 | 2 | 3 | 3 | 4 | 4 |
+| `scrollWidth` | 360 | 480 | 767 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
 
-`scrollWidth == innerWidth` ở cả 9 mốc ⇒ **không tràn ngang** ở bất kỳ bề rộng
+`scrollWidth == innerWidth` ở cả 10 mốc ⇒ **không tràn ngang** ở bất kỳ bề rộng
 nào, kể cả 360px. Ở 360px card 328px, `base_url` và slug wrap trong card, không
 có `min-width` cứng nào.
 

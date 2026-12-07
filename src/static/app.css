@@ -1166,10 +1166,10 @@ input[aria-invalid="true"] {
 .provider-grid {
   display: grid;
   /* Bảng breakpoint của §7 (1200/1024/768) là hợp đồng với QA, nên số cột
-     được chốt tường minh thay vì để `auto-fill` tự quyết: `auto-fill` cho
-     4 cột ở 1296px và 3 cột từ 964px, lệch hẳn spec và lệch mọi grid khác
-     trong file. `auto-fill` vẫn là baseline để khoảng 769–1023 rơi về 2 cột
-     một cách tự nhiên khi card không đủ 300px. */
+     được chốt tường minh thay vì để `auto-fill` tự quyết: đo thật trên trang
+     đang chạy, `auto-fill` cho 4 cột mãi từ 1296px và 3 cột từ 964px — lệch
+     hẳn spec và lệch `.grid-2`/`.grid-3`. Baseline này chỉ còn để khoảng hẹp
+     lạ (không mốc nào phủ) không bao giờ tràn ngang. */
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: var(--sp-4);
   margin: 0;
@@ -1189,9 +1189,15 @@ input[aria-invalid="true"] {
   }
 }
 
-@media (min-width: 769px) and (max-width: 1023px) {
+@media (min-width: 768px) and (max-width: 1023px) {
   .provider-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .provider-grid {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -2207,8 +2213,7 @@ dialog.confirm::backdrop {
 
   .grid-2,
   .grid-3,
-  .grid-4,
-  .provider-grid {
+  .grid-4 {
     grid-template-columns: 1fr;
   }
 

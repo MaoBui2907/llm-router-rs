@@ -357,7 +357,7 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
     for (query, cols) in [
         ("(min-width: 1200px)", 4),
         ("(min-width: 1024px) and (max-width: 1199px)", 3),
-        ("(min-width: 769px) and (max-width: 1023px)", 2),
+        ("(min-width: 768px) and (max-width: 1023px)", 2),
     ] {
         let block_start = css
             .body
@@ -372,11 +372,11 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
         );
     }
 
-    // The single-column fallback for ≤768 lives inside the shared narrow-screen
-    // rule, which is the `max-width: 768px` block containing `.provider-grid`.
+    // The single-column fallback for ≤767 is its own rule right after the
+    // three column-count breakpoints.
     let narrow_ok = css
         .body
-        .match_indices("@media (max-width: 768px)")
+        .match_indices("@media (max-width: 767px)")
         .any(|(at, _)| {
             let rest = &css.body[at..];
             let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
@@ -385,7 +385,7 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
         });
     assert!(
         narrow_ok,
-        "a max-width: 768px rule collapses .provider-grid to one column"
+        "a max-width: 767px rule collapses .provider-grid to one column"
     );
 
     assert!(
