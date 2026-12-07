@@ -27,15 +27,19 @@ các job. `wall` = từ job đầu tiên bắt đầu tới job cuối cùng xon
 
 ### Một run PR
 
-| | Before [47823334221](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47823334221) | After attempt 1 [47853222230](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47853222230) | After attempt 2 (cache ấm) |
-|---|---|---|---|
-| Số job | 5 | 4 | 4 |
-| Wall | 8m34s | **10m15s** | 8m29s |
-| **job-min** | **13,87** | **10,57** | **8,85** |
-| `cargo test --all-targets` | 4m23s | **7m47s** | 6m21s |
-| `cargo clippy` | 1m27s | 2m09s | 1m47s |
-| `cargo build --release` | 2m31s | — (đã bỏ) | — |
-| `docker compose up` | 4m56s | — (đã bỏ) | — |
+| | Before [47823334221](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47823334221) | After [47853222230](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47853222230) attempt 1 | After attempt 2 (cache ấm) | **After khi bỏ `push`** [47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950) |
+|---|---|---|---|---|
+| Số job | 5 | 4 | 4 | 4 |
+| Wall | 8m34s | 10m15s | 8m29s | **9m43s** |
+| **job-min** | **13,87** | **10,57** | **8,85** | **10,13** |
+| `cargo test --all-targets` | 4m23s | 7m47s | 6m21s | 7m20s |
+| `cargo clippy` | 1m27s | 2m09s | 1m47s | 2m02s |
+| `cargo build --release` | 2m31s | — (đã bỏ) | — | — (đã bỏ) |
+| `docker compose up` | 4m56s | — (đã bỏ) | — | — (đã bỏ) |
+
+Run cuối (47860517950) là head sau khi bỏ trigger `push` khỏi `ci.yml`; 4 job, tất cả xanh,
+chỉ `pull_request`. Nó xác nhận đường PR không đổi so với trước khi bỏ `push` (đúng: bỏ `push`
+chỉ ảnh hưởng đường `main`).
 
 **Không đạt mục tiêu "PR ≤ 5 phút", và đó là quyết định có ý thức** — không phải số đo sai cần
 sửa. Hai lý do:
@@ -45,7 +49,7 @@ sửa. Hai lý do:
    CTO đã chốt **giữ `--all-targets`**: sau khi bỏ job `compose` và `smoke`, nó là lưới an toàn
    duy nhất còn lại. `cargo test --lib` chỉ mất ~11 s nhưng bỏ hẳn 190 test đó.
 2. Run đầu tiên của một PR có cache lạnh (attempt 1 = 10m15s); attempt sau ấm hơn (8m29s).
-   Con số ổn định của đường PR là **~8,5–10 phút, 8,9–10,6 job-min**.
+   Con số ổn định của đường PR là **~8,5–10 phút, 8,9–10,6 job-min**, phần lớn là `cargo test`.
 
 ### Một lần merge vào `main`
 

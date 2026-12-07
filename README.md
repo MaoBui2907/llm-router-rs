@@ -126,7 +126,7 @@ Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đ
 
 | Đường | Trước HYP-402 | Sau HYP-402 |
 |---|---|---|
-| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
+| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** — đo trên run [47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
 | Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push |
 
 > ⚠️ **Không còn lớp kiểm image trước merge.** Dockerfile, `HEALTHCHECK`, schema WAL và
