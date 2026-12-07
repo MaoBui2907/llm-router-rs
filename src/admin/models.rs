@@ -773,9 +773,10 @@ struct FormTemplate {
 }
 
 impl FormTemplate {
-    /// Read-only `≈ USD` echo under the create form's price inputs (spec §6.6).
-    /// The edit/add-target rows read the same echo from [`TargetSeed`]; these
-    /// three delegate to the same `price_echo` so the two can never disagree.
+    /// Read-only `≈ USD` echo under the create form's price inputs (spec §6.6):
+    /// the operator types micro-USD and sees the dollars without doing the 1000×
+    /// in their head. Blank/invalid input renders `—`; a blank cached price means
+    /// "billed at the uncached price".
     pub fn price_in_usd(&self) -> String {
         price_echo(&self.price_in)
     }
@@ -785,7 +786,7 @@ impl FormTemplate {
     }
 
     pub fn price_cached_usd(&self) -> String {
-        TargetSeed::cached_echo(&self.price_cached_in)
+        cached_price_echo(&self.price_cached_in)
     }
 }
 
@@ -835,34 +836,6 @@ impl TargetSeed {
             context_window: form.context_window.clone(),
         }
     }
-
-    /// Read-only `≈ USD` echo under each price field (spec §6.6): the operator
-    /// types micro-USD and sees the dollars without doing the 1000× in their
-    /// head. Blank/invalid input renders `—`, cached still blank means "billed at
-    /// the uncached price".
-    pub fn price_in_usd(&self) -> String {
-        price_echo(&self.price_in)
-    }
-
-    pub fn price_out_usd(&self) -> String {
-        price_echo(&self.price_out)
-    }
-
-    pub fn price_cached_usd(&self) -> String {
-        Self::cached_echo(&self.price_cached_in)
-    }
-
-    /// Cached price echo shared with [`FormTemplate`]: blank means "billed at the
-    /// uncached price", `0` means cached tokens are free.
-    fn cached_echo(raw: &str) -> String {
-        match raw.trim() {
-            "" => "theo giá input".to_string(),
-            raw => match raw.parse::<i64>() {
-                Ok(0) => "0 (miễn phí)".to_string(),
-                _ => price_echo(raw),
-            },
-        }
-    }
 }
 
 /// `200000` → `0.200000 USD`; anything unparsable → `—` so a half-typed number
@@ -871,6 +844,18 @@ fn price_echo(raw: &str) -> String {
     match raw.trim().parse::<i64>() {
         Ok(value) if value >= 0 => format!("{} USD", view::micro_usd(value)),
         _ => "—".to_string(),
+    }
+}
+
+/// Cached-price echo: blank means the cached tokens are billed at the uncached
+/// price, `0` means they are free, anything else is a normal micro-USD echo.
+fn cached_price_echo(raw: &str) -> String {
+    match raw.trim() {
+        "" => "theo giá input".to_string(),
+        raw => match raw.parse::<i64>() {
+            Ok(0) => "0 (miễn phí)".to_string(),
+            _ => price_echo(raw),
+        },
     }
 }
 
