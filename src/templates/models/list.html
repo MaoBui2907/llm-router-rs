@@ -27,8 +27,9 @@
     <p class="empty-action"><a class="button" href="/models/new">Thêm alias đầu tiên</a></p>
   </div>
 {% else %}
-<div class="table-wrap">
-  <table class="table-sticky-first">
+<div class="table-wrap table-scroll" role="region" tabindex="0"
+     aria-label="Model alias — bảng alias cuộn được">
+  <table class="table-sticky-first table-sub-wrap">
     <caption>Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
     <thead>
       <tr>
@@ -36,9 +37,9 @@
         <th scope="col">Target đầu tiên</th>
         <th scope="col" class="num">Target<span class="th-unit">số lượng</span></th>
         <th scope="col">Chọn target</th>
-        <th scope="col" class="num">Input<span class="th-unit">/1M</span></th>
-        <th scope="col" class="num">Cached<span class="th-unit">/1M</span></th>
-        <th scope="col" class="num">Output<span class="th-unit">/1M</span></th>
+        <th scope="col" class="num">Input<span class="th-unit">USD / 1M</span></th>
+        <th scope="col" class="num">Cached<span class="th-unit">USD / 1M</span></th>
+        <th scope="col" class="num">Output<span class="th-unit">USD / 1M</span></th>
         <th scope="col" class="num">Context<span class="th-unit">token</span></th>
         <th scope="col">Trạng thái</th>
         <th scope="col"><span class="sr-only">Hành động</span></th>
@@ -71,7 +72,7 @@
               <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>provider đang tắt</span>
             {% endif %}
           {% else %}
-            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
+            <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
           {% endif %}
         </td>
         <td>

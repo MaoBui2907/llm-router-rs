@@ -662,6 +662,21 @@ thead th .th-unit {
   color: var(--ink-3);
 }
 
+/* A form label carries the same sub-line when the value has a unit the operator
+   must not have to guess ("Input" + "micro-USD / 1M"). Same size/colour as the
+   table-head variant so a price reads the same in a column and in a field. */
+.field > label .th-unit,
+.field-label .th-unit {
+  display: block;
+  margin-top: 1px;
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--ink-3);
+}
+
 td {
   padding: var(--sp-3);
   border-bottom: var(--hair) solid var(--rule);
@@ -1726,6 +1741,15 @@ progress.quota-bar.danger::-moz-progress-bar {
   border-left-color: var(--danger);
   background: var(--danger-tint);
   color: var(--ink);
+}
+
+/* Both `.probe-result` and `.model-hints` are htmx targets: they exist in the
+   markup before the first request fills them. An empty one must occupy no space
+   — otherwise every provider row paints an empty bordered box and the alias
+   form shows a blank panel above the save button. */
+.probe-result:empty,
+.model-hints:empty {
+  display: none;
 }
 
 .hint {
