@@ -578,6 +578,31 @@ async fn the_model_suggestion_endpoint_returns_only_callable_models() {
         "T2.15: a /messages-only model must never be suggested: {}",
         reply.body
     );
+
+    // HYP-398 B1 — the fragment is swapped into `#model-suggestions` with
+    // `swap: innerHTML`, so it must be **self-contained**: its own
+    // `.model-hints` scroll region, and no second one inherited from the
+    // container. The template used to pass a `model-hints` class on the
+    // container too, which nested two bordered/scrollable boxes and turned the
+    // footnote into a flex sibling (docs/ui.md §6.6 asks for one region).
+    assert!(
+        reply.body.contains(r#"<div class="model-hints">"#),
+        "the fragment carries the one scroll region (§6.6): {}",
+        reply.body
+    );
+
+    let container = page(&mut browser, "/models/new").await;
+    let at = container
+        .body
+        .find(r#"id="model-suggestions""#)
+        .unwrap_or_else(|| panic!("the create form needs the suggestions target: {}", container.body));
+    let tag_end = at + container.body[at..].find('>').expect("the tag is closed");
+    let open_tag = &container.body[at..tag_end];
+    assert!(
+        !open_tag.contains("model-hints"),
+        "B1: #model-suggestions must not pre-apply .model-hints — the fragment \
+         supplies it, so a class here nests two scroll regions: {open_tag}"
+    );
 }
 
 #[tokio::test]
