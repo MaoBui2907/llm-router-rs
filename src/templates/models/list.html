@@ -5,7 +5,10 @@
   <div>
     <span class="eyebrow">Định tuyến model</span>
     <h1>Model alias</h1>
-    <p class="lede">Tên client gửi trong <code>model</code> → provider + model upstream + ba mức giá (micro-USD / 1M token).</p>
+    <p class="lede">
+      Tên client gửi trong <code>model</code> → danh sách target theo thứ tự ưu tiên.
+      Giá và context lấy theo target đang phục vụ (target nhỏ nhất còn sống).
+    </p>
   </div>
   <div class="toolbar">
     <a class="button" href="/models/new">Thêm alias</a>
@@ -26,12 +29,13 @@
 {% else %}
 <div class="table-wrap">
   <table class="table-sticky-first">
-    <caption>Alias đang phục vụ · Context để trống khi upstream không khai báo</caption>
+    <caption>Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
     <thead>
       <tr>
         <th scope="col">Alias</th>
-        <th scope="col">Provider</th>
-        <th scope="col">Model upstream</th>
+        <th scope="col">Target đầu tiên</th>
+        <th scope="col" class="num">Target<span class="th-unit">số lượng</span></th>
+        <th scope="col">Chọn target</th>
         <th scope="col" class="num">Input<span class="th-unit">/1M</span></th>
         <th scope="col" class="num">Cached<span class="th-unit">/1M</span></th>
         <th scope="col" class="num">Output<span class="th-unit">/1M</span></th>
@@ -44,8 +48,15 @@
       {% for a in aliases %}
       <tr>
         <td><a class="cell-primary" href="/models/{{ a.id }}">{{ a.alias }}</a></td>
-        <td class="mono">{{ a.provider_name }}</td>
-        <td class="mono">{{ a.upstream_model }}</td>
+        <td class="mono">{{ a.provider_name }} · {{ a.upstream_model }}</td>
+        <td class="num mono">
+          {{ a.target_count }}
+          {% if a.has_fallback() %}<span class="cell-sub">có fallback</span>{% endif %}
+        </td>
+        <td>
+          <span class="badge accent">{{ a.strategy_display() }}</span>
+          {% if a.round_robin() %}<span class="cell-sub">sticky {{ a.sticky_limit }}</span>{% endif %}
+        </td>
         <td class="num mono">{{ a.price_in_display() }}</td>
         <td class="num mono">{{ a.cached_price_display() }}</td>
         <td class="num mono">{{ a.price_out_display() }}</td>
@@ -54,6 +65,8 @@
           {% if a.enabled() %}
             {% if a.routable() %}
               <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>phục vụ</span>
+            {% else if a.target_count == 0 %}
+              <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>chưa có target</span>
             {% else %}
               <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>provider đang tắt</span>
             {% endif %}
@@ -79,6 +92,9 @@
     </tbody>
   </table>
 </div>
-<p class="footnote">Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên sửa giá không làm sai lịch sử.</p>
+<p class="footnote">
+  Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên
+  sửa giá không làm sai lịch sử. Cột giá ở trên là của target đầu tiên — mỗi target giữ giá riêng.
+</p>
 {% endif %}
 {% endblock %}

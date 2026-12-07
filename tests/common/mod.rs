@@ -54,17 +54,33 @@ impl Harness {
     /// Boot with a frozen, movable clock so a test can travel to "tomorrow" or
     /// "next month" without waiting (quota periods, `expires_at`).
     pub async fn start_fixed_clock(clock: Arc<FixedClock>) -> Self {
-        Self::start_full(true, true, Some(clock)).await
+        Self::start_full(true, true, Some(clock), &[]).await
+    }
+
+    /// Boot with extra `ROUTER_*` variables for **this instance only**
+    /// (`ROUTER_MAX_ATTEMPTS`, …).
+    ///
+    /// They go into the harness' own `Config` map rather than `std::env`, so a
+    /// test that turns retries off cannot change the settings of a test running
+    /// beside it.
+    pub async fn start_env(extra: &[(&str, &str)]) -> Self {
+        Self::start_full(true, true, None, extra).await
+    }
+
+    /// [`Harness::start_env`] and a frozen clock together.
+    pub async fn start_fixed_clock_env(clock: Arc<FixedClock>, extra: &[(&str, &str)]) -> Self {
+        Self::start_full(true, true, Some(clock), extra).await
     }
 
     async fn start_config(seed_owner: bool, allow_insecure_upstream: bool) -> Self {
-        Self::start_full(seed_owner, allow_insecure_upstream, None).await
+        Self::start_full(seed_owner, allow_insecure_upstream, None, &[]).await
     }
 
     async fn start_full(
         seed_owner: bool,
         allow_insecure_upstream: bool,
         clock: Option<Arc<FixedClock>>,
+        extra: &[(&str, &str)],
     ) -> Self {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let mut env = HashMap::new();
@@ -90,6 +106,10 @@ impl Harness {
                 "ROUTER_BOOTSTRAP_ADMIN_PASSWORD".to_string(),
                 ADMIN_PASSWORD.to_string(),
             );
+        }
+
+        for (name, value) in extra {
+            env.insert((*name).to_string(), (*value).to_string());
         }
 
         let config = Config::load(&env).expect("valid test config");
@@ -119,6 +139,44 @@ impl Harness {
             state,
             dir,
         }
+    }
+
+    /// Restart the router against the **same** database file: a fresh `AppState`
+    /// and a new listener, the same rows.
+    ///
+    /// This is what makes "the routing state lives in SQLite, not in RAM" a
+    /// testable claim (`docs/routing.md §4`): anything held in a process-local
+    /// `Map` — the round-robin cursor, a key cooldown — is gone after this call,
+    /// so a following request can only be correct if it reads the rows.
+    pub async fn restart(&mut self) {
+        self.state.flush_usage().await;
+
+        let mut env = HashMap::new();
+        env.insert("ROUTER_MASTER_KEY".to_string(), MASTER_KEY.to_string());
+        env.insert(
+            "ROUTER_DB_PATH".to_string(),
+            self.db_path().display().to_string(),
+        );
+        env.insert(
+            "ROUTER_ALLOW_INSECURE_UPSTREAM".to_string(),
+            "1".to_string(),
+        );
+        env.insert("LOG_FORMAT".to_string(), "json".to_string());
+        env.insert("RUST_LOG".to_string(), "warn".to_string());
+
+        let config = Config::load(&env).expect("valid test config");
+        let state = AppState::bootstrap(config).await.expect("boots");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("binds an ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let app = state::router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        self.base = format!("http://{addr}");
+        self.state = state;
     }
 
     /// Path of the SQLite file (for direct `SELECT` assertions).
@@ -189,6 +247,12 @@ impl Browser {
                 self.cookies.insert(name, value);
             }
         }
+    }
+
+    /// The `Cookie:` header this browser would send — for tests that open
+    /// several connections in parallel instead of going through `post_form`.
+    pub fn session_cookie(&self) -> String {
+        self.cookie_header().unwrap_or_default()
     }
 
     fn cookie_header(&self) -> Option<String> {
@@ -379,16 +443,64 @@ pub async fn provider_row(state: &AppState, name: &str) -> ProviderSnapshot {
 pub struct ProviderSnapshot {
     pub id: i64,
     pub uid: String,
-    /// `'bearer'` or `'none'`. A keyless provider (Ollama) has `'none'` and all
-    /// three key columns **empty**; the triggers in `migrations/0002_…` refuse
-    /// any half-set combination.
+    /// `'bearer'` or `'none'`. A keyless provider (`auth_kind='none'`) has no
+    /// pool at all.
     pub auth_kind: String,
+    /// Always empty after `0003`: the three key columns survive as dormant
+    /// `NOT NULL DEFAULT ''` columns that the B2 triggers keep blank, and the
+    /// credential itself lives in `provider_key` ([`key_snapshot`]).
     pub api_key_cipher: String,
     pub api_key_last4: String,
     pub api_key_fingerprint: String,
     pub extra_headers_json: String,
     pub enabled: i64,
     pub archived_at: Option<i64>,
+}
+
+/// One row of a provider's key pool, with the ciphertext, for the at-rest
+/// assertions that used to read the provider row (T8).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct KeySnapshot {
+    pub id: i64,
+    pub uid: String,
+    pub label: String,
+    pub api_key_cipher: String,
+    pub api_key_last4: String,
+    pub api_key_fingerprint: String,
+    pub aad_kind: String,
+    pub priority: i64,
+    pub enabled: i64,
+    pub archived_at: Option<i64>,
+    pub last_error_code: Option<String>,
+}
+
+/// The live key the pool would hand out first: `(priority, id)` smallest among
+/// live, enabled rows.
+pub async fn key_snapshot(state: &AppState, provider_name: &str) -> KeySnapshot {
+    sqlx::query_as::<_, KeySnapshot>(
+        "SELECT k.id, k.uid, k.label, k.api_key_cipher, k.api_key_last4, \
+                k.api_key_fingerprint, k.aad_kind, k.priority, k.enabled, \
+                k.archived_at, k.last_error_code \
+           FROM provider_key k JOIN provider p ON p.id = k.provider_id \
+          WHERE p.name = ?1 AND k.enabled = 1 AND k.archived_at IS NULL \
+          ORDER BY k.priority, k.id LIMIT 1",
+    )
+    .bind(provider_name)
+    .fetch_one(&state.pool)
+    .await
+    .expect("the provider has a live key")
+}
+
+/// Total pool rows, including archived ones.
+pub async fn key_count(state: &AppState, provider_name: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_key k JOIN provider p ON p.id = k.provider_id \
+          WHERE p.name = ?1",
+    )
+    .bind(provider_name)
+    .fetch_one(&state.pool)
+    .await
+    .expect("counts the pool")
 }
 
 /// The `admin_user` row, for direct lockout assertions.
@@ -625,7 +737,9 @@ impl Harness {
                     prompt_tokens, completion_tokens, cached_tokens, total_tokens, \
                     price_in_snapshot, price_cached_in_snapshot, price_out_snapshot, \
                     cost_micro_usd, latency_ms, ttft_ms, usage_source, error_code, \
-                    upstream_request_id \
+                    upstream_request_id, \
+                    provider_key_id, provider_key_hint, model_alias_target_id, \
+                    attempt_count, attempt_trail \
                FROM usage_log ORDER BY id",
         )
         .fetch_all(&self.state.pool)
@@ -688,6 +802,12 @@ pub struct UsageSnapshot {
     pub usage_source: String,
     pub error_code: Option<String>,
     pub upstream_request_id: Option<String>,
+    /// T10: which pool key served (or last failed), and how many attempts it took.
+    pub provider_key_id: Option<i64>,
+    pub provider_key_hint: Option<String>,
+    pub model_alias_target_id: Option<i64>,
+    pub attempt_count: i64,
+    pub attempt_trail: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

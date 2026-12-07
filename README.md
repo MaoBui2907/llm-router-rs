@@ -96,6 +96,18 @@ phải trỏ qua `host.docker.internal`:
 Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dropdown chỉ điền sẵn
 `http://localhost:11434/v1` — sửa lại thành `host.docker.internal` khi chạy bằng Docker.
 
+### Quy trình: cổng ghi trạng thái issue
+
+`scripts/issue-gate.mjs` là đường **duy nhất** được phép ghi trạng thái kết thúc sau review: chạy khi định đóng issue bằng verdict PASS, đọc comment gốc + reply của issue để tìm verdict gần nhất, và với `done` thì từ chối nếu verdict đó là FAIL hoặc không do reviewer viết (status khác không bắt buộc verdict — workflow cần ghi `in_review` khi bàn giao và `in_progress` sau FAIL; `--require-verdict` để áp luật cho mọi status).
+Ba mã exit: `0` = qua cổng (đã ghi, hoặc `--dry-run` không ghi), `1` = bị chặn (in lý do ra stderr, **không** ghi), `2` = lỗi gọi CLI/platform (đọc comment hỏng, hoặc platform từ chối lệnh ghi — không retry).
+Reviewer hợp lệ: CTO `b66756f8-9fea-4c67-8c5a-b63fa0de101b`, CEO `40648c92-8a5b-4b0d-b29e-5689ce73bed7`; verdict `## QA — PASS/FAIL` của agent QA chỉ tính khi thêm `--allow-qa`. Chi tiết: [`docs/issue-gate.md`](docs/issue-gate.md).
+
+```bash
+node scripts/issue-gate.mjs done --issue HYP-354 --dry-run           # xem quyết định, không ghi
+node scripts/issue-gate.mjs done --issue HYP-354                     # ghi nếu qua cổng
+node --test scripts/issue-gate.test.mjs                              # test (chạy cả trong CI)
+```
+
 ## Deploy từ GHCR
 
 Mỗi lần CI xanh trên `main`, workflow `.github/workflows/cd.yml` build và push image lên
@@ -148,6 +160,44 @@ docker compose pull && docker compose up -d
 
 DB SQLite trong `./data` giữ nguyên khi đổi tag. Migration đã chạy bởi bản mới vẫn nằm trong DB —
 rollback về bản cũ hơn schema hiện tại chỉ an toàn khi bản mới không đổi schema.
+
+#### Riêng migration `0003` (key pool): rollback **bắt buộc** có snapshot
+
+`0003_provider_keys.sql` **di chuyển dữ liệu**: mọi upstream key rời `provider.api_key_cipher`
+sang bảng `provider_key`, và `provider.api_key_*` bị xoá về rỗng (trigger B2 cấm ghi lại). Vì vậy
+với riêng bước này **không còn** đường "chỉ đổi `ROUTER_IMAGE` về `sha-*` cũ": binary cũ sẽ đọc
+`provider.api_key_cipher = ''` và chết ngay khi boot:
+
+```
+migration 3 was previously applied but is missing in the resolved migrations
+```
+
+App tự tạo snapshot **trước** khi chạy `0003` (`VACUUM INTO`, `docs/routing.md §7.4`) — không phải
+thao tác tay:
+
+```
+./data/backup/pre-migrate-0003-<YYYYMMDDTHHMMSS>.db    # giữ 2 bản gần nhất, bản cũ hơn bị xoá
+```
+
+Một lần boot trên volume đã ở schema cũ tạo **đúng một** file; boot lại không tạo thêm. Thư mục
+`./data/backup` phải ghi được, nếu không app **dừng boot** thay vì migrate không có đường lùi.
+
+Đường lùi đầy đủ:
+
+```bash
+docker compose down
+ls -1 ./data/backup/pre-migrate-0003-*.db        # chọn bản ngay trước lần migrate hỏng
+cp ./data/router.db ./data/router.db.broken      # giữ lại để điều tra, không bắt buộc
+cp ./data/backup/pre-migrate-0003-<ts>.db ./data/router.db
+rm -f ./data/router.db-wal ./data/router.db-shm   # WAL của DB mới không dùng được cho bản cũ
+export ROUTER_IMAGE=ghcr.io/maobui2907/llm-router-rs:sha-<12 hex cũ>
+docker compose pull && docker compose up -d
+```
+
+Snapshot là bản **trước** `0003`, nên nó khôi phục cả dữ liệu lẫn key: ciphertext cũ vẫn mã hoá
+bằng AAD `<provider.uid>|api_key` như bản cũ mong đợi. Không có down-migration, và mọi thao tác
+key/quota/usage phát sinh **sau** lần migrate đó sẽ mất — đó là đánh đổi có chủ ý để không tồn tại
+hai nguồn secret (`docs/routing.md §7.4` mục 3).
 
 ### Kiến trúc: chỉ `linux/amd64`
 

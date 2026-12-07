@@ -1128,6 +1128,22 @@ input[aria-invalid="true"] {
   align-items: start;
 }
 
+/* Four across: one target row's prices + context (`models/form.html`). Narrower
+   tracks than .grid-3 because these are all short numeric inputs. */
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px 16px;
+}
+
+/* Separator between target rows in the alias target list. Each row is its own
+   <form>, and a row that reads as one block is what makes ↑/↓ obvious. */
+form.stack > hr {
+  border: 0;
+  border-top: var(--hair) solid var(--rule);
+  margin: 4px 0 0;
+}
+
 .check {
   display: flex;
   align-items: center;
@@ -1825,6 +1841,14 @@ dialog.confirm::backdrop {
   }
 }
 
+/* ≤ 1080px: the T9 target row (`models/form.html`) is four price inputs wide
+   on desktop; below this it is two across, then one (760px block below). */
+@media (max-width: 1080px) {
+  .grid-4 {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 /* ≤ 768px (tablet, and a 200%-zoomed 1440 window): nav scrolls horizontally,
    tables scroll inside their own box, forms go single column. */
 @media (max-width: 768px) {
@@ -1882,7 +1906,8 @@ dialog.confirm::backdrop {
   }
 
   .grid-2,
-  .grid-3 {
+  .grid-3,
+  .grid-4 {
     grid-template-columns: 1fr;
   }
 

@@ -165,6 +165,21 @@ jobs:
       - name: image-tags.sh tests
         run: bash scripts/ci/image-tags.test.sh
 
+  # `scripts/issue-gate.mjs` is the only sanctioned path to write a terminal
+  # status after a review verdict; its tests run here because the script is a
+  # gate on the project's own workflow, and a broken gate must never reach the
+  # branch reviewers use. Node only, no install step.
+  issue-gate:
+    name: issue-gate (node --test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: node --test scripts/issue-gate.test.mjs
+        run: node --test scripts/issue-gate.test.mjs
+
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest

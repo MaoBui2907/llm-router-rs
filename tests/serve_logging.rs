@@ -42,9 +42,11 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         .expect("schema");
     let master = MasterKey::parse(MASTER_KEY).expect("valid master key");
     let uid = uuid::Uuid::now_v7().to_string();
+    let key_uid = uuid::Uuid::now_v7().to_string();
+    // After `0003` a new key is sealed against its own `provider_key.uid`.
     let sealed = crypto::seal(
         &master,
-        &crypto::aad(&uid, "api_key"),
+        &crypto::aad(&key_uid, "api_key"),
         UPSTREAM_KEY.as_bytes(),
     )
     .expect("seals the upstream key");
@@ -54,12 +56,10 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         "INSERT INTO provider (uid, name, display_name, base_url, api_key_cipher, \
              api_key_last4, api_key_fingerprint, extra_headers_json, auth_kind, enabled, \
              created_at, updated_at) \
-         VALUES (?1,'mock','mock',?2,?3,'1a2b',?4,'{}','bearer',1,1,1)",
+         VALUES (?1,'mock','mock',?2,'','','','{}','bearer',1,1,1)",
     )
     .bind(&uid)
     .bind(base_url)
-    .bind(&sealed)
-    .bind(&fingerprint)
     .execute(&pool)
     .await
     .expect("provider row");
@@ -71,6 +71,19 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
         .unwrap();
 
     sqlx::query(
+        "INSERT INTO provider_key (uid, provider_id, label, api_key_cipher, api_key_last4, \
+             api_key_fingerprint, aad_kind, priority, enabled, created_at, updated_at) \
+         VALUES (?1,?2,'default',?3,'1a2b',?4,'provider_key_uid',0,1,1,1)",
+    )
+    .bind(&key_uid)
+    .bind(provider_id)
+    .bind(&sealed)
+    .bind(&fingerprint)
+    .execute(&pool)
+    .await
+    .expect("provider_key row");
+
+    sqlx::query(
         "INSERT INTO model_alias (alias, provider_id, upstream_model, price_in_micro_per_mtok, \
              price_cached_in_micro_per_mtok, price_out_micro_per_mtok, enabled, created_at, updated_at) \
          VALUES ('ds-flash',?1,'mock-model',200000,50000,800000,1,1,1)",
@@ -79,6 +92,25 @@ async fn seed(db_path: &std::path::Path, base_url: &str) -> String {
     .execute(&pool)
     .await
     .expect("alias row");
+
+    // Since `0003` the routable mapping lives in `model_alias_target`: an alias
+    // without a live target has nothing to serve (`docs/routing.md §3`), so the
+    // seed has to write the same two rows the admin form writes.
+    let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
+        .fetch_one(&pool)
+        .await
+        .expect("alias id");
+    sqlx::query(
+        "INSERT INTO model_alias_target (model_alias_id, provider_id, upstream_model, \
+             price_in_micro_per_mtok, price_cached_in_micro_per_mtok, price_out_micro_per_mtok, \
+             enabled, created_at, updated_at) \
+         VALUES (?1,?2,'mock-model',200000,50000,800000,1,1,1)",
+    )
+    .bind(alias_id)
+    .bind(provider_id)
+    .execute(&pool)
+    .await
+    .expect("target row");
 
     let generated = client_key::generate().expect("generates a client key");
     sqlx::query(

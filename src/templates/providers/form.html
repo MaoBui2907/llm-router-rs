@@ -94,7 +94,7 @@
       <label for="api_key">Key upstream <span class="opt">(tuỳ chọn)</span></label>
       {% if !is_new && auth_kind == "none" %}
         <p class="footnote">Đang ở chế độ <strong>không dùng key</strong> (<code>auth_kind='none'</code>) — router không gửi header
-          <code>Authorization</code>. Nhập key bên dưới để chuyển sang <code>bearer</code>.</p>
+          <code>Authorization</code>. Nhập key bên dưới (hoặc ở mục Upstream keys) để chuyển sang <code>bearer</code>.</p>
       {% endif %}
       <input id="api_key" name="api_key" type="password" value="" autocomplete="new-password"
              placeholder="{% if is_new %}bỏ trống nếu upstream không cần key (Ollama){% else %}để trống = giữ nguyên key hiện tại{% endif %}">
@@ -104,13 +104,15 @@
           <code>auth_kind='none'</code> và router <strong>không</strong> gửi header <code>Authorization</code>.
           Có key thì key được mã hoá at-rest (<code>auth_kind='bearer'</code>) và không bao giờ hiện lại đầy đủ.
         {% else %}
-          Key đang lưu: <span class="mono">{{ key_hint }}</span>. Để trống ô này = giữ nguyên; nhập key mới = thay.
+          Pool hiện tại: <span class="mono">{{ key_hint }}</span> — quản lý từng key ở mục
+          <strong>Upstream keys</strong> bên dưới. Nhập key mới ở đây sẽ <em>thay toàn bộ</em> pool bằng key đó;
+          để trống thì pool giữ nguyên.
         {% endif %}
       </span>
-      {% if !is_new && !key_hint.is_empty() && key_hint != "—" %}
+      {% if !is_new && has_pool %}
         <label class="check" for="remove_key">
           <input id="remove_key" name="remove_key" type="checkbox" value="1">
-          Xoá key — chuyển provider này thành không cần auth
+          Xoá toàn bộ key — chuyển provider này thành không cần auth
         </label>
       {% endif %}
     </div>
@@ -149,4 +151,10 @@
   </aside>
 {% endif %}
 </div>
+
+{#- T8 key pool (`docs/routing.md §11.1`): a pool belongs to one provider, so the
+    card only exists once the provider does. -#}
+{% if !is_new %}
+  {% include "providers/keys.html" %}
+{% endif %}
 {% endblock %}

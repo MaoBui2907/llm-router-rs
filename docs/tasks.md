@@ -128,3 +128,99 @@ Parent: **HYP-304**. Không có task Designer trong MVP: dashboard là bảng + 
 ## PR (CTO)
 
 Gom bằng chứng T1–T7, mở PR (title chứa `HYP-304`), mô tả: phạm vi, danh sách file chính, bảng AC ↔ bằng chứng, rủi ro đã biết (§7.4 spec), hướng dẫn `docker compose up` cho reviewer, đề nghị CEO merge.
+
+---
+
+# Giai đoạn 2 — Routing 2 tầng (HYP-352)
+
+Spec đã chốt: **`docs/routing.md`**. Chuỗi dưới đây tuần tự: T8 (schema + key CRUD) → T9 (target CRUD)
+→ T10 (routing engine) → T11 (QA gate) → T12 (PR). Mỗi task 1 issue, 1 PR, cùng chạm `migrations/`,
+`src/proxy/` và template nên **không** chạy song song.
+
+| # | Task | Assignee | Depends on | Deliverable |
+|---|---|---|---|---|
+| T8 | Schema `0003` + key pool CRUD | Engineer | HYP-352 (spec duyệt) | `provider_key` có thật, backfill đúng, UI key list/add/test |
+| T9 | Alias nhiều target + CRUD | Engineer | T8 | `model_alias_target`, form nhiều target có thứ tự |
+| T10 | Routing engine: strategy + cooldown + retry matrix | Engineer | T9 | proxy thử key/target theo spec, `attempt_trail` |
+| T11 | QA gate routing | QA | T10 | verdict PASS/FAIL từng AC |
+| T12 | PR tổng kết | CTO | T11 | PR link + head SHA + bằng chứng |
+
+## T8 — Schema `0003` + key pool CRUD
+
+**Phạm vi:** `migrations/0003_provider_keys.sql` theo `docs/routing.md §7` (3 bảng + ALTER + backfill +
+trigger), `src/crypto/mod.rs` thêm AAD cho `provider_key`, `src/admin/providers.rs` + template cho danh
+sách key (thêm/bật/tắt/đổi thứ tự/xoá/test), snapshot DB trước khi migrate (`VACUUM INTO`).
+
+**AC (kiểm chứng được):**
+1. `cargo test --test migrations_0003` chạy trên DB **production-shaped** (2 provider bearer, 1 provider
+   `none`, 2 alias, 5 usage row) → sau `0003`: mỗi provider bearer có đúng 1 `provider_key`, plaintext
+   giải mã được với AAD cũ (`aad_kind='provider_uid'`), `provider.api_key_*` rỗng, mỗi alias có đúng 1
+   target khớp provider/model/giá cũ; boot lần 2 exit 0.
+2. Trigger: xoá/tắt key cuối cùng của provider bearer → `RAISE(ABORT)`; thêm key vào provider
+   `auth_kind='none'` → abort; ghi `provider.api_key_cipher` → abort; sửa `priority` target → mirror
+   `model_alias` đổi theo (test SQL trực tiếp, không qua HTTP).
+3. `provider_key` trùng `api_key_fingerprint` trong cùng provider → bị từ chối 400 kèm thông báo.
+4. Thêm key qua UI: hiện `last4` sau khi lưu, không bao giờ trả plaintext trong HTML/JSON (test assert
+   body không chứa key đã nhập); `aad_kind` của key mới = `provider_key_uid`.
+5. Snapshot: boot với migration chưa áp dụng tạo `/data/backup/pre-migrate-0003-*.db`; boot lần 2 không
+   tạo thêm.
+6. `git grep -nE 'api_key_cipher' src/` không còn đường đọc key từ bảng `provider`.
+
+## T9 — Alias nhiều target
+
+**Phạm vi:** CRUD target (`src/admin/models.rs` + template), mirror trigger đã có ở T8, `/v1/models`
+lấy `owned_by`/`context_window` từ target nhỏ nhất.
+
+**AC:**
+1. Tạo alias với 3 target (2 provider khác nhau) qua UI → lưu đúng thứ tự `priority`; đổi thứ tự bằng
+   ↑/↓ → thứ tự trong DB và trong `/v1/models` đổi theo.
+2. Alias 0 target live → không lưu được (400 + thông báo), alias cũ 1 target vẫn sửa được bình thường.
+3. `target_strategy='round_robin'` + `sticky_limit` lưu được; giá trị ngoài 1..100 bị từ chối.
+4. `ux_mat_triple`: thêm trùng `(alias, provider, model)` → từ chối.
+5. `/v1/models` shape không đổi (test so khớp JSON schema cũ).
+
+## T10 — Routing engine
+
+**Phạm vi:** `src/routing/` (classify lỗi, select key, chọn target), `src/proxy/mod.rs` vòng attempt,
+`usage_log` nhận cột mới, `/settings` không đổi.
+
+**AC:**
+1. `fill_first`: wiremock 401 ở key priority 0 → tự chuyển key priority 10, key 0 có `cooldown_until`
+   ~600 s; request kế tiếp **không** chạm key 0; sau khi hết cooldown (đồng hồ inject) key 0 được dùng lại.
+2. `round_robin` key: 10 request với 3 key, `sticky_limit=1` → phân bố 4/3/3, không lặp liên tiếp
+   (test đọc `last_used_at`/`consecutive_use_count` trong DB, không đọc RAM).
+3. Alias `fallback`: target 1 trả 404 → sang target 2 và **không** thử key thứ 2 của target 1 (đếm
+   request ở wiremock).
+4. Alias `round_robin` + `sticky_limit=2`: 4 request → 2 target × 2 request, cursor bền qua restart
+   (tạo lại `AppState`, đọc `rotation_cursor`).
+5. 429 có `retry-after: 7` → cooldown ≥ 7 s và response client mang `retry-after` nhỏ nhất của lần lỗi.
+6. Timeout **không** retry (wiremock delay > timeout → đúng 1 request tới upstream, client nhận 504);
+   lỗi sau frame SSE đầu → không retry, kết nối bị cắt.
+7. Trần: `ROUTER_MAX_ATTEMPTS=2` với 3 key lỗi → đúng 2 request ở upstream, `attempt_count=2`,
+   `attempt_trail` có 1 entry (không chứa header/body/key).
+8. Hết đường vì mọi key cooldown → `429 all_keys_cooling`, không có request nào tới upstream.
+9. Bất biến quota/cost: 1 request trải 3 attempt → đúng **1** hàng `usage_log`, `used_requests` +1,
+   `cost_micro_usd` theo giá của target thắng (test 2 target giá khác nhau).
+10. `ROUTER_MAX_ATTEMPTS=1` → hành vi y hệt hiện tại (không retry); toàn bộ test cũ vẫn xanh.
+11. `cargo clippy --all-targets -- -D warnings && cargo test` exit 0.
+
+## T11 — QA gate routing
+
+**Phạm vi:** nghiệm thu độc lập trên `docker compose up` + wiremock; **không** dùng lại output của
+Engineer.
+
+**AC / ma trận bắt buộc:**
+1. Đối chiếu từng AC của T8/T9/T10 + từng mục §3–§8 của `docs/routing.md`: PASS/FAIL kèm lệnh + output.
+2. Migration trên volume có dữ liệu thật (seed bằng app bản trước): key cũ vẫn hoạt động sau nâng cấp
+   mà **không** cần nhập lại (chứng minh AAD cũ), alias cũ route đúng.
+3. Không rò secret: grep HTML của mọi trang provider/alias/usage + `sqlite3 .dump | grep -i 'v1:'` →
+   chỉ ciphertext; log container không chứa key/header.
+4. Failover thật: key 1 trả 401 → request vẫn 200 từ key 2; `usage_log.provider_key_id` trỏ key 2.
+5. `docker compose down && up` giữ nguyên cooldown/cursor (state trong DB, không mất khi restart).
+6. Verdict cuối `PASS`/`FAIL`; FAIL nêu danh sách lỗi tái hiện được.
+
+## T12 — PR
+
+Gom bằng chứng T8–T11, mở PR (title chứa `HYP-352`), mô tả: phạm vi, file chính, bảng AC ↔ bằng chứng,
+kế hoạch rollback (`docs/routing.md §7.4`), rủi ro (§12), hướng dẫn reviewer thử failover bằng wiremock,
+đề nghị CEO merge.

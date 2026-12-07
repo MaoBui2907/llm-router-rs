@@ -28,13 +28,15 @@ pub const MAX_CONNECTIONS: u32 = 8;
 /// Keep one connection warm so the first proxy request does not pay a connect.
 pub const MIN_CONNECTIONS: u32 = 1;
 
-/// Tables `migrations/0001_init.sql` must create (AC-3).
-pub const EXPECTED_TABLES: [&str; 8] = [
+/// Tables the migrations must create (AC-3 + `0003_provider_keys.sql`).
+pub const EXPECTED_TABLES: [&str; 10] = [
     "admin_session",
     "admin_user",
     "client_key",
     "model_alias",
+    "model_alias_target",
     "provider",
+    "provider_key",
     "quota_window",
     "setting",
     "usage_log",
@@ -50,11 +52,7 @@ pub const EXPECTED_VIEWS: [&str; 1] = ["v_usage_daily"];
 /// and the invariant worth testing is "boot applied exactly what is embedded",
 /// not "there is one migration".
 pub fn embedded_migration_versions() -> Vec<i64> {
-    let mut versions: Vec<i64> = sqlx::migrate!("./migrations")
-        .migrations
-        .iter()
-        .map(|m| m.version)
-        .collect();
+    let mut versions: Vec<i64> = migrator().migrations.iter().map(|m| m.version).collect();
     versions.sort_unstable();
     versions
 }
@@ -109,7 +107,187 @@ pub async fn open(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
 
 /// Run the embedded migrations. Forward-only; safe to call on every boot.
 pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    migrator().run(pool).await
+}
+
+/// Migrations that rewrite data and therefore ship with a pre-migration
+/// snapshot (`docs/routing.md §7.4`).
+///
+/// `0003_provider_keys.sql` moves every upstream key out of `provider` into
+/// `provider_key` and blanks `provider.api_key_*`, so "just roll back the image"
+/// is not enough any more: the old binary would read an empty ciphertext. The
+/// snapshot taken here is the documented way back.
+pub const SNAPSHOT_MIGRATIONS: [i64; 1] = [3];
+
+/// Directory holding pre-migration snapshots, relative to the database file
+/// (`/data/backup/…` in the container, next to the WAL otherwise).
+pub const BACKUP_DIR: &str = "backup";
+
+/// How many snapshots to keep per migration (`§7.4`: giữ 2 bản gần nhất).
+pub const SNAPSHOTS_KEPT: usize = 2;
+
+/// `VACUUM INTO` a copy of `db_path` into `<db_dir>/backup/pre-migrate-<version>-<ts>.db`
+/// and prune older copies of the same migration.
+///
+/// `VACUUM INTO` is the only online-consistent copy SQLite offers (a plain file
+/// copy misses the WAL). It also **fails if the target exists**, which makes the
+/// filename the idempotency key: the caller derives it from the boot timestamp,
+/// so a second boot writes a second snapshot only when it really did apply a new
+/// migration.
+///
+/// Returns the backups directory so the caller can log a path that does not
+/// embed a secret (it is just the data directory).
+pub async fn snapshot_before_migration(
+    pool: &SqlitePool,
+    db_path: &Path,
+    version: i64,
+    now_ms: i64,
+) -> Result<std::path::PathBuf, sqlx::Error> {
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(BACKUP_DIR);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| sqlx::Error::Io(std::io::Error::new(e.kind(), e.to_string())))?;
+
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .map(|dt| dt.format("%Y%m%dT%H%M%S").to_string())
+        .unwrap_or_else(|| now_ms.to_string());
+    // sqlx cannot bind a `VACUUM INTO` target as a parameter (it resolves to
+    // `non-text filename`), so the path is inlined — quote-escaped, and built
+    // from our own data directory plus a timestamp, never from user input.
+    let target = dir.join(format!("pre-migrate-{version:04}-{stamp}.db"));
+    let escaped = target.display().to_string().replace('\'', "''");
+    sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+        .execute(pool)
+        .await?;
+
+    prune_snapshots(&dir, version);
+    Ok(dir)
+}
+
+/// Keep only the newest [`SNAPSHOTS_KEPT`] snapshots of `version`.
+fn prune_snapshots(dir: &Path, version: i64) {
+    let prefix = format!("pre-migrate-{version:04}-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut ours: Vec<std::path::PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with(&prefix) && name.ends_with(".db"))
+                .unwrap_or(false)
+        })
+        .collect();
+    // Filenames carry a sortable timestamp, so name order is age order.
+    ours.sort();
+    let excess = ours.len().saturating_sub(SNAPSHOTS_KEPT);
+    for path in ours.into_iter().take(excess) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "pruned an old pre-migration snapshot")
+            }
+            Err(error) => tracing::warn!(path = %path.display(), %error, "cannot prune snapshot"),
+        }
+    }
+}
+
+/// Snapshots of `version` currently on disk, oldest first (tests + docs).
+pub fn snapshots(dir: &Path, version: i64) -> Vec<std::path::PathBuf> {
+    let prefix = format!("pre-migrate-{version:04}-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut ours: Vec<std::path::PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with(&prefix) && name.ends_with(".db"))
+                .unwrap_or(false)
+        })
+        .collect();
+    ours.sort();
+    ours
+}
+
+/// Run the embedded migrations, taking a snapshot first when a destructive
+/// migration is still pending (`§7.4`, T8 AC-5).
+///
+/// The pending check happens **before** migrating, so a normal boot on an
+/// already-migrated database writes nothing; the snapshot filename carries the
+/// boot timestamp, so two boots that both apply `0003` produce two files, not a
+/// clobber.
+pub async fn migrate_with_snapshot(
+    pool: &SqlitePool,
+    db_path: &Path,
+) -> Result<Option<std::path::PathBuf>, sqlx::migrate::MigrateError> {
+    // A fresh volume has nothing to lose: snapshotting an empty database only
+    // leaves litter in `/data/backup`. "Migration chưa áp dụng" (AC-5) means a
+    // database that is already running the previous schema.
+    let has_history: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(sqlx::migrate::MigrateError::from)?;
+    if has_history == 0 {
+        migrate(pool).await?;
+        return Ok(None);
+    }
+
+    let applied = applied_migrations(pool)
+        .await
+        .map_err(sqlx::migrate::MigrateError::from)?;
+    if applied.is_empty() {
+        migrate(pool).await?;
+        return Ok(None);
+    }
+
+    let pending: Vec<i64> = SNAPSHOT_MIGRATIONS
+        .into_iter()
+        .filter(|version| !applied.contains(version))
+        .collect();
+
+    let mut last_dir = None;
+    for version in pending {
+        match snapshot_before_migration(pool, db_path, version, now_ms()).await {
+            Ok(dir) => {
+                tracing::info!(
+                    version,
+                    dir = %dir.display(),
+                    "pre-migration snapshot written (docs/routing.md §7.4)"
+                );
+                last_dir = Some(dir);
+            }
+            // A snapshot that cannot be written must stop the boot: migrating
+            // without a way back is the one outcome §7.4 forbids.
+            Err(error) => {
+                return Err(sqlx::migrate::MigrateError::Execute(sqlx::Error::Io(
+                    std::io::Error::other(format!(
+                        "cannot write the pre-migration snapshot for {version:04}: {error}"
+                    )),
+                )));
+            }
+        }
+    }
+
+    migrate(pool).await?;
+    Ok(last_dir)
+}
+
+/// Current unix time in milliseconds (the snapshot filename stamp).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// `SELECT 1` — the `/readyz` database probe (AC-4).
@@ -148,6 +326,12 @@ pub async fn views(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
     )
     .fetch_all(pool)
     .await
+}
+
+/// The embedded migrator (`migrations/`), for boot and for tests that need to
+/// apply the real chain up to a given version.
+pub fn migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("./migrations")
 }
 
 /// Applied migration versions, ascending — proves idempotency on re-boot.
@@ -191,7 +375,7 @@ pub async fn open_and_migrate(db_path: &Path) -> anyhow::Result<SqlitePool> {
         anyhow::bail!("cannot create directory for {}: {e}", db_path.display());
     }
     let pool = open(db_path).await?;
-    migrate(&pool).await?;
+    migrate_with_snapshot(&pool, db_path).await?;
     Ok(pool)
 }
 
