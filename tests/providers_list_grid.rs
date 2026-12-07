@@ -5,9 +5,21 @@
 //! `POST /providers/{id}/toggle` + `_csrf`, Test still targets `#probe-{id}`,
 //! Archive is still a form, and no key material became renderable along the way.
 //!
-//! Layout itself (4/3/2/1 columns, no horizontal overflow at 360px) is not
-//! asserted here: it needs a real viewport measurement, which is the QA gate's
-//! job, not a string assertion's.
+//! Two things a string assertion *can* do about layout, and both are pinned
+//! here because they already broke once:
+//!
+//! 1. **The breakpoints** (4/3/2/1 columns) are read out of the stylesheet the
+//!    server actually serves, in `the_grid_pins_the_documented_breakpoints_in_css`.
+//! 2. **The probe answer must be allowed to wrap** — see
+//!    `a_long_probe_answer_is_contained_by_its_card`. Before HYP-399 the answer
+//!    lived in a `<td>` inside `.table-wrap { overflow: auto }`, so a 400px
+//!    sentence scrolled *inside the table*. The grid has no scroller, so the
+//!    same sentence pushed `document.scrollWidth` past `innerWidth` on every
+//!    viewport above 480px. No string test caught it; the rule that wraps it is
+//!    what this test pins.
+//!
+//! A real viewport measurement (and clicking Test before measuring, rather than
+//! measuring an idle page) stays the QA gate's job.
 
 mod common;
 
@@ -343,10 +355,88 @@ async fn a_keyless_provider_says_so_in_words_on_its_card() {
     );
 }
 
+/// The `@media <query>` blocks in `css`, cut by balanced braces rather than by
+/// the first `}\n}` — an earlier version of this helper sliced on formatting and
+/// would have silently pinned the wrong text the day someone added a nested
+/// rule or reformatted the file.
+fn media_blocks<'a>(css: &'a str, query: &str) -> Vec<&'a str> {
+    let needle = format!("@media {query}");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = css[from..].find(&needle) {
+        let start = from + rel;
+        // Walk from the block's opening brace to its match.
+        let open = match css[start..].find('{') {
+            Some(i) => start + i,
+            None => break,
+        };
+        let mut depth = 0usize;
+        let mut end = css.len();
+        for (i, ch) in css[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(&css[start..end]);
+        from = end;
+    }
+    out
+}
+
+/// The declarations of every rule whose selector list mentions `selector`, so a
+/// pinned property can be checked without depending on how the file is wrapped.
+fn rules_for<'a>(css: &'a str, selector: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = css[from..].find(selector) {
+        let at = from + rel;
+        // `selector` must start a selector, not sit inside a longer identifier.
+        let starts_rule = at == 0
+            || matches!(
+                css.as_bytes()[at - 1],
+                b'\n' | b'}' | b',' | b' ' | b'\t' | b'\r'
+            );
+        let body = if starts_rule {
+            css[at..].find('{').map(|i| at + i)
+        } else {
+            None
+        };
+        match body {
+            Some(open) => {
+                let mut depth = 0usize;
+                let mut end = css.len();
+                for (i, ch) in css[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = open + i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(&css[open..end]);
+                from = end;
+            }
+            None => from = at + selector.len(),
+        }
+    }
+    out
+}
+
 /// Column counts are a design-system contract (`docs/ui.md` §7), so pin the
-/// breakpoints at the source of truth: the served stylesheet. A real viewport
-/// measurement is the QA gate's job; this test only stops the rules from being
-/// deleted or renamed while the doc keeps claiming 4/3/2/1.
+/// breakpoints at the source of truth: the served stylesheet.
 #[tokio::test]
 async fn the_grid_pins_the_documented_breakpoints_in_css() {
     let harness = Harness::start().await;
@@ -359,37 +449,69 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
         ("(min-width: 1024px) and (max-width: 1199px)", 3),
         ("(min-width: 768px) and (max-width: 1023px)", 2),
     ] {
-        let block_start = css
-            .body
-            .find(&format!("@media {query}"))
-            .unwrap_or_else(|| panic!("breakpoint {query} is declared"));
-        let block = &css.body[block_start..];
-        let block = &block[..block.find("}\n}").map(|i| i + 2).unwrap_or(block.len())];
+        let blocks = media_blocks(&css.body, query);
+        assert!(!blocks.is_empty(), "breakpoint {query} is declared");
         assert!(
-            block.contains(".provider-grid")
-                && block.contains(&format!("repeat({cols}, minmax(0, 1fr))")),
-            "breakpoint {query} gives .provider-grid {cols} columns: {block}"
+            blocks.iter().any(|b| b.contains(".provider-grid")
+                && b.contains(&format!("repeat({cols}, minmax(0, 1fr))"))),
+            "breakpoint {query} gives .provider-grid {cols} columns: {blocks:?}"
         );
     }
 
-    // The single-column fallback for ≤767 is its own rule right after the
-    // three column-count breakpoints.
-    let narrow_ok = css
-        .body
-        .match_indices("@media (max-width: 767px)")
-        .any(|(at, _)| {
-            let rest = &css.body[at..];
-            let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
-            let block = &rest[..end];
-            block.contains(".provider-grid") && block.contains("grid-template-columns: 1fr")
-        });
+    let narrow = media_blocks(&css.body, "(max-width: 767px)");
     assert!(
-        narrow_ok,
-        "a max-width: 767px rule collapses .provider-grid to one column"
+        narrow
+            .iter()
+            .any(|b| b.contains(".provider-grid") && b.contains("grid-template-columns: 1fr")),
+        "a max-width: 767px rule collapses .provider-grid to one column: {narrow:?}"
     );
 
     assert!(
         css.body.contains("repeat(auto-fill, minmax(300px, 1fr))"),
         "the grid keeps a fluid baseline for widths no breakpoint covers"
+    );
+}
+
+/// B1 (CTO review of HYP-399): the probe answer is a `.badge`, and `.badge` is
+/// `white-space: nowrap` above 480px. `upstream từ chối key (401/403) · HTTP 401
+/// (không auth: 401) · 1400 ms` is ~400px wide against a 276–326px card, so it
+/// drew over the neighbouring card and pushed `document.scrollWidth` to 853 at
+/// 768px and 1361 at 1200px. The answer must be allowed to wrap **inside** the
+/// card; the card must not need a scroller to contain it.
+#[tokio::test]
+async fn a_long_probe_answer_is_contained_by_its_card() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let css = browser.get("/static/app.css").await;
+    assert_eq!(css.status, 200);
+
+    // The hazard is real: the badge is nowrap in the base stylesheet, so any
+    // containment has to be a deliberate, scoped override.
+    assert!(
+        rules_for(&css.body, ".badge")
+            .iter()
+            .any(|r| r.contains("white-space: nowrap")),
+        "the base `.badge` is nowrap — the probe override below exists because of it"
+    );
+
+    let scoped: Vec<&str> = rules_for(&css.body, ".provider-card .probe-result")
+        .into_iter()
+        .chain(rules_for(
+            &css.body,
+            ".provider-card .probe-result > .badge",
+        ))
+        .collect();
+    assert!(
+        !scoped.is_empty(),
+        "the answer inside a card's probe strip has its own rules: {scoped:?}"
+    );
+    let joined = scoped.join("\n");
+    assert!(
+        joined.contains("white-space: normal"),
+        "a long probe answer wraps instead of running past the card: {joined}"
+    );
+    assert!(
+        joined.contains("max-width: 100%") || joined.contains("overflow-wrap: anywhere"),
+        "and it is bounded by the card's width: {joined}"
     );
 }

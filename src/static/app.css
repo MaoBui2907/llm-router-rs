@@ -1428,9 +1428,30 @@ input[aria-invalid="true"] {
 }
 
 /* The probe answer owns a full-width strip at the foot of its card, where a
-   long sentence is allowed to be long. */
+   long sentence is allowed to be long — but only *downward*. The answer is a
+   `.badge`, and `.badge` is `white-space: nowrap` above 480px, so without this
+   the sentence `upstream từ chối key (401/403) · HTTP 401 (không auth: 401) ·
+   1400 ms` draws 401px wide inside a 276–326px card: the card does not grow
+   (the grid track is `minmax(0, 1fr)`), so the text spills over the neighbour
+   and pushes `document.scrollWidth` past `innerWidth`. The old table hid this
+   by clipping inside `.table-wrap { overflow: auto }`; the grid has no such
+   scroller, so containment has to come from wrapping. */
 .provider-card .probe-result {
   margin-top: 0;
+  min-width: 0;
+}
+
+.provider-card .probe-result > .badge,
+.provider-card .probe-result > .footnote {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A wrapped badge keeps its dot on the first line instead of floating it into
+   the middle of a 3-line sentence. */
+.provider-card .probe-result > .badge {
+  align-items: flex-start;
 }
 
 /* Separator between target rows in the alias target list. Each row is its own

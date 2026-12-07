@@ -133,7 +133,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 - **HTML đúng ngữ nghĩa**: `table` + `th` + `label` gắn input, `<fieldset>` nhóm. Không có `div` giả bảng.
 - **Không framework, không build step** (`docs/spec.md §2`): vendored htmx, 1 file CSS, `include_str!`. Thiết kế mới giữ nguyên: **1 file CSS, 0 JS mới bắt buộc**.
 - **Server-rendered, submit thường**: form hoạt động khi JS tắt. Phải giữ.
-- **htmx chỉ dùng 1 chỗ** (`providers/list.html:53-56`, nút Test) — không mở rộng.
+- **htmx dùng đúng 2 chỗ, không mở rộng**: `providers/list.html:99-102` (nút `Test kết nối` của card, target `#probe-{id}`) và `providers/keys.html:101-104` (test từng key trong pool, target `#key-probe-{id}`). Cả hai là *một request lấy HTML về đắp vào một ô* — không phải JS của app, và form vẫn submit thường khi JS tắt.
 - **Nội dung tiếng Việt cụ thể, có dấu**: "Request thiếu usage", "phiên này", "vượt mức tối đa"… Đây là tài sản; nhiều test bám vào, và nó đúng hơn thuật ngữ tiếng Anh chung chung.
 
 ---
@@ -717,16 +717,36 @@ lạ tự rơi về cột đơn, rồi 3 `@media` chốt số cột (`repeat(4|3
 1296px và 3 cột từ 964px, lệch hẳn bảng §7 và nên không so sánh được với
 `.grid-2`/`.grid-3`.
 
-Số đo trên binary đang chạy (Playwright, `main` = 1352px ở ≥1440):
+**Vùng probe phải wrap trong card — đây là chỗ từng hỏng (B1).** Kết quả Test là
+một `.badge`, mà `.badge` là `white-space: nowrap` từ 481px trở lên (rule bẻ chữ
+chỉ có trong `@media (max-width: 480px)`). Câu do server sinh khi probe lỗi —
+`upstream từ chối key (401/403) · HTTP 401 (không auth: 401) · 1400 ms` — rộng
+~400px, trong khi card chỉ 276–326px. Bảng cũ che lỗi này bằng
+`.table-wrap { overflow: auto }`: câu dài cuộn **trong** khung bảng. Grid không có
+scroller, nên trước khi sửa, đúng câu đó vẽ đè sang card bên cạnh và đẩy
+`document.scrollWidth` lên **853** ở 768px, **1361** ở 1200px.
+
+Vì vậy `.provider-card .probe-result` có `min-width: 0`, và con trực tiếp
+(`> .badge`, `> .footnote`) có `max-width: 100%` + `white-space: normal` +
+`overflow-wrap: anywhere`; badge canh `flex-start` để chấm tròn nằm ở dòng đầu
+chứ không trôi vào giữa câu 3 dòng. Card **không** cần `overflow: hidden` (sẽ cắt
+chữ) và không cần scroller riêng. Pin: `tests/providers_list_grid.rs` →
+`a_long_probe_answer_is_contained_by_its_card`.
+
+Số đo trên binary đang chạy (Playwright, `main` = 1352px ở ≥1440). **Cột đo trên
+trang tĩnh; `scrollWidth` đo sau khi bấm `Test kết nối` trên cả 6 card** — đo
+trang rỗng là đo đúng thứ vừa bị dời xuống footer, và đó chính là cách B1 lọt
+qua lần bàn giao trước:
 
 | `innerWidth` | 360 | 480 | 767 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | cột | 1 | 1 | 1 | 2 | 2 | 2 | 3 | 3 | 4 | 4 |
-| `scrollWidth` | 360 | 480 | 767 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
+| `scrollWidth` (sau khi Test) | 360 | 480 | 767 | 768 | 900 | 1023 | 1024 | 1199 | 1200 | 1440 |
 
-`scrollWidth == innerWidth` ở cả 10 mốc ⇒ **không tràn ngang** ở bất kỳ bề rộng
-nào, kể cả 360px. Ở 360px card 328px, `base_url` và slug wrap trong card, không
-có `min-width` cứng nào.
+`scrollWidth == innerWidth` ở cả 10 mốc, **kể cả khi mọi card đã có kết quả probe
+dài** ⇒ không tràn ngang ở bất kỳ bề rộng nào. Chữ trong vùng probe không vượt
+quá mép card (`badgeRight − probeRight` = −13…−77px ở cả 8 bề rộng đo). Ở 360px
+card 328px, `base_url` và slug wrap trong card, không có `min-width` cứng nào.
 
 **Trạng thái key trên card** (thay 3 cột `KEY UPSTREAM`/`HEADER PHỤ`/`ALIAS` của bảng):
 
