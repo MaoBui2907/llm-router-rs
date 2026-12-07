@@ -79,7 +79,21 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
     }
     let list = browser.get("/providers").await;
     assert!(list.body.contains("ollama"));
-    assert!(list.body.contains('—'), "the key column shows a dash");
+    // HYP-399 replaced the provider table with a card grid, so the old
+    // `contains('—')` assertion — whose own comment said "the key column shows a
+    // dash" — was pinning the existence of a *table column*, not behaviour.
+    // The behaviour worth keeping is: a keyless provider says so in words and
+    // shows no key material at all. `auth_label()` is that word; the negative
+    // assertion is the part that would catch a leak.
+    assert!(
+        list.body.contains("không dùng key"),
+        "a keyless provider is labelled as such: {}",
+        list.body
+    );
+    assert!(
+        !list.body.contains("nameless-key-that-does-not-exist"),
+        "a keyless provider has no key to show"
+    );
     let detail = browser.get(&format!("/providers/{}", row.id)).await;
     assert_eq!(detail.status, 200);
     assert!(
@@ -194,6 +208,12 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
     // The list now shows a dash and the detail page no longer offers the tick.
     let list = browser.get("/providers").await;
     assert!(!list.body.contains("7d3e"), "no key hint left");
+    // HYP-399: the list is a card grid; an empty pool is still said in words
+    // rather than rendered as a `1 key` card (masked_key() owns that wording).
+    assert!(
+        list.body.contains("không có key khả dụng"),
+        "an empty pool is stated, not silently blank"
+    );
     let detail = browser.get(&format!("/providers/{id}")).await;
     assert!(!detail.body.contains("name=\"remove_key\""));
 
