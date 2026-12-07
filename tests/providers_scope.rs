@@ -90,10 +90,13 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
         "a keyless provider is labelled as such: {}",
         list.body
     );
-    assert!(
-        !list.body.contains("nameless-key-that-does-not-exist"),
-        "a keyless provider has no key to show"
-    );
+    for leak in ["1 key", "v1:", "FIXTURE", "bearer"] {
+        assert!(
+            !list.body.contains(leak),
+            "a keyless provider must not claim key material ({leak}): {}",
+            list.body
+        );
+    }
     let detail = browser.get(&format!("/providers/{}", row.id)).await;
     assert_eq!(detail.status, 200);
     assert!(
