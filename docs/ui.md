@@ -745,8 +745,11 @@ qua lần bàn giao trước:
 
 `scrollWidth == innerWidth` ở cả 10 mốc, **kể cả khi mọi card đã có kết quả probe
 dài** ⇒ không tràn ngang ở bất kỳ bề rộng nào. Chữ trong vùng probe không vượt
-quá mép card (`badgeRight − probeRight` = −13…−77px ở cả 8 bề rộng đo). Ở 360px
-card 328px, `base_url` và slug wrap trong card, không có `min-width` cứng nào.
+quá mép card ở cả 10 bề rộng đo (`badgeRight − probeRight` = **−13…−305px**; sát
+nhất là 360/768/900/1024/1199/1200/1440px với −13px, tức badge chạm đúng
+`padding` của card chứ không lấn ra ngoài; 767px rộng nhất −305px vì
+`max-width: 100%` chỉ chặn trần chứ không kéo dài badge). Ở 360px card 328px,
+`base_url` và slug wrap trong card, không có `min-width` cứng nào.
 
 **Trạng thái key trên card** (thay 3 cột `KEY UPSTREAM`/`HEADER PHỤ`/`ALIAS` của bảng):
 
