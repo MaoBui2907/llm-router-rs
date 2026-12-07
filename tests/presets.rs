@@ -595,7 +595,12 @@ async fn the_model_suggestion_endpoint_returns_only_callable_models() {
     let at = container
         .body
         .find(r#"id="model-suggestions""#)
-        .unwrap_or_else(|| panic!("the create form needs the suggestions target: {}", container.body));
+        .unwrap_or_else(|| {
+            panic!(
+                "the create form needs the suggestions target: {}",
+                container.body
+            )
+        });
     let tag_end = at + container.body[at..].find('>').expect("the tag is closed");
     let open_tag = &container.body[at..tag_end];
     assert!(
