@@ -49,16 +49,23 @@ function cssClasses(css) {
 
 const TAG = /\{%-?\s*(if\b[^%]*|else\s+if\b[^%]*|else|endif)\s*-?%\}/g;
 
-/** Bung `{% if %}…{% else %}…{% endif %}` (lồng nhau) thành mọi biến thể. */
+/**
+ * Bung `{% if %}…{% else %}…{% endif %}` (lồng nhau) thành mọi biến thể.
+ *
+ * Chuỗi `{% else if X %}` được coi là **một ranh giới nhánh mới** (tương đương
+ * `{% else %}{% if X %}`), nên một cây `if / else if / else if / else` cho ra 4
+ * biến thể chứ không phải 2 — bỏ sót nhánh sẽ khiến class chỉ có trong nhánh
+ * `else if` bị coi là "không dùng" (hoặc ngược lại).
+ */
 function expandIfs(text) {
   const tags = [...text.matchAll(TAG)];
   const open = tags.find((t) => /^if\b/.test(t[1]));
   if (!open) return [text];
 
-  // Tìm `{% endif %}` khớp với `if` này, đếm độ sâu theo tag.
+  // Tìm `{% endif %}` khớp, đếm độ sâu; ghi lại MỌI ranh giới nhánh ở mức 1.
   let depth = 0;
   let closeIdx = -1;
-  let elseIdx = -1;
+  const boundaries = [];
   for (let i = tags.indexOf(open); i < tags.length; i += 1) {
     const kind = tags[i][1];
     if (/^if\b/.test(kind)) depth += 1;
@@ -68,24 +75,24 @@ function expandIfs(text) {
         closeIdx = i;
         break;
       }
-    } else if (kind === 'else' && depth === 1) elseIdx = i;
+    } else if (depth === 1 && (kind === 'else' || /^else\s+if\b/.test(kind))) {
+      boundaries.push(i);
+    }
   }
   if (closeIdx === -1) return [text];
 
   const close = tags[closeIdx];
   const prefix = text.slice(0, open.index);
   const suffix = text.slice(close.index + close[0].length);
-  const thenStart = open.index + open[0].length;
 
-  // Nhánh then: từ sau `{% if %}` tới `{% else %}` (hoặc `{% endif %}`).
-  const thenEnd = elseIdx === -1 ? close.index : tags[elseIdx].index;
-  const thenPart = text.slice(thenStart, thenEnd);
-  // Nhánh else: từ sau `{% else %}` tới `{% endif %}`. `else if` coi như then.
-  const branches = [thenPart];
-  if (elseIdx !== -1) {
-    const elseTag = tags[elseIdx];
-    branches.push(text.slice(elseTag.index + elseTag[0].length, close.index));
+  // Chia phần giữa `{% if %}` và `{% endif %}` thành từng nhánh tại mỗi ranh giới.
+  const branches = [];
+  let cursor = open.index + open[0].length;
+  for (const b of boundaries) {
+    branches.push(text.slice(cursor, tags[b].index));
+    cursor = tags[b].index + tags[b][0].length;
   }
+  branches.push(text.slice(cursor, close.index));
 
   const results = [];
   for (const branch of branches) {
@@ -99,8 +106,11 @@ function expandIfs(text) {
 /** Mọi class token (tĩnh) trong một template. */
 function templateClasses(source) {
   const out = new Map(); // class -> tổng số lần gặp
-  for (const m of source.matchAll(/class="([^"]*)"/g)) {
-    for (const variant of expandIfs(m[1])) {
+  for (const m of source.matchAll(/class="([^']*?|[^"]*)"/g)) {
+    // `{% block x %}…{% endblock %}` trong attribute: giá trị mặc định chính là
+    // nội dung khối, nên bỏ hai tag đó và giữ phần giữa.
+    const stripped = m[1].replace(/\{%-?\s*(block\b[^%]*|endblock)\s*-?%\}/g, '');
+    for (const variant of expandIfs(stripped)) {
       for (const token of variant.split(/\s+/)) {
         const t = token.trim();
         if (!t) continue;
