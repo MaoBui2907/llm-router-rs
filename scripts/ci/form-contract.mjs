@@ -12,14 +12,22 @@
  *   - bung khối `{% if %}` trong attribute thành từng biến thể (một form có
  *     `action="{% if is_new %}/providers{% else %}/providers/{{ id }}{% endif %}"`
  *     sinh 2 dòng, cả hai phải còn ở head mới);
+ *   - bung `{% if %}` trong **thân** form để field chỉ có ở một nhánh (ví dụ
+ *     input `delta` của nút ↑/↓ trong key pool) vẫn được tính;
  *   - `{{ … }}` → `<var>` để id động không tạo khác biệt giả;
  *   - attribute theo thứ tự cố định, `name=` sắp xếp theo alphabet.
+ *
+ * `name=` được đọc từ **thân** form (`input` / `select` / `textarea` / `button`),
+ * không phải từ thẻ `<form>`: trong toàn bộ `src/templates` không thẻ `<form>`
+ * nào có attribute `name=`, nên đọc thẻ mở sẽ khiến `names=[]` luôn rỗng và phép
+ * so thành vô nghĩa (đúng lỗi CTO bắt ở B2).
  *
  * Exit 0 = 0 khác biệt. Exit 1 = có khác biệt (in ra từng dòng trước/sau).
  */
 import { execFileSync } from 'node:child_process';
 
 const FIELDS = ['action', 'method'];
+const CONTROLS = /<(input|select|textarea|button)\b([^>]*)>/g;
 
 function expandIfs(text) {
   // Dùng lại logic của class-rules: bung `{% if %}…{% else %}…{% endif %}`.
@@ -60,20 +68,38 @@ function expandIfs(text) {
 
 function forms(html) {
   const out = [];
-  for (const m of html.matchAll(/<form\b([^>]*)>/g)) {
-    const raw = m[1];
-    const variants = [];
-    // Bung `{% if %}` nằm trong attribute rồi parse lại từng biến thể.
-    for (const attrText of expandIfs(raw)) {
-      const attrs = {};
-      for (const a of attrText.matchAll(/([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*"([^"]*)"/g)) {
-        attrs[a[1].toLowerCase()] = a[2].replace(/\{\{[^}]*\}\}/g, '<var>').trim();
-      }
-      variants.push(attrs);
+  // Lấy cả thân form; body có thể lồng `{% if %}` nhưng form thì không lồng nhau
+  // (đã kiểm 12 file template: depth luôn về 0, không form nào nằm trong form).
+  for (const m of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
+    const rawHead = m[1];
+    const body = m[2];
+    // Field của form = **hợp** các field trong mọi nhánh `{% if %}` của body.
+    // Bóc tag template thay vì bung nhánh: `settings/form.html` có 9 khối if
+    // lồng nhau, bung nhánh sẽ nổ 2^9 dòng giả. Hợp vẫn bắt được mọi thay đổi
+    // thật: đổi tên, thêm, hoặc bỏ một field ở bất kỳ nhánh nào đều đổi tập.
+    const flatBody = body.replace(/\{%[\s\S]*?%\}/g, '');
+    const names = [];
+    for (const c of flatBody.matchAll(CONTROLS)) {
+      const attrs = parseAttrs(c[2]);
+      // `name="{{ … }}"` vẫn ghi nhận dạng <var>, để đổi tên field là lộ ngay.
+      if ('name' in attrs && attrs.name !== '') names.push(`${c[1].toLowerCase()}:${attrs.name}`);
     }
-    out.push(variants);
+    // Bung `{% if %}` nằm trong attribute rồi parse lại từng biến thể.
+    for (const attrText of expandIfs(rawHead)) {
+      const attrs = parseAttrs(attrText);
+      const parts = FIELDS.map((f) => `${f}=${attrs[f] ?? '-'}`);
+      out.push(`${parts.join(' ')} names=[${names.sort().join(',')}]`);
+    }
   }
   return out;
+}
+
+function parseAttrs(text) {
+  const attrs = {};
+  for (const a of text.matchAll(/([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*"([^"]*)"/g)) {
+    attrs[a[1].toLowerCase()] = a[2].replace(/\{\{[^}]*\}\}/g, '<var>').trim();
+  }
+  return attrs;
 }
 
 function dump(revs, paths) {
@@ -86,15 +112,8 @@ function dump(revs, paths) {
       } catch {
         continue; // file không có ở rev này
       }
-      forms(text).forEach((variants, idx) => {
-        for (const attrs of variants) {
-          const parts = FIELDS.map((f) => `${f}=${attrs[f] ?? '-'}`);
-          const names = Object.keys(attrs)
-            .filter((k) => k === 'name' || k.startsWith('name'))
-            .map((k) => `${k}:${attrs[k]}`)
-            .sort();
-          rows.push(`${p} #${idx + 1} ${parts.join(' ')} names=[${names.join(',')}]`);
-        }
+      forms(text).forEach((row, idx) => {
+        rows.push(`${p} #${idx + 1} ${row}`);
       });
     }
   }
