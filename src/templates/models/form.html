@@ -201,7 +201,7 @@
     </div>
   {% else %}
     {% for t in targets %}
-    <form class="stack target-row" method="post" action="/models/{{ alias_id }}/targets/{{ t.row.id }}">
+    <form class="stack" method="post" action="/models/{{ alias_id }}/targets/{{ t.row.id }}">
       <input type="hidden" name="_csrf" value="{{ base.csrf }}">
       <div class="section-head">
         <div>
