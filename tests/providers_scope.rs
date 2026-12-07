@@ -208,11 +208,17 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
     // The list now shows a dash and the detail page no longer offers the tick.
     let list = browser.get("/providers").await;
     assert!(!list.body.contains("7d3e"), "no key hint left");
-    // HYP-399: the list is a card grid; an empty pool is still said in words
-    // rather than rendered as a `1 key` card (masked_key() owns that wording).
+    // HYP-399: the list is a card grid. Removing the last key turns the provider
+    // keyless, so the card must say that in words and must not still claim a
+    // pool — the wording comes from `masked_key()` / `auth_label()`.
     assert!(
-        list.body.contains("không có key khả dụng"),
-        "an empty pool is stated, not silently blank"
+        list.body.contains("không dùng key"),
+        "a provider whose pool emptied is labelled as keyless: {}",
+        list.body
+    );
+    assert!(
+        !list.body.contains("1 key"),
+        "the card must not still advertise the removed key"
     );
     let detail = browser.get(&format!("/providers/{id}")).await;
     assert!(!detail.body.contains("name=\"remove_key\""));

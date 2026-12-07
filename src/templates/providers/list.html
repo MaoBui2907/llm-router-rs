@@ -45,8 +45,10 @@
   {% for p in providers %}
   <li class="provider-card{% if !p.enabled() %} is-off{% endif %}">
     {#- The whole card is the link, painted as an overlay so the toggle form
-        and the two buttons inside stay clickable: a <form> may not be nested
-        inside an <a>, so the card cannot simply be wrapped in one. #}
+        and the two buttons inside stay clickable: a form element may not be
+        nested inside an anchor, so the card cannot simply be wrapped in one.
+        (Written without a literal form tag: `scripts/ci/form-contract.mjs`
+        scans template text for them.) #}
     <a class="provider-card-link" href="/providers/{{ p.id }}">
       <span class="sr-only">Cấu hình provider {{ p.display_name }}</span>
     </a>

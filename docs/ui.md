@@ -629,23 +629,101 @@ Bắt buộc giữ: `data-quota-banner`, chuỗi `<strong>1 client key</strong>`
 
 ### 6.3 `GET /providers` — `providers/list.html`
 
+Danh sách provider là **grid card**, không phải bảng (HYP-399). Bảng 8 cột cũ bị
+thay hoàn toàn; thứ tự thông tin trên card đọc từ trên xuống theo đúng thứ người
+vận hành cần: đây là upstream nào → nó trỏ đi đâu → pool key/alias còn sống
+không → bật hay tắt, và vào cấu hình ở đâu.
+
 ```
 PROVIDER                                                      [+ Thêm provider]
-7 provider · 2 tắt                    ← .lede
+9 provider đang hoạt động · archive không xoá lịch sử usage      ← .grid-summary
 
-┌ .table-wrap ───────────────────────────────────────────────────────────────────────┐
-│ PROVIDER          BASE URL                    KEY UPSTREAM  ALIAS BT  TRẠNG THÁI   │
-│ deepseek (main)   https://api.deepseek.com    …a91f         2         bật           │
-│   · header phụ: 0 ···························                          [Test][Sửa] │
-│ my-gateway        https://gw.local/v1         không dùng key 0        tắt   [Bật]   │
-└────────────────────────────────────────────────────────────────────────────────────┘
+┌ .provider-card ───────────────────────┐ ┌ .provider-card.is-off ───────────────┐
+│ ⌘  OpenRouter              (o) bật    │ │ ⌘  my-gateway            ( ) tắt      │
+│    openrouter                         │ │    my-gateway                        │
+│ https://openrouter.ai/api/v1          │ │ https://gw.local/v1                  │
+│ ────────────────────────────────────  │ │ ──────────────────────────────────── │
+│ Key upstream             1 key bearer │ │ Key upstream       không dùng key …  │
+│ Alias đang bật                       2 │ │ Alias đang bật                    0  │
+│ Header phụ  HTTP-Referer, X-Title     │ │ Header phụ                        —  │
+│ ────────────────────────────────────  │ │ ──────────────────────────────────── │
+│ [bật]  cập nhật 07/12 14:20           │ │ [tắt]  cập nhật 02/12 09:04          │
+│              [Test kết nối] [Archive] │ │              [Test kết nối] [Archive] │
+│ ┌ #probe-{id} role=status ──────────┐ │ │ ┌ #probe-{id} role=status ──────────┐ │
+└───────────────────────────────────────┘ └───────────────────────────────────────┘
 ```
 
-- `TRẠNG THÁI`: chỉ 2 giá trị `bật` (`badge ok`) / `tắt` (`badge neutral`). Badge `không dùng key` chuyển thành **chữ phụ trong cột tên** (`.cell-sub`) — nó là mô tả, không phải trạng thái. Đây là sửa lỗi "5 badge cùng tông".
-- Nút Test giữ nguyên `hx-post` / `hx-vals` / `hx-target` / `hx-swap`; vùng kết quả `#probe-{{ p.id }}` chuyển vào **dưới hàng**, full-width, style `.probe-result` — kết quả dài (`không lấy được danh sách model · …`) hiện đang nhét trong ô bảng làm hàng cao 3 dòng.
-- Badge nguy hiểm của probe: `presets.rs:557` assert `data-model-count=`, `:597` assert chuỗi `không lấy được danh sách model`. **`data-result` không test nào bắt** — giữ lại vì tiện debug, nhưng không được coi là hợp đồng.
-- `thiếu usage`: đã grep toàn bộ `tests/*.rs` — **không test nào assert** chuỗi này trên `/usage`. Nhưng nó vẫn phải giữ: nó là từ duy nhất phân biệt "upstream báo 0 token" với "upstream không trả `usage`" — bỏ chữ là mất nghĩa, không phải mất test. (CTO MAJOR-4 nêu đúng chỗ này: spec im lặng bỏ trong khi brief có nêu tên.)
-- Base URL: hiện đủ, `word-break` cho domain dài; hành động gom vào 1 ô bên phải, dùng `.button.tiny` — **bỏ** `confirm()` ở đây (xem 6.4).
+**Grid.** `.provider-grid` = `repeat(auto-fill, minmax(300px, 1fr))`, `gap`
+`--sp-4`; 1440px cho 4 cột, 1024px 3 cột, 768px 2 cột, ≤767px 1 cột (§7). Card
+là `<li>` trong `<ul class="provider-grid">` — không phải `<div>`, vì danh sách
+provider là một danh sách.
+
+**Thứ tự thông tin trên card** (không đổi thứ tự này khi sửa CSS):
+
+1. `.provider-card-head` — icon 32px (`aria-hidden`, trang trí) · `display_name`
+   (`--fs-17`, 650) · slug `.mono` `--fs-12` `--ink-3` · góc phải là toggle.
+2. `.provider-card-url` — `base_url` `.mono` `--fs-12` `--ink-2`,
+   `overflow-wrap: anywhere` + `word-break: break-all` cho domain dài.
+3. `.provider-card-meta` — `dl` 3 dòng nhãn-trái/giá-trị-phải:
+   `Key upstream` (`masked_key()` + `auth_label()`), `Alias đang bật`
+   (`live_aliases`), `Header phụ` (`header_names()`).
+4. `.provider-card-foot` — badge `bật`/`tắt` · `cập nhật <updated_display()>` ·
+   `Test kết nối` + `Archive` (wrap xuống dòng riêng khi hẹp).
+5. `#probe-{id}` — full-width dưới footer, `role="status"`, `.probe-result`.
+
+**Toggle là switch thật.** Một `<form method="post" action="/providers/{id}/toggle">`
++ `_csrf`, submit bằng `<button class="switch" aria-pressed="true|false"
+aria-label="Bật/tắt provider {name}">` chứa `.switch-track` (knob) và
+`.switch-label` (`bật`/`tắt`). Không JS, không checkbox ẩn nhãn. Trạng thái
+không bao giờ chỉ là màu: knob đổi vị trí **và** chữ đổi, `aria-pressed` nói cho
+screen reader, card đang tắt mang thêm `.provider-card.is-off` (hairline
+`dashed`). `:focus-visible` dùng ring chung của `app.css` — switch không được đặt
+`outline: none`.
+
+**Toàn card click được.** `<a class="provider-card-link" href="/providers/{id}">`
+rỗng, phủ bằng `.provider-card-link::after { position: absolute; inset: 0 }`
+trên `.provider-card { position: relative }`. Toggle và cụm nút nằm trên lớp
+`z-index: 1` để không bị phủ. **Không** bọc card trong `<a>`: card chứa `<form>`,
+và `<form>` trong `<a>` là HTML không hợp lệ. Link có `.sr-only` "Cấu hình
+provider …" nên screen reader vẫn đọc được đích.
+
+**Icon.** Macro `provider_icon(name)` trong `src/templates/providers/icons.html`,
+gọi bằng `{% call icons::provider_icon(p.name) %}` (askama 0.12 chỉ có
+`{% call %}` cho macro, không có `{{ macro() }}`). `match` theo slug: 4 preset ở
+`src/admin/providers.rs` (`deepseek`, `openrouter`, `commandcode`, `ollama`) +
+nhánh generic. Mọi icon là hình học tự vẽ, `stroke="currentColor"`,
+`width/height="32"`, `aria-hidden="true"`, `focusable="false"`; **không** logo
+thương hiệu, không wordmark, không asset copy từ repo nào, không CDN, không icon
+font.
+
+**Giữ nguyên hợp đồng** (đổi vỏ, không đổi hành vi): `POST /providers/{id}/toggle`
+(403 khi thiếu `_csrf`, 302 → `/providers?ok=provider_toggled`),
+`POST /providers/{id}/test` (`hx-post` + `hx-vals` `_csrf` + `hx-target="#probe-{id}"`
++ `hx-swap="innerHTML"`), `POST /providers/{id}/archive` (form + `confirm()`),
+mọi `name=`/`action=`/`method=`, `{{ base.csrf }}` trên trang, `data-model-count`
+và chuỗi `không lấy được danh sách model` trong vùng probe.
+
+**Không rò secret.** Card chỉ render `masked_key()` (số key trong pool), `auth_label()`
+(chữ), `header_names()` (tên header). Không plaintext key, không ciphertext `v1:`,
+không fingerprint, không giá trị header. Test pin: `tests/providers_list_grid.rs`.
+
+**Responsive.** ≥1200: 4 cột · 1024–1199: `auto-fill` cho 3 · 768–1023: 2 ·
+≤767: 1 cột full-width (`.provider-grid` được thêm vào nhóm `grid-template-columns: 1fr`
+của §7). Ở 360px: card 1 cột, không tràn ngang — `base_url` và slug wrap trong card,
+không có `min-width` cứng nào.
+
+**Trạng thái key trên card** (thay 3 cột `KEY UPSTREAM`/`HEADER PHỤ`/`ALIAS` của bảng):
+
+- `masked_key()` giữ nguyên nguồn: `—` khi provider keyless, `1 key`/`n key` khi có
+  pool, `không có key khả dụng` khi pool rỗng.
+- `auth_label()` in ngay sau, `--ink-3`, không phải badge: nó là mô tả, không phải
+  trạng thái (bài học "5 badge cùng tông" của design v2).
+- `TRẠNG THÁI` chỉ còn 2 giá trị `bật` (`badge ok`) / `tắt` (`badge neutral`), và
+  nay nằm cạnh switch — switch là control, badge là nhãn đọc nhanh.
+- Test vẫn `hx-post` vào `#probe-{id}` full-width dưới footer card, không nhét
+  trong ô bảng (kết quả dài `không lấy được danh sách model · …` từng làm hàng cao
+  3 dòng).
+- Base URL hiện đủ, wrap trong card; hành động gom về footer, `.button.tiny`.
 
 ### 6.4 `GET|POST /providers/{id}` — `providers/form.html`
 **Trường thật của form** (`providers/form.html`): Preset · Tên (slug) · Tên hiển thị · Base URL · Key upstream (+ ô "Xoá key") · Header phụ. Bật/tắt provider **không** ở form này — nằm ở `/providers`.
@@ -994,6 +1072,7 @@ Breakpoint: **1200 / 1024 / 768 / 480**. Hiện tại chỉ có 768/480 ⇒ kho�
 | `main` | 1400px | 100% − 32px | 100% − 24px | 100% − 24px | 100% − 20px |
 | `.stat-strip` | 4 cột | 4 cột | 2 cột | 2 cột | 1 cột (số chính `--fs-40` 40px → 30px) |
 | `.grid-2` / `.grid-3` | 2 / 3 cột | 2 / 2 cột | 1 cột | 1 cột | 1 cột |
+| `.provider-grid` (§6.3) | 4 cột | 3 cột | 2 cột | 1 cột | 1 cột |
 | Bảng | đủ cột | đủ cột | cuộn ngang trong `.table-scroll` | cuộn ngang | cuộn ngang + cột đầu sticky; bảng nào có dòng phụ dài ở cột đầu thì thêm `.table-sub-wrap` ⇒ `min-width: 190px` cho tới 768px (§7.1) |
 | `h1` | 24px | 24px | 24px | 24px | 21px (`--fs-24`) |
 | `.dl` | 2 cột (nếu container ≥520px) | 2 cột | 1 cột | 1 cột | 1 cột |

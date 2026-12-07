@@ -32,10 +32,20 @@ async fn the_provider_list_is_a_grid_of_cards_with_one_icon_each() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     harness
-        .create_provider(&mut browser, "openrouter", "https://openrouter.ai/api/v1", "sk-x")
+        .create_provider(
+            &mut browser,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "sk-x",
+        )
         .await;
     harness
-        .create_provider(&mut browser, "deepseek", "https://api.deepseek.com/v1", "sk-y")
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            "sk-y",
+        )
         .await;
     harness
         .create_provider(&mut browser, "my-gateway", "https://gw.local/v1", "sk-z")
@@ -116,7 +126,9 @@ async fn the_card_toggle_is_a_real_switch_that_flips_the_provider() {
     let page = browser.get("/providers").await;
     let card = card_block(&page.body, "openrouter").to_string();
     assert!(
-        card.contains(&format!("method=\"post\" action=\"/providers/{id}/toggle\"")),
+        card.contains(&format!(
+            "method=\"post\" action=\"/providers/{id}/toggle\""
+        )),
         "the toggle still posts to the same endpoint: {card}"
     );
     assert!(
@@ -157,10 +169,7 @@ async fn the_card_toggle_is_a_real_switch_that_flips_the_provider() {
         card.contains("aria-pressed=\"false\""),
         "the switch now reports off: {card}"
     );
-    assert!(
-        card.contains(">tắt<"),
-        "the word follows the state: {card}"
-    );
+    assert!(card.contains(">tắt<"), "the word follows the state: {card}");
     assert!(
         card.contains("class=\"provider-card is-off\""),
         "a switched-off card is distinguishable without reading the badge: {card}"
@@ -267,7 +276,10 @@ async fn a_card_shows_pool_size_alias_count_and_header_names_but_never_a_secret(
                 ("display_name", "openrouter"),
                 ("base_url", "https://openrouter.ai/api/v1"),
                 ("api_key", ""),
-                ("extra_headers", "HTTP-Referer: https://router.example.test\nX-Title: llm-router"),
+                (
+                    "extra_headers",
+                    "HTTP-Referer: https://router.example.test\nX-Title: llm-router",
+                ),
                 ("_csrf", &csrf),
             ],
         )
@@ -298,7 +310,7 @@ async fn a_card_shows_pool_size_alias_count_and_header_names_but_never_a_secret(
     for forbidden in [
         upstream_key.as_str(),
         "FIXTURE",
-        "v1:",     // ciphertext prefix
+        "v1:",                         // ciphertext prefix
         "https://router.example.test", // header *value*
         "ROUTER_MASTER_KEY",
         "fingerprint",
