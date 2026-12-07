@@ -4,17 +4,18 @@
 #
 # The whole tag scheme lives here — pure bash, no docker, no network, no git —
 # so it can be tested before `.github/workflows/cd.yml` ever runs. `cd.yml` is
-# triggered by `workflow_run`, which only fires for a workflow that exists on the
-# default branch, so post-merge is the first moment the workflow itself can be
-# exercised; everything decidable in advance has to be decided here.
+# triggered by `push` to `main` (or a `v*` tag), and GitHub reads the workflow
+# files from the pushed commit, so anything decidable in advance is decided and
+# tested here rather than in the workflow.
 #
 # The workflow computes the two git facts and passes them in:
 #   --on-main true|false    HEAD is exactly origin/main (tip of the main branch)
 #   --tag <name>            a tag that points at this exact commit (repeatable)
 # or, in one step, it hands the repository over and this script derives both:
 #   --git-dir <path>        `git -C <path>` resolves HEAD, origin/main and tags
-# `workflow_run.head_branch` is deliberately *not* used to tell a branch push
-# from a tag push: its semantics for tag runs are not reliable enough.
+# The branch name of the push is deliberately *not* used to decide "on main":
+# that is a fact about the commit graph, and a tag push at the tip of main must
+# still resolve as `on main` for the semver tag path.
 #
 # stdout, one KEY=value per line:
 #   image=ghcr.io/<owner>/<name>     lowercase, always

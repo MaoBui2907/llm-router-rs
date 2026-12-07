@@ -1,11 +1,14 @@
 //! The build-time inputs of the container image must actually be shipped.
 //!
-//! CI runs a `docker compose up` job (AC-4) and the first attempt at T2 failed
-//! it for a reason no unit test could see: `Dockerfile` copied `src` and
-//! `migrations` but not `askama.toml`, so inside the image askama fell back to
-//! `./templates` and `cargo build` died with
+//! The first attempt at T2 failed for a reason no unit test could see:
+//! `Dockerfile` copied `src` and `migrations` but not `askama.toml`, so inside
+//! the image askama fell back to `./templates` and `cargo build` died with
 //! `template "models/list.html" not found in directories ["/build/templates"]`.
 //! Building from `git archive` of the copied paths reproduces it exactly.
+//!
+//! Since HYP-402 no CI job runs `docker compose up` any more, so this test is
+//! the *only* automated guard left for the copy list — the real image build (and
+//! a manual `docker compose up` after deploy) is where a miss now surfaces.
 //!
 //! Docker is not available in every sandbox, so this test asserts the invariant
 //! that failure violated instead: every path the compiler reads at build time is
@@ -73,8 +76,8 @@ fn askama_config_ships_with_the_image() {
     );
     assert!(
         is_copied("askama.toml"),
-        "Dockerfile must COPY askama.toml into the builder stage, otherwise \
-         `docker compose up` fails with 'template \"models/list.html\" not found'. \
+        "Dockerfile must COPY askama.toml into the builder stage, otherwise the \
+         image build fails with 'template \"models/list.html\" not found'. \
          Copies found: {:?}",
         dockerfile_copies()
     );
