@@ -86,6 +86,9 @@ docker run --rm --entrypoint /bin/sh "$image" -c 'ls -l /app/.env /.env 2>/dev/n
   được. Bước 1 và 2 ở trên là bắt buộc trước khi coi một deploy là tốt.
 - **`git grep` secret scan không đọc trong image.** Nó chỉ đọc tree nguồn; phần "image có
   mang secret không" chỉ còn kiểm tay (bước 3).
+- **Image chỉ được push khi commit là tip của `main`** (hoặc mang tag `vX.Y.Z`). Một commit
+  rơi vào `main` mà không phải tip (ví dụ bị merge chồng liên tiếp) sẽ không sinh image;
+  đó là chủ ý (hàng đợi image tránh trùng lặp), tip hiện tại luôn có image.
 - **Phục hồi:** image lỗi đã push thì rollback bằng cách pin `sha-*` của commit trước
   (`ROUTER_IMAGE=…:sha-<12 hex>`); không cần xoá version vừa push, `prune` sẽ dọn.
 

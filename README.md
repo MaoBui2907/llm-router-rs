@@ -126,7 +126,7 @@ mỗi lần push chỉ để lại một image sẵn sàng để bạn pull về
 
 | Tag | Khi nào được tạo | Dùng để |
 |---|---|---|
-| `sha-<12 hex>` | mọi commit được push lên `main`, hoặc tag `vX.Y.Z` | **pin/rollback** — bất biến; label `org.opencontainers.image.revision` giữ full SHA |
+| `sha-<12 hex>` | commit **là tip của `main`** khi được push, hoặc tag `vX.Y.Z` trỏ vào nó | **pin/rollback** — bất biến; label `org.opencontainers.image.revision` giữ full SHA |
 | `main`, `latest` | commit đó là tip của `origin/main` | chạy bản mới nhất của main |
 | `X.Y.Z`, `X.Y` | push tag `vX.Y.Z` trỏ đúng commit đó | bản release; tag release **không** bao giờ nhận `latest` |
 

@@ -120,9 +120,9 @@ jobs:
             echo "IMAGE_TAGS"
           } >> "$GITHUB_OUTPUT"
 
-      # A tag that is not vX.Y.Z resolves to the sha-* tag only and is never
-      # pushed: a stray tag must not burn the 500 MB private-registry storage
-      # quota on an image nobody deploys.
+      # A tag that is not vX.Y.Z, or a commit that is not the tip of main,
+      # resolves to the sha-* tag only and is never pushed: a stray tag must not
+      # burn the 500 MB private-registry storage quota on an image nobody deploys.
       - name: not a release ref — nothing to push
         if: steps.tags.outputs.push != 'true'
         run: |
