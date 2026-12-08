@@ -803,12 +803,25 @@ async fn boot_on_an_existing_volume_snapshots_once_and_migrates_twice() {
         pool.close().await;
     }
 
-    // First boot with 0003 available: it must snapshot before migrating.
+    // First boot with 0003 available: it must snapshot before migrating. The
+    // migration list is the **embedded** one, not a literal: `0004` (HYP-406) now
+    // ships after it, and this test is about the snapshot, not about how many
+    // migrations exist.
     let pool = db::open_and_migrate(&path).await.expect("first boot");
-    assert_eq!(db::applied_migrations(&pool).await.unwrap(), vec![1, 2, 3]);
+    assert_eq!(
+        db::applied_migrations(&pool).await.unwrap(),
+        db::embedded_migration_versions()
+    );
     db::close(pool, std::time::Duration::from_secs(5)).await;
 
     let backup_dir = dir.path().join("backup");
+    // `0004` is also in `SNAPSHOT_MIGRATIONS`, so the same boot snapshots both
+    // versions; this test only asserts on 0003, which is what it is about.
+    assert_eq!(
+        db::snapshots(&backup_dir, 4).len(),
+        1,
+        "0004 cũng phải có snapshot trước khi migrate (HYP-406 AC-6)"
+    );
     let first = db::snapshots(&backup_dir, 3);
     assert_eq!(
         first.len(),
@@ -843,7 +856,7 @@ async fn boot_on_an_existing_volume_snapshots_once_and_migrates_twice() {
     let pool = db::open_and_migrate(&path).await.expect("second boot");
     assert_eq!(
         db::applied_migrations(&pool).await.unwrap(),
-        vec![1, 2, 3],
+        db::embedded_migration_versions(),
         "AC-1: booting twice is a no-op"
     );
     db::close(pool, std::time::Duration::from_secs(5)).await;
