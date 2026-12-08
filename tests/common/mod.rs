@@ -668,11 +668,40 @@ impl Harness {
             .expect("the provider row exists")
     }
 
-    /// Create a model alias pointing at `provider_id`.
+    /// Create a model alias pointing at `provider_id` (`plane='llm'`).
     #[allow(clippy::too_many_arguments)]
     pub async fn create_alias(
         &self,
         browser: &mut Browser,
+        alias: &str,
+        provider_id: i64,
+        upstream_model: &str,
+        price_in: i64,
+        price_cached_in: Option<i64>,
+        price_out: i64,
+    ) -> Reply {
+        self.create_alias_on(
+            browser,
+            "llm",
+            alias,
+            provider_id,
+            upstream_model,
+            price_in,
+            price_cached_in,
+            price_out,
+        )
+        .await
+    }
+
+    /// Create a model alias on an explicit plane (`llm` / `decision`, `0005`).
+    ///
+    /// The plane is a **form field** since HYP-412, so a decision alias is created
+    /// through the same page as an LLM one — there is no second flow.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_alias_on(
+        &self,
+        browser: &mut Browser,
+        plane: &str,
         alias: &str,
         provider_id: i64,
         upstream_model: &str,
@@ -690,7 +719,7 @@ impl Harness {
                 "/models",
                 &[
                     ("alias", alias),
-                    ("plane", "llm"),
+                    ("plane", plane),
                     ("provider_id", &provider_id),
                     ("upstream_model", upstream_model),
                     ("price_in", &price_in),
@@ -701,6 +730,52 @@ impl Harness {
                 ],
             )
             .await
+    }
+
+    /// Create a provider whose capability is exactly `capabilities`.
+    ///
+    /// `POST /providers` takes the two toggles plus the `capabilities_posted`
+    /// marker (`0005`, HYP-412): a body without the marker keeps the preset default,
+    /// which is right for old clients and wrong for a test that wants
+    /// "decision only" on a hand-written upstream.
+    pub async fn create_provider_with_capabilities(
+        &self,
+        browser: &mut Browser,
+        name: &str,
+        base_url: &str,
+        api_key: &str,
+        llm: bool,
+        decision: bool,
+    ) -> i64 {
+        let csrf = browser.csrf("/providers/new").await;
+        let llm_flag = if llm { "1" } else { "" };
+        let decision_flag = if decision { "1" } else { "" };
+        let reply = browser
+            .post_form(
+                "/providers",
+                &[
+                    ("name", name),
+                    ("display_name", name),
+                    ("base_url", base_url),
+                    ("api_key", api_key),
+                    ("extra_headers", ""),
+                    ("capabilities_posted", "1"),
+                    ("supports_llm", llm_flag),
+                    ("supports_decision", decision_flag),
+                    ("_csrf", &csrf),
+                ],
+            )
+            .await;
+        assert_eq!(
+            reply.status, 302,
+            "provider create (llm={llm}, decision={decision}): {}",
+            reply.body
+        );
+        sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1 ORDER BY id DESC LIMIT 1")
+            .bind(name)
+            .fetch_one(&self.state.pool)
+            .await
+            .expect("the provider row exists")
     }
 
     /// Current `quota_window` row of a key for the period kind that covers `now`.

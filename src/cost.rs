@@ -182,6 +182,44 @@ pub fn tokens_from_usage(value: &Value) -> Option<TokenUsage> {
     })
 }
 
+/// Extract `usage` from a **System One** response body (`POST /v1/systemone`).
+///
+/// The shape is not the OpenAI one (`https://verathos.ai/docs/api.md`):
+///
+/// ```json
+/// {"answers": {…}, "usage": {"input_tokens": 52}, "receipt": {…}}
+/// ```
+///
+/// * `prompt = usage.input_tokens` — the field the provider bills on
+///   ("Charged per answered request: usage.input_tokens times the model's price").
+/// * `completion = 0` — the plane has no output tokens at all. Not `None`: a
+///   reported input count **is** usage evidence, so the row is
+///   `usage_source='upstream'` with a real cost, never `'missing'`.
+/// * `cached = 0` — System One publishes no cached-input price; none of the
+///   supplier's gets the cached discount.
+///
+/// `image_tokens` is already **inside** `input_tokens` ("the images' part of
+/// input_tokens"), so adding it would double-charge the image part. It is read only
+/// to keep the invariant visible in code: the count billed is `input_tokens`, full
+/// stop.
+///
+/// Returns `None` when the body carries no usable `usage` — the caller then applies
+/// the **existing** convention (`usage_source='missing'`, NULL tokens, cost 0):
+/// tokens are never invented for a provider that did not report them.
+pub fn tokens_from_systemone_body(body: &[u8]) -> Option<TokenUsage> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let usage = value.get("usage")?.as_object()?;
+    let input = json_i64(usage.get("input_tokens"))?;
+    // `image_tokens` is a component of `input_tokens`, never an addition; it is
+    // validated only so a future field rename is caught by the tests below.
+    let _image = usage.get("image_tokens").and_then(json_i64_opt);
+    Some(TokenUsage {
+        prompt: input.clamp(0, MAX_TOKENS_PER_FIELD),
+        completion: 0,
+        cached: 0,
+    })
+}
+
 fn json_i64(value: Option<&Value>) -> Option<i64> {
     value.and_then(json_i64_opt)
 }

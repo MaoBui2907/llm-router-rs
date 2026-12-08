@@ -37,18 +37,44 @@ Router thêm vào response header của mình (không đụng body):
 
 **Usage của stream:** provider chỉ trả `usage` khi client tự đặt `stream_options.include_usage` — pass-through cấm router tự thêm field đó. Thiếu `usage` ⇒ `usage_log` có `prompt/completion/cached_tokens = NULL`, `cost_micro_usd = 0`, `usage_source='missing'`; dashboard đếm `requests_missing_usage` (view `v_usage_daily`) và hiện badge "thiếu usage". Không ước lượng bằng tokenizer.
 
+### `POST /v1/systemone`
+
+Plane **decision** — cùng một engine với `/v1/chat/completions` (HYP-408, HYP-413). HYP-413 stage 2: route, gate, key pool, retry, quota, `usage_log` là **của chat**; chỉ khác hai thứ — đường dẫn upstream và cách đọc `usage`.
+
+- Body: `state` + `questions` (Verathos System One), `model` = **alias** của plane `decision`. Router patch **duy nhất** giá trị `model` thành `model_alias_target.upstream_model` rồi forward **nguyên byte phần còn lại** (`state`, `questions`, `images`, thứ tự key, dạng số, escape unicode — xem `tests/systemone.rs::ac2_the_upstream_body_differs_from_the_client_body_only_in_model`). Alias và upstream model trùng tên ⇒ **không** patch gì, forward y nguyên. Body không patch được (ví dụ `model` không phải string) ⇒ forward nguyên văn + `tracing::warn`, **không** trả lỗi — upstream sẽ là bên từ chối.
+- Upstream: `POST {provider.base_url}/systemone` (preset `verathos` đã có `base_url=https://verathos.ai/v1`), chọn theo `plane` của target — **không** branch theo `preset_slug`.
+- `POST /systemone` (không `/v1`) → `308` sang `/v1/systemone`; body chỉ được parse **một lần**, bởi handler thật.
+- `stream` không tồn tại ở plane này: `"stream": true` bị bỏ qua (không forward SSE), response luôn buffered.
+- Gate y hệt chat, cùng thứ tự: `401` → `429` (rpm) → `413`/`400` → `404`/`400 plane_mismatch`/`403` → quota → upstream → settle → `usage_log`. `MAX_BODY_BYTES = 10 MB` dùng chung.
+- Alias của plane `llm` gọi `/v1/systemone` (và ngược lại) → **`400 plane_mismatch`**, **không** gọi upstream lần nào, **không** fallback sang plane kia. Đây là lý do `plane` phải là dữ liệu đã lưu (`model_alias.plane`), không phải suy ra từ route.
+- `usage`: System One trả `usage.input_tokens` (đã bao gồm token của `images`) và **không** có completion token ⇒ `prompt_tokens = input_tokens`, `completion_tokens = 0`, `cached_tokens = 0`, `usage_source='upstream'`; giá tính theo `price_in` (ceil micro-USD, request 1 token vẫn tốn ≥ 1 micro-USD). Không có `usage` ⇒ giữ đúng quy ước cũ: token `NULL`, `cost_micro_usd = 0`, `usage_source='missing'`.
+- Một request khách = **một** dòng `usage_log`, dù retry bao nhiêu lần; `attempt_count`/`attempt_trail` như chat.
+
+```bash
+curl -s http://localhost:8080/v1/systemone \
+  -H "Authorization: Bearer $ROUTER_CLIENT_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"d3-mini","state":"Khách đòi hoàn tiền…","questions":{"team":{"type":"choice","criteria":{"billing":"refunds","technical":"bugs"}}}}'
+```
+
+Response là body của Verathos, nguyên văn (`answers`, `usage`, `receipt` — kể cả `receipt.signature`; router không xác minh chữ ký, việc đó thuộc caller). Ngoài ra router thêm các header `x-request-id`/`x-ratelimit-*`/`x-quota-*` như chat.
+
 ### `GET /v1/models`
 
 Trả các alias đang bật (provider live). Shape giống OpenAI:
 
 ```json
 {"object":"list","data":[
-  {"id":"ds-flash","object":"model","owned_by":"deepseek","context_window":65536},
-  {"id":"ds-pro","object":"model","owned_by":"deepseek","context_window":65536}
+  {"id":"ds-flash","object":"model","owned_by":"deepseek","context_window":65536,"plane":"llm"},
+  {"id":"ds-pro","object":"model","owned_by":"deepseek","context_window":65536,"plane":"llm"}
 ]}
 ```
 
-Alias bị tắt/archived hoặc provider bị tắt → không xuất hiện. `owned_by` = `provider.name`. Khi alias có nhiều target (`docs/routing.md §3`), `owned_by`/`context_window` lấy theo target live có `(priority, id)` nhỏ nhất — shape response **không** đổi, không thêm field (client OpenAI-compatible có thể strict).
+Alias bị tắt/archived hoặc provider bị tắt → không xuất hiện. `owned_by` = `provider.name`. Khi alias có nhiều target (`docs/routing.md §3`), `owned_by`/`context_window` lấy theo target live có `(priority, id)` nhỏ nhất.
+
+`plane` (HYP-413) là **trường mới** so với bản trước: giá trị `llm` hoặc `decision`, đúng bằng `model_alias.plane` của dòng đó. Client OpenAI-compatible strict có thể bỏ qua trường lạ; client nào reject unknown field thì đây là thay đổi cần biết.
+
+Query `?plane=` (HYP-413): mặc định `llm` (giữ đúng danh mục chat cũ). `?plane=decision` trả danh mục System One — cùng shape, chỉ khác nguồn (alias plane `decision` + provider `supports_decision=1`). Giá trị khác `llm`/`decision` → **`400 invalid_request`** kèm message `unknown plane …`, **không** trả danh sách rỗng (rỗng trông giống "chưa cấu hình gì").
 
 ### `GET /healthz`, `GET /readyz`
 
@@ -117,6 +143,8 @@ Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):
 | 403 | `provider_disabled` | `permission_error` | provider/alias bị tắt |
 | 404 | `model_not_found` | `invalid_request_error` | alias không tồn tại/archived |
 | 404 | `endpoint_not_supported` | `invalid_request_error` | gọi một endpoint chưa triển khai (`/v1/embeddings`, `/v1/responses`, `/v1/completions`, `/v2/chat/completions`); **không** ghi `usage_log` vì request chưa được admit |
+| 400 | `plane_mismatch` | `invalid_request_error` | alias tồn tại nhưng ở **plane khác** (`llm` gọi vào `/v1/systemone`, `decision` gọi vào `/v1/chat/completions`). Message nêu plane thật của alias. **Không** gọi upstream, **không** fallback chéo plane; có ghi `usage_log` (`outcome='client_error'`, `cost=0`, `alias=NULL` vì chưa resolve được target) |
+| 400 | `invalid_request` (`unknown plane …`) | `invalid_request_error` | `GET /v1/models?plane=` nhận giá trị ngoài `llm`/`decision` |
 | 413 | `payload_too_large` | `invalid_request_error` | body > 10 MB |
 | 429 | `quota_exceeded` | `insufficient_quota` | `used_micro_usd >= quota_limit_micro_usd`; thêm `x-quota-*` |
 | 429 | `rate_limited` | `rate_limit_error` | vượt `rpm_limit`; có `retry-after` |

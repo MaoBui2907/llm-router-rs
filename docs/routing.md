@@ -39,7 +39,8 @@ client  --model="ds-flash"-->  ALIAS (model_alias)
                               KEY (provider_key)  = 1 upstream credential
                                  │  cooldown_until / backoff_level / last_used_at
                                  ▼
-                              upstream  {base_url}/chat/completions
+              upstream  {base_url}/chat/completions   (plane=llm)
+                        {base_url}/systemone          (plane=decision)
 ```
 
 Thuật ngữ dùng trong toàn bộ tài liệu:
@@ -47,7 +48,7 @@ Thuật ngữ dùng trong toàn bộ tài liệu:
 | Thuật ngữ | Nghĩa |
 |---|---|
 | **alias** | Chuỗi client gửi ở `body.model`. Unique trong các hàng live **theo `(alias, plane)`** từ `0005` — hai alias cùng tên khác plane là hợp lệ |
-| **plane** | Mặt phẳng của alias: `llm` (`/v1/chat/completions`) hoặc `decision` (`/v1/systemone`, stage 2). Alias chỉ trỏ provider phục vụ đúng plane đó (`0005`) |
+| **plane** | Mặt phẳng của alias: `llm` (`/v1/chat/completions`) hoặc `decision` (`/v1/systemone`, stage 2). Alias chỉ trỏ provider phục vụ đúng plane đó (`0005`). Plane là **dữ liệu đã lưu**, không suy ra từ route — nhờ vậy một request chéo plane bị từ chối (`400 plane_mismatch`) thay vì âm thầm đi sai đường |
 | **target** | Một cặp `(provider, upstream_model)` + giá riêng, thuộc 1 alias |
 | **key** | Một upstream credential thuộc 1 provider (key pool) |
 | **attempt** | Một lần gọi HTTP tới `(target, key)`. Một request khách = 1..`ROUTER_MAX_ATTEMPTS` attempt |
