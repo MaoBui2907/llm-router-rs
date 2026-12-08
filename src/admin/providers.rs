@@ -3245,7 +3245,10 @@ mod tests {
         // HYP-409: `openrouter` serves **both** planes — `/api/v1/systemone` is a
         // real POST-only route (401 behind auth, 404 for a garbage path) — but no
         // model in `/models` advertises it, so it seeds no decision model hint.
-        assert_eq!(preset_by_slug("openrouter").capabilities, Capabilities::BOTH);
+        assert_eq!(
+            preset_by_slug("openrouter").capabilities,
+            Capabilities::BOTH
+        );
         for other in PRESETS
             .iter()
             .filter(|p| p.slug != "verathos" && p.slug != "openrouter")

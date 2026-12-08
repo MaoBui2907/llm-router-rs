@@ -288,7 +288,10 @@ fn capability_boxes(html: &str) -> (bool, bool) {
         let end = tag.find('>').expect("the input tag closes");
         tag[..end].contains("checked")
     }
-    (checked(html, "supports_llm_on"), checked(html, "supports_decision_on"))
+    (
+        checked(html, "supports_llm_on"),
+        checked(html, "supports_decision_on"),
+    )
 }
 
 /// AC G1: the OpenRouter preset pre-fills **both** planes.

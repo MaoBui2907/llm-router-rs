@@ -150,8 +150,7 @@ Quy tắc lọc (mọi preset): nếu response model có `supported_endpoints` t
 08/12/2026), **không** phải `supported_endpoints` mà code đọc. Hai field khác nhau: OpenRouter **không** trả
 `supported_endpoints`, nên `provider_models::supports_chat` không thấy danh sách nào ⇒ giữ tất cả. Hành vi
 đúng, nhưng lý do là *tên field khác*, **không** phải "upstream không trả field endpoint" — đọc `endpoints`
-là chỗ dễ tưởng nhầm nhất khi đi tìm model decision (§2). DeepSeek thì đúng là không trả field nào trong hai
-field đó. Cùng một hàm (`provider_models::supports_chat`) dùng cho cả danh sách id lẫn bảng model, nên hai
+là chỗ dễ tưởng nhầm nhất khi đi tìm model decision (§2). Cùng một hàm (`provider_models::supports_chat`) dùng cho cả danh sách id lẫn bảng model, nên hai
 đường không thể lệch nhau.
 
 Bằng chứng (02/12/2026, `GET .../provider/v1/models`): 107 model, 95 có `/chat/completions`; 12 model
