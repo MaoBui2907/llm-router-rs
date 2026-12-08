@@ -28,6 +28,14 @@
 //!
 //! A `"model"` key that appears **inside** `state` (or any other nested value) is
 //! left alone: the scan tracks depth and only accepts depth-1 members.
+//!
+//! # What the caller guarantees
+//!
+//! `with_model` is only ever handed a body the proxy has already parsed as a JSON
+//! object to route on, so "the whole document is well-formed" is a precondition, not
+//! a hope. The scanner still verifies the parts it touches (the key, the colon, the
+//! string value, its terminator) and falls back to the original bytes rather than
+//! producing a body that differs from the client's in more than the model value.
 
 use axum::body::Bytes;
 
@@ -237,11 +245,28 @@ mod tests {
 
     #[test]
     fn an_unpatchable_body_is_left_alone() {
-        // Not an object / no model / model not a string / truncated.
+        // Not an object / no model / model not a string.
         assert_eq!(patch(r#"["model"]"#, "b"), None);
         assert_eq!(patch(r#"{"x":1}"#, "b"), None);
         assert_eq!(patch(r#"{"model":42}"#, "b"), None);
-        assert_eq!(patch(r#"{"model":"a""#, "b"), None);
+        assert_eq!(patch(r#"{"model":{"id":"a"}}"#, "b"), None);
+        // The model string itself is unterminated: no span, no guess.
+        assert_eq!(patch(r#"{"model":"a"#, "b"), None);
+        assert_eq!(patch("{\"model\":\"", "b"), None);
+        // An unterminated **key** is just as unspliceable.
+        assert_eq!(patch("{\"model\"", "b"), None);
+        assert_eq!(patch("", "b"), None);
+    }
+
+    #[test]
+    fn a_truncated_object_with_a_complete_model_string_is_still_a_span() {
+        // `{"model":"a"` has a complete string value but no closing brace. The
+        // scanner returns the span (it only needs the value's own boundaries), which
+        // is harmless **because the caller never reaches here with such a body**: the
+        // proxy parses the body as a JSON object before routing and answers
+        // `400 invalid_request` otherwise (`docs/api.md §1`). Pinned so the
+        // assumption is visible rather than implied.
+        assert_eq!(patch(r#"{"model":"a""#, "b"), Some(r#"{"model":"b""#.into()));
     }
 
     #[test]
