@@ -282,3 +282,4 @@ multica issue wakeup create <issue-id> --until-pr checks --expires-in 6h
 
 Ngoại lệ duy nhất: khi comment/AC **yêu cầu rõ** kết quả CI trong cùng turn, gom thành **một**
 lệnh blocking (`gh pr checks <pr> --watch`) thay vì nhiều vòng poll.
+
