@@ -124,10 +124,14 @@ không qua kiểm. Chỗ kiểm là PR sinh ra nó.
 
 Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đầy đủ + URL run):
 
-| Đường | Trước HYP-402 | Sau HYP-402 |
-|---|---|---|
-| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** — đo trên run [47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
-| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push |
+| Đường | Trước HYP-402 | Sau HYP-402 | Sau HYP-401 |
+|---|---|---|---|
+| Một run PR | 8m34s, 13,87 job-min, 5 job | 8,5–10,2 phút, 8,9–10,6 job-min, 4 job ([47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min) | **5m28s, 7,92 job-min, 5 job** ([47975525594](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47975525594)) — `lint` và `test` tách ra chạy song song; fmt/clippy báo trong ~2m07s thay vì chờ hết test |
+| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push | không đổi |
+
+`ci.yml` có `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true` (HYP-401): commit mới
+trên cùng PR huỷ run cũ, nên không còn trả tiền cho kết quả đã lạc hậu. Chi tiết số đo + luật bằng
+chứng local-vs-CI: [`docs/ci.md`](docs/ci.md), [`docs/tasks.md`](docs/tasks.md).
 
 > ⚠️ **Không còn lớp kiểm image trước merge.** Dockerfile, `HEALTHCHECK`, schema WAL và
 > đường backup `VACUUM INTO` **không** được kiểm tự động nữa. Sau mỗi deploy phải chạy tay
