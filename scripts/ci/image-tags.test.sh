@@ -2,16 +2,15 @@
 #
 # Tests for `scripts/ci/image-tags.sh` (HYP-327 AC-4).
 #
-# These run in the CI job `workflows` *and* locally, before `.github/workflows/
-# cd.yml` can run at all (`workflow_run` only triggers for a workflow that
-# exists on the default branch). They need bash and git only: no docker, no
-# network, no registry.
+# These run in the CI job `workflows` *and* locally, on every pull request. They
+# need bash and git only: no docker, no network, no registry.
 #
 # Two halves:
 #   1. the tag scheme itself, through its explicit interface (--on-main/--tag);
 #   2. `--git-dir`, the mode `cd.yml` actually uses, against a throwaway
 #      repository: annotated tags, tags pointing at another commit, a missing
-#      origin/main. That is the half that cannot be exercised post-merge.
+#      origin/main. That is the half whose edge cases are expensive to hit by
+#      accident in a real release tag.
 #
 #   bash scripts/ci/image-tags.test.sh
 #   → "ok" lines + a summary, exit 0 when every case passed, exit 1 otherwise.

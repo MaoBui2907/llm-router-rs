@@ -16,6 +16,7 @@ Router OpenAI-compatible tự kiểm soát: đúng model, đúng giá, **không 
 | [`migrations/0001_init.sql`](migrations/0001_init.sql) | DDL thực thi được cho 8 bảng + 1 view |
 | [`docs/api.md`](docs/api.md) | Endpoint proxy + admin, mã lỗi, header rate-limit/quota |
 | [`docs/tasks.md`](docs/tasks.md) | Phân rã task T1→T7 với acceptance criteria kiểm chứng được |
+| [`docs/ci.md`](docs/ci.md) | CI/CD: cái gì được kiểm ở đâu, lớp kiểm đã bỏ và cách kiểm tay thay thế |
 
 ## Phạm vi MVP
 
@@ -110,20 +111,39 @@ node --test scripts/issue-gate.test.mjs                              # test (ch�
 
 ## Deploy từ GHCR
 
-Mỗi lần CI xanh trên `main`, workflow `.github/workflows/cd.yml` build và push image lên
-`ghcr.io/maobui2907/llm-router-rs`. Đây **không** phải auto-deploy: không SSH, không secret deploy —
+Mỗi lần push lên `main`, workflow `.github/workflows/cd.yml` build và push image lên
+`ghcr.io/maobui2907/llm-router-rs`. Đó là **toàn bộ** việc nó làm: không test, không
+`docker compose up`, không smoke image — cổng kiểm nằm ở PR (`ci.yml`), xem
+[`docs/ci.md`](docs/ci.md). Đây **không** phải auto-deploy: không SSH, không secret deploy —
 mỗi lần push chỉ để lại một image sẵn sàng để bạn pull về bằng tay.
+
+**Một lần merge vào `main` = đúng một run `cd.yml`** (2 job: `publish` + `prune`, ≈2,5 phút,
+≈2,4 job-min). `ci.yml` chỉ có trigger `pull_request`, nên merge không chạy lại fmt/clippy/test.
+Hệ quả: **không có gate nào chạy trên `main`** — commit push thẳng lên `main` được publish mà
+không qua kiểm. Chỗ kiểm là PR sinh ra nó.
+
+Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đầy đủ + URL run):
+
+| Đường | Trước HYP-402 | Sau HYP-402 |
+|---|---|---|
+| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** — đo trên run [47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
+| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push |
+
+> ⚠️ **Không còn lớp kiểm image trước merge.** Dockerfile, `HEALTHCHECK`, schema WAL và
+> đường backup `VACUUM INTO` **không** được kiểm tự động nữa. Sau mỗi deploy phải chạy tay
+> 3 bước trong [`docs/ci.md § Lớp kiểm đã bỏ`](docs/ci.md) — boot + healthcheck, schema/WAL/backup,
+> và kiểm image không mang secret.
 
 ### Tag scheme
 
 | Tag | Khi nào được tạo | Dùng để |
 |---|---|---|
-| `sha-<12 hex>` | mọi commit có CI xanh trên chính repo này | **pin/rollback** — bất biến; label `org.opencontainers.image.revision` giữ full SHA |
+| `sha-<12 hex>` | commit **là tip của `main`** khi được push, hoặc tag `vX.Y.Z` trỏ vào nó | **pin/rollback** — bất biến; label `org.opencontainers.image.revision` giữ full SHA |
 | `main`, `latest` | commit đó là tip của `origin/main` | chạy bản mới nhất của main |
 | `X.Y.Z`, `X.Y` | push tag `vX.Y.Z` trỏ đúng commit đó | bản release; tag release **không** bao giờ nhận `latest` |
 
-Push lên nhánh khác `main`, hoặc tag không phải `vX.Y.Z` (`v1.2`, `vtest`): chỉ sinh tag
-`sha-*` và **không push** — tránh đốt quota storage 500 MB của GHCR private.
+Tag không phải `vX.Y.Z` (`v1.2`, `vtest`): chỉ sinh tag `sha-*` và **không push** — tránh đốt
+quota storage 500 MB của GHCR private. Push lên nhánh khác `main` không tạo run `cd.yml` nào.
 
 ### Pull trên host
 
@@ -262,22 +282,22 @@ PAT trả **403** — PAT không dùng trực tiếp được với ghcr.io).
 ### Mức bằng chứng của từng nhánh (đọc trước khi tin)
 
 Pipeline này chạy thật, nhưng **không phải mọi nhánh đều đã được chứng kiến trên GitHub**. Ghi rõ
-ở đây để không ai phải suy đoán:
+ở đây để không ai phải suy đoán. **Toàn bộ bảng dưới đo trên pipeline cũ** (`workflow_run`,
+job `smoke`, `cargo build --release`) — giữ lại làm lịch sử, không phải mô tả CI hiện tại.
 
 | Nhánh | Mức bằng chứng | Chi tiết |
 |---|---|---|
-| Push `main` xanh ⇒ push image | **Đã kiểm, thật** | CD run [47075165775](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47075165775): 3 job xanh, image `sha-49d2b7cf5016` + `main` + `latest` |
-| CI đỏ ⇒ **không** push | **Đã kiểm, thật** | CI run [47078073363](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47078073363) `conclusion=failure` trên nhánh thử ⇒ CD run [47079016506](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47079016506) có được tạo nhưng **toàn bộ 3 job `skipped`**, `version_count` của package giữ nguyên 1. Không phải suy luận từ `cd.yml:48-50` |
-| Tag `vX.Y.Z` ⇒ `X.Y.Z` + `X.Y`, **không** `latest` | **Đã kiểm, thật** (tag thử đã xoá) | Tag thử `v0.0.1` trên `49efd86`, CI run [47080359781](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47080359781) xanh ⇒ CD run [47081875771](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47081875771) push đúng `0.0.1` + `0.0` + `sha-49efd860d2f0`, **không** có `main`/`latest`. Tag `v0.0.1` và version image thử đã được xoá; registry trở lại đúng 1 version |
-| PR (kể cả từ fork) ⇒ không publish | **Đã kiểm, một phần** | CD chỉ fire `workflow_run` với `event == 'push'`; 14 run CI `pull_request` trong lịch sử **không** sinh CD run nào. Chưa dựng PR từ **fork** thật để thấy nó bị chặn |
+| Push `main` xanh ⇒ push image | **Đã kiểm, thật** (pipeline cũ) | CD run [47075165775](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47075165775): 3 job xanh, image `sha-49d2b7cf5016` + `main` + `latest` |
+| CI đỏ ⇒ **không** push | **Đã kiểm, thật** (pipeline cũ) | CI run [47078073363](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47078073363) `conclusion=failure` trên nhánh thử ⇒ CD run [47079016506](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47079016506) có được tạo nhưng **toàn bộ job `skipped`**, `version_count` của package giữ nguyên 1 |
+| Tag `vX.Y.Z` ⇒ `X.Y.Z` + `X.Y`, **không** `latest` | **Đã kiểm, thật** (pipeline cũ, tag thử đã xoá) | Tag thử `v0.0.1` trên `49efd86`, CI run [47080359781](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47080359781) xanh ⇒ CD run [47081875771](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47081875771) push đúng `0.0.1` + `0.0` + `sha-49efd860d2f0`, **không** có `main`/`latest`. Tag `v0.0.1` và version image thử đã được xoá; registry trở lại đúng 1 version |
+| PR (kể cả từ fork) ⇒ không publish | **Đã kiểm, một phần** | `cd.yml` không có trigger `pull_request`, nên một PR **không** tạo run CD nào (cấu trúc, không phải suy luận). Chưa dựng PR từ **fork** thật |
 | PR merge ⇒ image tự deploy | **Không có, theo chủ ý** | Không auto-deploy, không SSH, không secret deploy |
 
 Một điều kiện **chưa** kiểm được và sẽ tự kiểm ở lần đầu tiên: tag `vX.Y.Z` phải trỏ vào commit
-**đã có** trigger `tags: ["v*"]` trong `ci.yml` (tức commit từ `49efd86` trở đi). Tag trỏ vào commit
-cũ hơn sẽ **không chạy CI nào**, nên CD cũng không fire — đó là hành vi của GitHub (dùng đúng file
-workflow tại commit được tag), không phải lỗi trong `cd.yml`. Lần tag release đầu tiên hãy kiểm
-đúng 3 điều: CD run tồn tại, log `resolve image tags` có `tag=X.Y.Z` + `tag=X.Y`, và **không** có
-`tag=latest`.
+**đã có** trigger `tags: ["v*"]`. Tag trỏ vào commit cũ hơn sẽ **không** chạy workflow nào —
+đó là hành vi của GitHub (dùng đúng file workflow tại commit được tag), không phải lỗi trong
+`cd.yml`. Lần tag release đầu tiên hãy kiểm đúng 3 điều: run CD tồn tại, log `resolve image tags`
+có `tag=X.Y.Z` + `tag=X.Y`, và **không** có `tag=latest`.
 
 > **Trung thực về độ chín:** image build từ `main` là **bản dev**, chưa phải bản production. Nó
 > chỉ thành bản production khi T7 (QA gate end-to-end) xong. Dùng cho môi trường thử nghiệm thì

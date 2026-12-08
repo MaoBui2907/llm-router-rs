@@ -1,20 +1,28 @@
 name: CD
 
-# Build and push the container image to GHCR — but only for a commit whose CI run
-# in *this* repository succeeded. This workflow never re-runs the checks: it
-# depends on the CI run, which is the real gate (HYP-327 D1).
+# Build and push the container image to GHCR on a push to `main` (or a release
+# tag). This is the whole post-merge pipeline: no tests, no `docker compose up`,
+# no smoke run — push is the deliverable, and the pre-merge gate lives in
+# `ci.yml` (HYP-402).
 #
-# `workflow_run` is what makes that a structural dependency instead of a copy of
-# the CI steps: a pull request run (including one from a fork) and a fork push
-# are excluded by the conditions on the `publish` job below, not by convention.
-# It also means this file only takes effect once it is on the default branch.
+# Why `push` and not the previous `workflow_run`: CI no longer runs on every
+# branch push, so a `workflow_run` trigger had no run to attach to. `push` is
+# also the honest description of the contract — the image is built from the tree
+# that was pushed, by the workflow files at that commit.
+#
+# The cost, stated plainly (details and manual checks in `docs/ci.md`): nothing
+# verifies the built image, its HEALTHCHECK, the WAL schema or the `VACUUM INTO`
+# backup path before this job publishes it. A broken Dockerfile is discovered
+# here, after the merge — the build failing is the signal.
 #
 # No manual re-run trigger on purpose: rolling back pins an existing `sha-*`
 # tag, it does not re-publish anything.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
+  push:
+    branches: [main]
+    # A tag push does not match `branches`, so release tags need their own line.
+    # `image-tags.sh` turns a `vX.Y.Z` pointer into the semver tags.
+    tags: ["v*"]
 
 # Least privilege: read the tree, write packages. `GITHUB_TOKEN` is the only
 # credential — no PAT, no stored secret.
@@ -22,10 +30,10 @@ permissions:
   contents: read
   packages: write
 
-# One publish per commit: a re-run of CI, or a tag pushed at a commit already
-# built, must not race the previous run's tags in the same package.
+# One publish per commit: a tag pushed at a commit already built must not race
+# the previous run's tags in the same package.
 concurrency:
-  group: cd-${{ github.event.workflow_run.head_sha }}
+  group: cd-${{ github.sha }}
   cancel-in-progress: false
 
 env:
@@ -38,16 +46,6 @@ jobs:
     name: build + push (GHCR)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # All of the gate, in one place:
-    #  - the CI run concluded successfully (a red or cancelled run publishes nothing),
-    #  - it was a push, so a pull_request run — including any fork PR — never
-    #    reaches a registry write,
-    #  - the pushed head came from this repository, not a fork,
-    #  - the checkout below is pinned to the exact SHA CI validated.
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
     outputs:
       image: ${{ steps.tags.outputs.image }}
       tags: ${{ steps.tags.outputs.tags }}
@@ -59,30 +57,30 @@ jobs:
       # `.git/config` — the job only needs `GITHUB_TOKEN` for the registry.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       # Resolve the image reference and tag set. The decision lives in
       # `scripts/ci/image-tags.sh` — the same script the CI job `workflows`
-      # tests — so what gets pushed is what was tested before the merge. The
-      # tag/`on main` resolution is in there too, on purpose: `git tag
+      # tests on every PR — so what gets pushed is what was tested before the
+      # merge. The tag/`on main` resolution is in there too, on purpose: `git tag
       # --points-at` alone does not list annotated tags on every git version,
       # which is a bug that would only surface when a release tag was pushed.
       - name: resolve image tags
         id: tags
         env:
           REPO: ${{ github.repository }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.sha }}
+          RUN_REF: ${{ github.ref_name }}
           BASE_BRANCH: main
         run: |
           set -euo pipefail
 
-          # The checkout must be the commit CI validated, byte for byte.
+          # The checkout must be the pushed commit, byte for byte.
           head="$(git rev-parse HEAD)"
           if [ "$head" != "$SHA" ]; then
-            echo "::error::HEAD ($head) is not the CI head SHA ($SHA)"
+            echo "::error::HEAD ($head) is not the pushed SHA ($SHA)"
             exit 1
           fi
 
@@ -97,11 +95,10 @@ jobs:
           git rev-parse --verify --quiet "refs/remotes/origin/${BASE_BRANCH}" >/dev/null \
             || { echo "::error::refs/remotes/origin/${BASE_BRANCH} is missing after checkout; refusing to guess on-main"; exit 1; }
 
-          # "Tip of main" is a fact about the commit graph. `workflow_run.
-          # head_branch` is deliberately not used to tell a branch push from a
-          # tag push: its value for tag runs is not reliable enough to key a
-          # moving tag on. It is logged only.
-          echo "head=$head run_branch=${RUN_BRANCH}"
+          # "Tip of main" is a fact about the commit graph, resolved inside
+          # `image-tags.sh` from the checkout itself — a branch name is not used
+          # to decide it. The ref is logged only.
+          echo "head=$head ref=${RUN_REF}"
 
           bash scripts/ci/image-tags.sh \
             --repo "$REPO" --sha "$SHA" --git-dir "$PWD" | tee tags.txt
@@ -123,9 +120,9 @@ jobs:
             echo "IMAGE_TAGS"
           } >> "$GITHUB_OUTPUT"
 
-      # A branch that is not main, or a tag that is not vX.Y.Z, resolves to the
-      # sha-* tag only and is never pushed: a stray push must not burn the
-      # 500 MB private-registry storage quota on images nobody deploys.
+      # A tag that is not vX.Y.Z, or a commit that is not the tip of main,
+      # resolves to the sha-* tag only and is never pushed: a stray tag must not
+      # burn the 500 MB private-registry storage quota on an image nobody deploys.
       - name: not a release ref — nothing to push
         if: steps.tags.outputs.push != 'true'
         run: |
@@ -153,7 +150,7 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
           # Actions-cache backend: free within the Actions quota and it does not
           # consume the scarce GHCR storage the registry cache would.
           cache-from: type=gha
@@ -167,150 +164,6 @@ jobs:
       - name: pushed digest
         if: steps.tags.outputs.push == 'true'
         run: echo "${{ steps.tags.outputs.image }}@${{ steps.build.outputs.digest }}"
-
-  smoke:
-    name: smoke test the pushed digest
-    needs: publish
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    if: needs.publish.outputs.push == 'true'
-    env:
-      IMAGE: ${{ needs.publish.outputs.image }}
-      DIGEST: ${{ needs.publish.outputs.digest }}
-    steps:
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      # Pull by digest, not by tag: this proves the exact artefact that was just
-      # pushed is pullable, not whatever a tag resolves to later.
-      - name: pull by digest
-        run: docker pull "$IMAGE@$DIGEST"
-
-      # Negative assertions: the image must not carry a master key, a token, or
-      # a `.env` file. A Dockerfile that starts COPYing the build context would
-      # trip this.
-      #
-      # The env assertion is checked two independent ways, both of which are
-      # positively controlled below, because an assertion that cannot go red is
-      # worse than no assertion: the first version of this step ran
-      # `/usr/bin/env true`, where `true` is env's *operand* — env executes it and
-      # prints nothing, so the grep could never match. `env -0` (no operand) is
-      # the same listing in a parseable form, and `docker inspect .Config.Env`
-      # reads the image config without starting anything at all — which is where
-      # a Dockerfile `ENV ROUTER_MASTER_KEY=…` would land.
-      - name: image carries no secrets
-        run: |
-          set -euo pipefail
-          image="$IMAGE@$DIGEST"
-          pattern='^ROUTER_MASTER_KEY='
-          env_of() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1"; }
-
-          # Positive control 1: the `env -0` form must see a key injected at run
-          # time. If this cannot match, the negative assertion below is dead code.
-          if ! docker run --rm -e ROUTER_MASTER_KEY=control \
-               --entrypoint /usr/bin/env "$image" -0 \
-               | tr '\0' '\n' | grep -q "$pattern"; then
-            echo "::error::positive control failed (env -0): the assertion cannot fire"
-            exit 1
-          fi
-
-          # Positive control 2: the same format string and grep on a container
-          # created (not started) with the key injected must see it too.
-          docker create --name env-control -e ROUTER_MASTER_KEY=control "$image" >/dev/null
-          if ! env_of env-control | grep -q "$pattern"; then
-            echo "::error::positive control failed (docker inspect): the assertion cannot fire"
-            exit 1
-          fi
-          echo "positive controls: an injected ROUTER_MASTER_KEY is detected by both forms"
-
-          if env_of "$image" | grep -q "$pattern"; then
-            echo "::error::image environment carries ROUTER_MASTER_KEY"
-            exit 1
-          fi
-          echo "no ROUTER_MASTER_KEY in the image config environment"
-
-          if docker run --rm --entrypoint /usr/bin/env "$image" -0 \
-             | tr '\0' '\n' | grep -q "$pattern"; then
-            echo "::error::image runtime environment carries ROUTER_MASTER_KEY"
-            exit 1
-          fi
-          echo "no ROUTER_MASTER_KEY in the image runtime environment"
-
-          if docker history --no-trunc "$image" \
-             | grep -Eq 'ROUTER_MASTER_KEY|master_key|sk-[A-Za-z0-9]{20,}'; then
-            echo "::error::credential-shaped string in an image layer"
-            exit 1
-          fi
-          echo "no credential-shaped string in the image history"
-
-          docker run --rm --entrypoint /bin/sh "$image" -c '
-            for p in /app/.env /app/.env.local /.env /usr/local/bin/.env; do
-              if [ -e "$p" ]; then
-                echo "::error::image contains $p"
-                exit 1
-              fi
-            done
-            echo "no .env in the image"
-          '
-
-      # Run it the way `docker-compose.yml` runs it: read-only root filesystem,
-      # tmpfs /tmp, all capabilities dropped, no new privileges, a volume at
-      # /data. The master key is generated here, passed only through `-e`, never
-      # echoed and never written to a file.
-      - name: run + wait for /healthz, /readyz and HEALTHCHECK
-        run: |
-          set -euo pipefail
-          if [ -z "${DIGEST}" ]; then
-            echo "::error::the publish job reported no digest"
-            exit 1
-          fi
-          image="$IMAGE@$DIGEST"
-          master_key="$(openssl rand -base64 32)"
-
-          docker volume create smoke-data >/dev/null
-          docker run -d --name smoke \
-            --read-only \
-            --tmpfs /tmp \
-            --cap-drop ALL \
-            --security-opt no-new-privileges \
-            -v smoke-data:/data \
-            -e ROUTER_DB_PATH=/data/router.db \
-            -e ROUTER_MASTER_KEY="$master_key" \
-            -p 18080:8080 \
-            "$image" >/dev/null
-
-          deadline=$((SECONDS + 60))
-          until curl -fsS http://127.0.0.1:18080/healthz \
-             && curl -fsS http://127.0.0.1:18080/readyz; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::/healthz or /readyz not both 200 within 60s"
-              docker logs smoke
-              exit 1
-            fi
-            sleep 1
-          done
-          echo "healthz + readyz 200 after ${SECONDS}s"
-
-          # The port opening does not mean HEALTHCHECK has run yet.
-          until [ "$(docker inspect --format '{{.State.Health.Status}}' smoke)" = healthy ]; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::container never became healthy"
-              docker logs smoke
-              exit 1
-            fi
-            sleep 2
-          done
-          echo "HEALTHCHECK = healthy"
-
-      - name: cleanup
-        if: always()
-        run: |
-          docker rm -f smoke 2>/dev/null || :
-          docker rm -f env-control 2>/dev/null || :
-          docker volume rm smoke-data 2>/dev/null || :
 
   # GHCR private storage is 500 MB on the free tier, so retention is part of the
   # pipeline, not a debt: drop the oldest sha-* versions beyond KEEP.
