@@ -157,4 +157,30 @@
 {% if !is_new %}
   {% include "providers/keys.html" %}
 {% endif %}
+
+{#- HYP-400: the model panel. It prints the same fragment as the alias form
+    (`providers/models.html`), so a model's context/price/free flag reads the
+    same in both places. Fetched lazily — a `/models` call on every page load
+    would charge the upstream and slow the form down. -#}
+{% if !is_new %}
+<div class="card" id="provider-models-panel">
+  <div class="card-head">
+    <h2>Model của upstream</h2>
+    <span class="section-note">Lấy từ <code>{{ base_url }}/models</code></span>
+  </div>
+  <p class="lede">
+    Context, output tối đa, giá in/out/cached và model nào đang <strong>free</strong> —
+    chỉ hiện model gọi được qua <code>/chat/completions</code>. Giá là tham khảo, không ghi vào alias.
+  </p>
+  <div class="form-actions">
+    <a class="button tiny secondary" href="/providers/{{ provider_id }}/models"
+       hx-get="/providers/{{ provider_id }}/models"
+       hx-target="#provider-models" hx-swap="innerHTML">
+      Lấy danh sách model
+    </a>
+    <span class="hint">Mỗi lần bấm là một request tới upstream (tối đa 10 s).</span>
+  </div>
+  <div id="provider-models"></div>
+</div>
+{% endif %}
 {% endblock %}
