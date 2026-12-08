@@ -64,7 +64,9 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | POST | `/login` | tạo session, set cookie, `302 /` |
 | POST | `/logout` | xoá session hiện tại |
 | GET | `/` | dashboard: 14 ngày cost/token, request lỗi, badge thiếu usage, top key, trạng thái provider |
-| GET | `/providers` | danh sách provider (không hiện key, chỉ `…last4`), `enabled` toggle inline |
+| GET | `/providers` | grid **cố định theo preset** (HYP-405): đúng 1 card mỗi `PRESETS` + 1 card mỗi row không thuộc preset; không hiện key, chỉ số key trong pool + `…last4`; `enabled` toggle inline; `?open={slug}` mở sẵn hộp thoại của card |
+| GET | `/providers/dialog?preset={slug}` \| `?id={id}` | **fragment** thân `<dialog>`: cấu hình kết nối + test + pool key đầy đủ (HYP-405). Preset chưa có row ⇒ form bật/tạo row lười. Trả về không có `<html>`, để htmx đắp vào `#provider-dialog-body` |
+| POST | `/providers/preset/:slug/enable` | dựng row `provider` từ preset (uid sinh ở app, `name`=slug, `base_url`/`auth_kind` theo preset) rồi bật — đây là switch của card "chưa cấu hình". Row đã có ⇒ chỉ bật. 302 → `/providers?open={slug}&ok=provider_created\|provider_toggled` |
 | GET | `/providers/new`, `POST /providers` | tạo provider (key upstream nhập 1 lần, lưu mã hoá). Form có dropdown **4 preset** (`deepseek` mặc định, `openrouter`, `commandcode`, `ollama` — chỉ điền sẵn `base_url`/`auth_kind`/model gợi ý, không tạo row: `docs/providers.md`). **Key là tuỳ chọn** — `auth_kind='none'` = provider không cần auth (Ollama/LM Studio/vLLM local); form có `extra_headers_json` (name/value, thêm/xoá dòng) cho header tĩnh kiểu OpenRouter `HTTP-Referer`/`X-Title`, **từ chối** tên `Authorization` và 11 header reserved (`docs/providers.md` §4.1) |
 | GET | `/providers/:id` | sửa provider; ô key trống = giữ nguyên; có giá trị = thay. Provider `auth_kind='none'`: ô key trống + nhãn "không dùng key"; tick "xoá key" để chuyển provider có key → không key |
 | POST | `/providers/:id` | cập nhật |

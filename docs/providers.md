@@ -9,8 +9,15 @@ số của app.
 Preset = **giá trị điền sẵn cho form tạo provider**, không phải provider ẩn:
 
 - Chỉ là dữ liệu UI (`base_url` mặc định, tên hiển thị, gợi ý model, header gợi ý).
-- **Không** tạo row nào cho tới khi admin bấm lưu; **không** có nhánh code nào rẽ theo tên preset
-  (`if preset == "ollama"` ở tầng proxy/routing là lỗi review).
+- **Không** tạo row nào cho tới khi admin bấm lưu **hoặc bật switch trên card của preset đó**
+  (`POST /providers/preset/{slug}/enable`, HYP-405 — row được dựng lười từ đúng dữ liệu preset ở
+  trên, không phải một preset ẩn thứ hai). Một install mới có 0 row nhưng vẫn có đủ 4 card.
+- **Không** có nhánh code nào rẽ theo tên preset ở tầng proxy/routing
+  (`if preset == "ollama"` ở tầng proxy/routing là lỗi review). Ánh xạ row ↔ preset chỉ để dựng
+  card: `provider.name == Preset.slug`, chấm hết (`preset_slug_of_name()` trong
+  `src/admin/providers.rs`); row tên khác nhận card riêng, không bị gán vào preset nào.
+- Bất biến "tối đa 1 row `provider` sống cho mỗi preset" hiện **enforce ở app**. Ràng buộc ở tầng
+  DB (gộp row trùng đã có từ trước) là migration 0004 — issue riêng, chưa có trong code.
 - Admin sửa được mọi trường sau khi chọn preset; tạo provider **không** có trong danh sách này vẫn
   phải chạy (test bắt buộc — T2.12).
 - Preset **không chứa key** và không chứa giá hard-code (xem §5).

@@ -85,15 +85,27 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
     // The behaviour worth keeping is: a keyless provider says so in words and
     // shows no key material at all. `auth_label()` is that word; the negative
     // assertion is the part that would catch a leak.
+    //
+    // HYP-405 makes that a *per-card* question: the grid always lists all four
+    // presets, so the page as a whole legitimately shows "bearer" on the three
+    // keyed cards. What must hold is that this keyless provider's own card never
+    // claims key material (the old page-wide assertion only passed because the
+    // only provider on screen was the keyless one).
+    let card = ollama_card(&list.body);
     assert!(
-        list.body.contains("không dùng key"),
-        "a keyless provider is labelled as such: {}",
-        list.body
+        card.contains("không dùng key"),
+        "a keyless provider is labelled as such: {card}"
     );
-    for leak in ["1 key", "v1:", "FIXTURE", "bearer"] {
+    for leak in ["1 key", "v1:", "FIXTURE", "bearer", "chưa có key"] {
+        assert!(
+            !card.contains(leak),
+            "a keyless provider must not claim key material ({leak}): {card}"
+        );
+    }
+    for leak in ["v1:", "FIXTURE"] {
         assert!(
             !list.body.contains(leak),
-            "a keyless provider must not claim key material ({leak}): {}",
+            "no card may render key material ({leak}): {}",
             list.body
         );
     }
@@ -601,4 +613,16 @@ async fn an_empty_header_textarea_keeps_the_sealed_set() {
             .unwrap();
     let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&replaced).unwrap();
     assert_eq!(map.keys().collect::<Vec<_>>(), vec!["X-Title"]);
+}
+
+/// The `<li>` block of the Ollama card, so a per-card assertion stops one card's
+/// text from vouching for another's.
+fn ollama_card(html: &str) -> &str {
+    let at = html.find(">ollama<").expect("the ollama card renders");
+    let start = html[..at]
+        .rfind("<li class=\"provider-card")
+        .expect("the slug lives inside a card");
+    let rest = &html[start..];
+    let end = rest.find("</li>").expect("the card closes") + "</li>".len();
+    &rest[..end]
 }
