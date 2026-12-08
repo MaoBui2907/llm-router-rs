@@ -917,6 +917,19 @@ impl TargetSeed {
         }
     }
 
+    /// Seed the create form with a provider that can actually serve `plane`
+    /// (`HYP-414 D1`). Picking `providers.first()` preselects a chat-only
+    /// provider for a decision alias, and the browser then has to submit a 400
+    /// before the select offers anything usable. No provider serving the plane
+    /// keeps the first option — the server still refuses the mismatch.
+    fn empty_for_plane(providers: &[ProviderOption], plane: &str) -> Self {
+        let mut seed = Self::empty(providers);
+        if let Some(capable) = providers.iter().find(|p| p.supports_plane(plane)) {
+            seed.provider_id = capable.id;
+        }
+        seed
+    }
+
     fn from_alias_form(form: &AliasForm) -> Self {
         Self {
             provider_id: form.provider_id.trim().parse::<i64>().unwrap_or(0),
@@ -1048,19 +1061,38 @@ async fn list(
     Ok(Html(ListTemplate { base, aliases }.render()?).into_response())
 }
 
+/// The plane the create form opens on (`GET /models/new[?plane=…]`).
+///
+/// An explicit `?plane=` is honoured so a link (the provider card, the decision
+/// docs) can open the form already on the right surface; an unknown value is a
+/// 400 rather than a silent default, for the same reason `validate_plane`
+/// refuses an empty plane on submit: a guessed plane is how an alias ends up on
+/// the wrong endpoint (`HYP-414 D1`).
+fn plane_from_query(query: &HashMap<String, String>) -> Result<String, AdminError> {
+    match query.get("plane").map(|raw| raw.trim()) {
+        None | Some("") => Ok(PLANES[0].to_string()),
+        Some(plane) if PLANES.iter().any(|known| *known == plane) => Ok(plane.to_string()),
+        Some(other) => Err(AdminError::BadRequest(format!(
+            "Mặt phẳng '{other}' không hợp lệ — chỉ có llm hoặc decision."
+        ))),
+    }
+}
+
 async fn new_form(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
+    let plane = plane_from_query(&query)?;
     let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
-    let seed = TargetSeed::empty(&providers);
+    let seed = TargetSeed::empty_for_plane(&providers, &plane);
     Ok(Html(
         build_form(
             base,
             None,
             String::new(),
-            PLANES[0].to_string(),
+            plane,
             "fallback".to_string(),
             DEFAULT_STICKY_LIMIT.to_string(),
             providers,
