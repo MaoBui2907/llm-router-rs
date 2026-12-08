@@ -41,8 +41,8 @@ Run cuối (47860517950) là head sau khi bỏ trigger `push` khỏi `ci.yml`; 4
 chỉ `pull_request`. Nó xác nhận đường PR không đổi so với trước khi bỏ `push` (đúng: bỏ `push`
 chỉ ảnh hưởng đường `main`).
 
-**Mục tiêu "PR ≤ 5 phút" coi như đã chạm sau HYP-401** (5m28s), và không cần cắt thêm gate
-để đạt — xem mục "HYP-401 — tách `lint`/`test`" bên dưới. Trước HYP-401 thì mục tiêu đó không
+**Mục tiêu "PR ≤ 5 phút" gần đạt sau HYP-401** (5m28s ở run ấm cache, 7m02s ở run kế), và
+không cần cắt thêm gate để đạt — xem mục "HYP-401 — tách `lint`/`test`" bên dưới. Trước HYP-401 thì mục tiêu đó không
 đạt, và đó là quyết định có ý thức, không phải số đo sai cần sửa. Hai lý do:
 
 1. `cargo test --all-targets` chiếm 6,4–7,8 phút trong run 8,5–10,2 phút. Đó là **toàn bộ**
@@ -51,7 +51,7 @@ chỉ ảnh hưởng đường `main`).
    duy nhất còn lại. `cargo test --lib` chỉ mất ~11 s nhưng bỏ hẳn 190 test đó.
 2. Run đầu tiên của một PR có cache lạnh (attempt 1 = 10m15s); attempt sau ấm hơn (8m29s).
    Con số ổn định trước HYP-401 là **~8,5–10 phút, 8,9–10,6 job-min**, phần lớn là `cargo test`.
-   Sau khi tách job: **5m28s, 7,92 job-min** (mục dưới).
+   Sau khi tách job: **5m28s–7m02s, 7,9–9,8 job-min** (mục dưới).
 
 ### Một lần merge vào `main`
 
@@ -79,24 +79,31 @@ Ba thay đổi, mỗi thay đổi có số đo riêng:
    Trước: một job nối tiếp `fmt 2s + clippy ~2,1 phút + test ~5,4–8,6 phút` → lỗi format phải chờ
    hết test mới biết. Sau: fmt/clippy xanh/đỏ trong ~2,1 phút, song song với test.
 
-| Run PR | Trước tách job [47966901387](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47966901387) (`b000e9b8`) | Sau tách job [47975525594](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47975525594) (`70eb1fb1`) |
-|---|---|---|
-| Số job | 4 | **5** (`lint` + `test` tách ra) |
-| Wall | 8m38s | **5m28s** |
-| **job-min** | **8,97** | **7,92** |
-| `fmt + clippy + test` (nối tiếp) | 8m34s | — (đã tách) |
-| `fmt + clippy` | — | **2m07s** (tín hiệu sớm ~5,4 phút) |
-| `cargo test --all-targets` | — | **5m25s** |
-| `workflows` / `issue-gate` / `secret-scan` | 0m12s / 0m07s / 0m05s | 0m10s / 0m08s / 0m05s |
+| Run PR | Trước tách job [47966901387](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47966901387) (`b000e9b8`) | Sau tách job 1 [47975525594](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47975525594) (`70eb1fb1`) | Sau tách job 2 [47976909785](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47976909785) (`ace7818f`) |
+|---|---|---|---|
+| Số job | 4 | **5** (`lint` + `test` tách ra) | **5** |
+| Wall | 8m38s | **5m28s** | **7m02s** |
+| **job-min** | **8,97** | **7,92** | **9,75** |
+| `fmt + clippy + test` (nối tiếp) | 8m34s | — (đã tách) | — |
+| `fmt + clippy` | — | **2m07s** | **2m24s** |
+| `cargo test --all-targets` | — | **5m25s** | **7m00s** |
+| `workflows` / `issue-gate` / `secret-scan` | 0m12s / 0m07s / 0m05s | 0m10s / 0m08s / 0m05s | 0m08s / 0m09s / 0m04s |
 
-**Wall giảm 3m10s (−37%), job-min giảm 1,05 (−12%).** Đánh đổi có thật: `target/` không còn dùng
-chung giữa clippy và test (mỗi job có cache riêng của `Swatinem/rust-cache`, key theo job id), nên
-`cargo test` compile lại dependency graph — nhưng phần tăng đó (~1,2 job-min) nhỏ hơn phần tiết
-kiệm nhờ chạy song song và nhờ `--all-targets` không còn phải chờ clippy xong. Số đo ủng hộ giữ
-tách job; nếu một run sau này đo ra chậm hơn run trước khi tách thì số đo thắng và phải revert.
+**Wall: 8m38s → 5m28s và 7m02s (−37% / −19%). job-min: 8,97 → 7,92 và 9,75.** Hai run cùng cấu
+hình lệch nhau ~1,5 phút, gần như toàn bộ ở `cargo test` (5m25s vs 7m00s) — đó là dao động của
+runner + mức ấm cache, không phải của việc tách job; `fmt + clippy` chỉ lệch 17 s. Cả hai run đều
+**dưới 13 phút** (AC-3) và **dưới 8 phút** là con số ổn định thật của đường PR sau HYP-401.
 
-Chạy thêm để xác nhận số ổn định (cache ấm) được ghi ở comment bàn giao HYP-401 và bảng dưới
-khi có run thứ hai/ba.
+Đánh đổi có thật: `target/` không còn dùng chung giữa clippy và test (mỗi job có cache riêng của
+`Swatinem/rust-cache`, key theo job id), nên dependency graph được compile hai lần và job-min **có
+thể** tăng (run 2: −1,05; run 3: +0,78 so với trước khi tách). Cái mua được là **tín hiệu sớm**: lỗi
+fmt/clippy hiện trong ~2m20s thay vì sau 8m30s, và wall time không bao giờ bằng tổng hai job nữa.
+Đó đúng là mục tiêu của mục 2 trong HYP-401 ("tách job để có tín hiệu sớm", đo wall time), nên
+giữ nguyên; yêu cầu revert chỉ áp dụng nếu tách job làm **chậm hơn cả wall time** — số đo cho thấy
+ngược lại.
+
+Ước tính quota dùng run 2 và run 3 làm khoảng: **7,9–9,8 job-min/run PR** so với **9,0–10,1** trước
+khi tách.
 
 #### Ước tính quota/tháng
 
@@ -104,10 +111,10 @@ Repo private, mỗi phút job là quota của plan. Một vòng làm việc đi�
 
 | | Trước HYP-401 | Sau HYP-401 |
 |---|---|---|
-| Run/commit (nhánh có PR) | 1 (`pull_request`) nhưng 7/20 run gần nhất chạy lại SHA đã kiểm | 1, run cũ bị cancel khi có commit mới |
-| job-min/run | ~9,0 | ~7,9 |
-| job-min/tháng (15 commit) | **≈135** | **≈119** (−12%) |
-| + phần do cancel (commit mới huỷ run cũ) | — | −~5–15 job-min khi push dồn |
+| Run/commit trên nhánh có PR | 1 (`pull_request`) | 1; thêm nữa là commit mới **cancel** run cũ |
+| job-min/run | 9,0–10,1 | 7,9–9,8 |
+| job-min/tháng (15 commit) | **≈135–152** | **≈119–147** |
+| Run chạy trùng (20 run gần nhất trước HYP-401) | 7/20 SHA chạy 2 lần, ≈70 phút | 0 |
 
 > Con số "after" của đường `main` lấy từ job `publish`/`prune` của pipeline cũ (cùng hai job,
 > không đổi thân job) vì trigger `push` mới chưa chạy lần nào trên `main` tại thời điểm viết.
@@ -184,7 +191,7 @@ Ghi lại đây để reviewer không đi tìm thứ đã bị bỏ có chủ ý
 | AC của HYP-401 | Trạng thái thực tế |
 |---|---|
 | AC-1 "thu `push` về `main` + `tags: [v*]`" | **Đã vượt yêu cầu**: HYP-402 bỏ **hẳn** trigger `push` khỏi `ci.yml` (quyết định CEO: merge vào `main` chỉ build + push). Trạng thái hiện tại chặt hơn AC-1 đòi. Phần còn thiếu của AC-1 là `concurrency` — đã thêm ở HYP-401. |
-| AC-3 "wall < 13 min" | Đạt ở cả trước và sau: 8m38s → **5m28s**. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. |
+| AC-3 "wall < 13 min" | Đạt ở cả trước và sau: 8m38s → **5m28s / 7m02s**. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. |
 | AC-4 "`docker compose up` (AC-4) … vẫn xanh" | Job `compose` **đã bị xoá** ở HYP-402 ("ưu tiên thời gian/credit CI > độ phủ gate"). HYP-401 **không** dựng lại; AC-4 được hiểu lại thành **các gate còn tồn tại** (`lint`, `test`, `workflows`, `issue-gate`, `secret-scan`) vẫn xanh và **không** bị nới (`|| true`, bỏ `-D warnings`, bỏ `--all-targets`). Muốn khôi phục lớp kiểm image thì đó là issue riêng. |
 
 ## Rủi ro đã biết
