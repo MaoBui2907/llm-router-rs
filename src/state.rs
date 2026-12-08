@@ -78,6 +78,14 @@ impl AppState {
             tracing::info!(dir = %dir.display(), "pre-migration snapshot kept (docs/routing.md §7.4)");
         }
 
+        // After migrations, before anything can serve a request: `0004` merged
+        // rows that described the same upstream, and left ciphertext bound to uids
+        // that no longer exist (`provider_key.aad_kind = 'provider_uid'`, sealed
+        // headers). Re-seal is impossible in SQL — no master key there — so it
+        // happens here and a key that cannot be opened stops the boot instead of
+        // 401-ing every proxied request later (`src/db/reconcile.rs`).
+        crate::db::reconcile::reconcile_after_merge(&pool, &config.master_key).await?;
+
         // `docs/schema.md §7.3`: reservations belong to requests that die with the
         // process, so any `pending_micro_usd` still on disk is stale by definition.
         match crate::quota::reset_pending(&pool).await {

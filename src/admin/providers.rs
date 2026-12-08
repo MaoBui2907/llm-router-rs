@@ -131,6 +131,11 @@ pub struct ProviderRow {
     /// Only meaningful for `round_robin`: how many consecutive uses one key may
     /// take before the pool moves on.
     pub key_sticky_limit: i64,
+    /// `provider.preset_slug` (`0004`): the preset this row *is*, or `NULL` for a
+    /// hand-written upstream. This — not `name` — is the identity of a preset
+    /// card: after the `0004` merge the surviving row can be called anything
+    /// (`openrouter-2`), and matching on the name would make its card vanish.
+    pub preset_slug: Option<String>,
 }
 
 impl ProviderRow {
@@ -194,7 +199,7 @@ fn provider_select(where_clause: &str) -> String {
     // (B2). `ProviderRow` therefore has no ciphertext field to populate (AC-6).
     format!(
         "SELECT p.id, p.uid, p.name, p.display_name, p.base_url, p.auth_kind, \
-                p.extra_headers_json, p.enabled, p.created_at, p.updated_at, \
+                p.extra_headers_json, p.enabled, p.created_at, p.updated_at, p.preset_slug, \
                 (SELECT COUNT(*) FROM model_alias a \
                   WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases, \
                 (SELECT COUNT(*) FROM provider_key k \
@@ -312,6 +317,35 @@ pub fn suggestable_models(payload: &serde_json::Value) -> Vec<String> {
 /// The slug of the "fill it in yourself" option in the preset dropdown. It is
 /// **not** a preset: it renders a blank form.
 pub const CUSTOM_PRESET: &str = "custom";
+
+/// Preset of a provider **as stored**, for rows created or edited from now on
+/// (`provider.preset_slug`, `migrations/0004_provider_preset_merge.sql`).
+///
+/// Must agree with the migration's backfill, which classifies by `name` **or**
+/// `base_url`: before stage 1 the UI let an admin save two rows for one upstream
+/// under different names (`openrouter`, `openrouter-2`), because
+/// `ux_provider_name_live` only blocks identical names. Matching on `base_url` is
+/// what makes "same connection = same provider" true. A blank/custom base_url
+/// that matches no preset stays `None` — that is the hand-written upstream path
+/// (`/providers/new`), which keeps `preset_slug` NULL.
+pub fn preset_slug_for(base_url: &str, name: &str) -> Option<&'static str> {
+    let wanted = name.trim().to_ascii_lowercase();
+    if let Some(preset) = PRESETS.iter().find(|preset| preset.slug == wanted) {
+        return Some(preset.slug);
+    }
+
+    // Same normalisation as `validate_base_url`: trim, drop trailing slashes.
+    let normalised = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    PRESETS
+        .iter()
+        .find(|preset| {
+            preset
+                .base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(&normalised)
+        })
+        .map(|preset| preset.slug)
+}
 
 /// Resolve a `?preset=`/form value. Unknown or absent ids fall back to the
 /// default (DeepSeek) instead of erroring — a bookmarked form must still load.
@@ -1038,14 +1072,30 @@ pub fn preset_slug_of_name(name: &str) -> Option<&'static str> {
         .map(|preset| preset.slug)
 }
 
+/// Which preset a **stored row** represents.
+///
+/// `preset_slug` is authoritative — it is written by
+/// [`preset_slug_for`] on every create/update and by the `0004` backfill, and it
+/// matches on `base_url`, not on the name. The name check stays as a fallback for
+/// a row written by a binary from before `0004` whose column is still `NULL`
+/// (that binary is the one that allowed `openrouter-2` to exist).
+pub fn row_preset(row: &ProviderRow) -> Option<&str> {
+    match row.preset_slug.as_deref() {
+        Some(slug) => PRESETS
+            .iter()
+            .find(|preset| preset.slug == slug)
+            .map(|preset| preset.slug),
+        None => preset_slug_of_name(&row.name),
+    }
+}
+
 /// The live row that represents a preset, if any.
 ///
-/// `ux_provider_name_live` (`migrations/0001_init.sql:55`) already allows at most
-/// one live row per name, so this is the row or `None`; the sort keeps the choice
-/// deterministic if that index is ever relaxed before HYP-406 lands.
+/// `ux_provider_preset_live` (`0004`) allows at most one live row per preset, so
+/// this is that row or `None`; the sort only makes the choice deterministic.
 pub fn preset_row<'a>(rows: &'a [ProviderRow], slug: &str) -> Option<&'a ProviderRow> {
     rows.iter()
-        .filter(|row| row.name.eq_ignore_ascii_case(slug))
+        .filter(|row| row_preset(row) == Some(slug))
         .min_by_key(|row| row.id)
 }
 
@@ -1058,12 +1108,12 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         let row = preset_row(rows, preset.slug);
         let key_count = rows
             .iter()
-            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .filter(|row| row_preset(row) == Some(preset.slug))
             .map(|row| row.total_keys)
             .sum();
         let live_aliases = rows
             .iter()
-            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .filter(|row| row_preset(row) == Some(preset.slug))
             .map(|row| row.live_aliases)
             .sum();
 
@@ -1102,10 +1152,7 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         });
     }
 
-    for row in rows
-        .iter()
-        .filter(|row| preset_slug_of_name(&row.name).is_none())
-    {
+    for row in rows.iter().filter(|row| row_preset(row).is_none()) {
         cards.push(ProviderCard {
             slug: row.name.clone(),
             display_name: row.display_name.clone(),
@@ -1257,7 +1304,7 @@ async fn dialog_for_row(
     base: Base,
     row: &ProviderRow,
 ) -> Result<DialogTemplate, AdminError> {
-    let back = preset_slug_of_name(&row.name).unwrap_or_default();
+    let back = row_preset(row).unwrap_or_default();
     Ok(DialogTemplate {
         base,
         slug: row.name.clone(),
@@ -1266,7 +1313,7 @@ async fn dialog_for_row(
         auth_kind: row.auth_kind.clone(),
         auth_label: row.auth_label().to_string(),
         extra_header_names: row.header_names(),
-        note: preset_slug_of_name(&row.name)
+        note: row_preset(row)
             .map(|slug| preset_by_slug(slug).note.to_string())
             .unwrap_or_default(),
         live_aliases: row.live_aliases,
@@ -1329,12 +1376,18 @@ async fn enable_preset(
             // sealed key; the autoincrement id does not exist yet (`create`).
             let uid = Uuid::now_v7().to_string();
             let now = now_ms();
+            // `preset_slug` is written here for the same reason `create` writes
+            // it: `ux_provider_preset_live` is a **partial** index
+            // (`WHERE preset_slug IS NOT NULL`), so a row inserted with NULL sits
+            // outside the slot and a second live row for the same upstream stays
+            // legal — the exact bug `0004` exists to end. Every writer of a
+            // provider row must set it.
             let result = sqlx::query(
                 "INSERT INTO provider \
                     (uid, name, display_name, base_url, auth_kind, api_key_cipher, \
                      api_key_last4, api_key_fingerprint, extra_headers_json, enabled, \
-                     created_at, updated_at, key_strategy, key_sticky_limit) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3)",
+                     created_at, updated_at, key_strategy, key_sticky_limit, preset_slug) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3, ?7)",
             )
             .bind(&uid)
             .bind(preset.slug)
@@ -1342,26 +1395,28 @@ async fn enable_preset(
             .bind(preset.base_url)
             .bind(preset.auth_kind)
             .bind(now)
+            .bind(preset.slug)
             .execute(&state.pool)
             .await;
 
             let (id, _uid) = match result {
                 Ok(done) => (done.last_insert_rowid(), uid),
                 // A racing request already created the row: re-read it instead of
-                // failing the admin's click (`ux_provider_name_live`).
+                // failing the admin's click (`ux_provider_name_live` /
+                // `ux_provider_preset_live`). Look the preset up by the column, not
+                // by name — a merge can leave the surviving row named differently.
                 Err(err) if is_unique_violation(&err) => {
-                    let existing = sqlx::query_as::<_, ProviderRow>(&provider_select(
-                        "p.name = ?1 AND p.archived_at IS NULL",
+                    let rows = sqlx::query_as::<_, ProviderRow>(&provider_select(
+                        "p.archived_at IS NULL ORDER BY p.name",
                     ))
-                    .bind(preset.slug)
-                    .fetch_optional(&state.pool)
-                    .await?
-                    .ok_or_else(|| {
+                    .fetch_all(&state.pool)
+                    .await?;
+                    let existing = preset_row(&rows, preset.slug).ok_or_else(|| {
                         AdminError::Internal(format!(
                             "preset {slug} tranh chấp insert nhưng không đọc lại được"
                         ))
                     })?;
-                    (existing.id, existing.uid)
+                    (existing.id, existing.uid.clone())
                 }
                 Err(err) => return Err(err.into()),
             };
@@ -1481,6 +1536,34 @@ async fn create(
     let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
     let now = now_ms();
 
+    // `preset_slug` is what makes "one card per preset" enforceable in the DB
+    // (partial unique index from `0004`), so it is written at insert time —
+    // otherwise a second row for the same upstream would be NULL and legal.
+    let preset_slug = preset_slug_for(&input.base_url, &input.name);
+
+    // `/providers/new` stays for a hand-written upstream, but it must not be a
+    // second door into a preset that already has a card: that is precisely the
+    // "2 key ⇒ 2 card" bug. Refuse it here with a message that names the door to
+    // use, instead of letting `ux_provider_preset_live` surface as a slug clash.
+    if let Some(slug) = preset_slug {
+        if let Some(taken) = live_preset_row(&state, slug, None).await? {
+            return form_error(
+                &state,
+                &session,
+                None,
+                form,
+                format!(
+                    "{} đã có provider (#{}) — mở card {} trên /providers để thêm key vào đó, \
+                     không tạo provider thứ hai. Ô này chỉ dùng cho upstream tự nhập ngoài preset.",
+                    preset_by_slug(slug).display_name,
+                    taken.id,
+                    slug
+                ),
+            )
+            .await;
+        }
+    }
+
     // The three `api_key_*` columns are named only because `0001` declared them
     // `NOT NULL` without a default and SQLite cannot add a default afterwards, so
     // an insert must supply a value. That value is always the empty string; the
@@ -1490,8 +1573,8 @@ async fn create(
         "INSERT INTO provider \
             (uid, name, display_name, base_url, auth_kind, api_key_cipher, api_key_last4, \
              api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at, \
-             key_strategy, key_sticky_limit) \
-         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9)",
+             key_strategy, key_sticky_limit, preset_slug) \
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9, ?10)",
     )
     .bind(&uid)
     .bind(&input.name)
@@ -1502,6 +1585,7 @@ async fn create(
     .bind(now)
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
+    .bind(preset_slug)
     .execute(&state.pool)
     .await;
 
@@ -1553,6 +1637,24 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .map(|db| db.message().to_ascii_lowercase().contains("unique"))
         .unwrap_or(false)
+}
+
+/// The live row that already represents `slug`, ignoring `except_id` (the row
+/// being edited). `preset_row` picks the smallest id, so the answer is stable.
+async fn live_preset_row(
+    state: &AppState,
+    slug: &str,
+    except_id: Option<i64>,
+) -> Result<Option<ProviderRow>, AdminError> {
+    let rows =
+        sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| Some(row.id) != except_id)
+        .filter(|row| row_preset(row) == Some(slug))
+        .min_by_key(|row| row.id))
 }
 
 async fn form_error(
@@ -1774,10 +1876,40 @@ async fn update(
         seal_headers(&state, &existing.uid, &input.headers)?
     };
 
+    // Keep `preset_slug` in step with `base_url`/`name`: an edit that moves a row
+    // onto (or off) a preset upstream must move it in and out of the preset's
+    // unique slot, or the index stops meaning "one row per preset".
+    let preset_slug = preset_slug_for(&input.base_url, &input.name);
+
+    // Editing a hand-written upstream *onto* a preset that already has a live row
+    // would leave two rows racing for one slot: `ux_provider_preset_live` aborts it
+    // as a "unique" error, which reads to the admin as a name clash. Say what
+    // actually happened.
+    if let Some(slug) = preset_slug {
+        if row_preset(&existing) != Some(slug) {
+            if let Some(taken) = live_preset_row(&state, slug, Some(existing.id)).await? {
+                return form_error(
+                    &state,
+                    &session,
+                    Some(&existing),
+                    form,
+                    format!(
+                        "{} đã có provider (#{}) — sửa card {} trên /providers thay vì \
+                         trỏ provider này vào cùng upstream.",
+                        preset_by_slug(slug).display_name,
+                        taken.id,
+                        slug
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
     let result = sqlx::query(
         "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
                 extra_headers_json = ?5, updated_at = ?6, key_strategy = ?7, \
-                key_sticky_limit = ?8 \
+                key_sticky_limit = ?8, preset_slug = ?9 \
           WHERE id = ?1 AND archived_at IS NULL",
     )
     .bind(existing.id)
@@ -1788,6 +1920,7 @@ async fn update(
     .bind(now_ms())
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
+    .bind(preset_slug)
     .execute(&state.pool)
     .await;
 
@@ -1848,11 +1981,16 @@ async fn toggle(
     Form(form): Form<IdForm>,
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
-    let name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM provider WHERE id = ?1 AND archived_at IS NULL")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    // The card to reopen after a toggle is the preset's, and a preset is
+    // identified by `preset_slug`, not by the row's name (`0004`: the surviving
+    // row of a merge may be named anything).
+    let slug: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(preset_slug, lower(trim(name))) FROM provider \
+          WHERE id = ?1 AND archived_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
     let done = sqlx::query(
         "UPDATE provider SET enabled = 1 - enabled, updated_at = ?2 \
           WHERE id = ?1 AND archived_at IS NULL",
@@ -1869,7 +2007,7 @@ async fn toggle(
     }
     // Redirect to the card, not just the list: the fixed grid is keyed by preset,
     // so the admin's own provider is where they were looking.
-    match name.as_deref().and_then(preset_slug_of_name) {
+    match slug.as_deref().and_then(preset_slug_of_name) {
         Some(slug) => Ok(crate::admin::redirect(
             &format!("/providers?open={slug}&ok=provider_toggled"),
             Vec::new(),
@@ -3054,6 +3192,7 @@ mod tests {
             total_keys: 1,
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
+            preset_slug: preset_slug_of_name(name).map(str::to_string),
         }
     }
 
@@ -3073,6 +3212,44 @@ mod tests {
         ] {
             assert_eq!(preset_slug_of_name(other), None, "{other} is not a preset");
         }
+    }
+
+    /// HYP-406 AC-4 — after `0004` the surviving row of a merge keeps the
+    /// **smallest id**, so it can be the one the admin named `openrouter-2`
+    /// (the name that used to create a second card). `preset_slug` is what the
+    /// card must key off; matching on `name` would make that card disappear and
+    /// a second card appear for the same upstream.
+    #[test]
+    fn a_merged_row_shows_one_card_even_when_its_name_is_not_the_slug() {
+        let mut row = card_row("openrouter-2", 3);
+        row.preset_slug = Some("openrouter".to_string());
+        row.live_keys = 2;
+        row.total_keys = 2;
+
+        // A second, archived row of the same preset never reaches `build_cards`
+        // (the query filters `archived_at IS NULL`), so one live row is the input.
+        let cards = build_cards(&[row]);
+        assert_eq!(
+            cards.len(),
+            PRESETS.len(),
+            "a merged row must not add a fifth card: {:?}",
+            cards.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>()
+        );
+        let openrouter = cards.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert!(
+            openrouter.configured,
+            "the preset card finds the merged row"
+        );
+        assert_eq!(
+            openrouter.provider_id,
+            Some(3),
+            "the card points at the surviving row, not at a name match"
+        );
+        assert_eq!(openrouter.key_count, 2, "both keys are on the one card");
+        assert!(
+            !cards.iter().any(|c| c.slug == "openrouter-2"),
+            "the merged row must not also render as a custom card"
+        );
     }
 
     /// The grid is the preset list, in `PRESETS` order, whatever the rows are —
@@ -3204,6 +3381,7 @@ mod tests {
             total_keys: 1,
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
+            preset_slug: None,
         };
         assert!(row.has_key());
         // The provider list shows the pool *size* after `0003`; the individual

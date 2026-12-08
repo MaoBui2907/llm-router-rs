@@ -226,7 +226,19 @@ fn no_preset_awareness_outside_the_admin_form() {
                     .to_string_lossy()
                     .to_string();
                 // The preset table lives here; nothing else may mention it.
-                if rel == "admin/providers.rs" || rel.starts_with("templates") {
+                //
+                // `db/reconcile.rs` is the one deliberate second reader: the
+                // "1 row live / preset" invariant is a **schema** invariant
+                // (`provider.preset_slug`, migration `0004`), and the re-seal pass
+                // scoped by it has to run before the router can answer any
+                // request — so it cannot live in the admin layer. What matters
+                // for T2.12 is that no *routing/proxy* branch exists, and none
+                // does: the reconcile pass only decides which uid a ciphertext
+                // was sealed with, never which upstream serves a request.
+                if rel == "admin/providers.rs"
+                    || rel == "db/reconcile.rs"
+                    || rel.starts_with("templates")
+                {
                     continue;
                 }
                 let body = std::fs::read_to_string(&path).expect("reads the file");
