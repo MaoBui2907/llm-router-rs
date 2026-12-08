@@ -6,8 +6,9 @@ Tài liệu liên quan: `docs/ui.md` (spec "SỔ CÁI" — vẫn đúng về m�
 Prototype: `design/prototype-v2/` — **mở `index.html` trực tiếp bằng trình duyệt (file://), không cần server, không cần network.**
 
 ```bash
-design/prototype-v2/build.sh   # _parts/*.html → index.html + standalone.html (1 file, asset nhúng)
-design/prototype-v2/check.sh   # đo AC-1..AC-4, exit 1 nếu vi phạm
+design/prototype-v2/build.sh                      # _parts/*.html → index.html + standalone.html
+design/prototype-v2/check.sh                      # đo AC-1..AC-4 tĩnh, exit 1 nếu vi phạm
+node design/prototype-v2/test/flows.mjs           # đo TƯƠNG TÁC 5 luồng (jsdom + htmx thật)
 ```
 
 | Tệp | Vai trò |
@@ -17,6 +18,7 @@ design/prototype-v2/check.sh   # đo AC-1..AC-4, exit 1 nếu vi phạm
 | `theme.css` | **chỉ token**: `:root` + 50 custom property, override `--bs-*` của Bootstrap. 0 selector khác, 0 `!important` |
 | `app.js` | 200 dòng glue: modal xác nhận, flash, mở dialog sau swap. **+ extension `mock` chỉ dùng cho prototype** |
 | `vendor/` | Bootstrap 5.3.3 css+js, htmx 2.0.4 — dist dựng sẵn, không build step |
+| `test/flows.mjs` | harness tương tác: jsdom + `vendor/htmx.min.js` + `vendor/bootstrap.bundle.min.js` + `app.js` thật, 5 luồng / 41 assert. Cần `npm i jsdom`; **không** nằm trong đường build sản phẩm, không chạy trong CI Rust |
 
 > **Ranh giới prototype ↔ sản phẩm.** `hx-ext="mock"` trên `<body>`, toàn bộ `<template data-mock>` và nhánh `window.htmx.defineExtension('mock', …)` trong `app.js` là **giả lập server**, phải bỏ ở bản thật. Mọi thứ còn lại — markup, `class`, `hx-post/get/target/swap/trigger`, `data-confirm`, `data-flash-region` — là hợp đồng Engineer phải render y nguyên. Khi bỏ mock, hành vi thật do htmx + askama lo, không cần viết thêm JS.
 
@@ -77,24 +79,28 @@ Tương phản đã chọn: chữ `#1b1f24` trên nền `#f6f7f8` = 15,6:1 · ch
 
 ## 4. Component lib cho từng màn
 
-Chỉ class **có trong dist Bootstrap 5.3.3**, không class tự đặt. Bảng dưới là danh sách thật rút từ `index.html`.
+Chỉ class **có trong dist Bootstrap 5.3.3**, không class tự đặt. Bảng dưới sinh **trực tiếp từ `index.html`** (mọi token trong `class="…"`, trừ thang khoảng cách `mb-*/gap-*/p-*` và khung nav dùng chung) nên Engineer render đúng từng chữ — không có dạng ghép kiểu `card-header/body/footer` hay `row-cols-1/2/4`.
 
-| Màn | Component Bootstrap dùng |
+| Màn | Class Bootstrap dùng (literal, đúng như trong `index.html`) |
 |---|---|
-| S01 login | `card`, `card-body`, `form-label`, `form-control`, `form-text`, `alert alert-danger`, `btn btn-dark`, `col-12 col-md-8 col-lg-5` |
-| S02 dashboard | `navbar`+`navbar-nav`+`nav-link`, `row-cols-1/2/4`, `card`+`card-header/body/footer`, `table table-sm table-hover table-group-divider`, `table-responsive`, `badge`, `alert alert-warning`, `form-text` |
-| S03 providers | `card*`, `row-cols-1/2/xxl-4`, `btn btn-dark`/`btn-outline-dark`(toggle `role="switch"`)/`btn-outline-secondary`/`btn-outline-danger`, `badge`, `modal modal-dialog-scrollable modal-lg`, `btn-close`, `table` |
-| S04 dialog | `modal*` + `btn-close`, `row col-lg-5/7`, `table table-sm`, `btn-group btn-group-sm`, `form-check`+`form-check-input`+`form-check-label`, `form-control-sm`, `badge` |
-| S05 models | `table table-sm table-hover`, `table-responsive`, `btn-group-sm`, `btn-outline-danger`, `badge`, `d-block` |
-| S06 keys | `progress`+`progress-bar` (quota), `table*`, `btn-group-sm`, `badge`, `card-footer` |
-| S07 reveal | `alert alert-warning`, `input-group`+`form-control`, `btn-outline-secondary`, `form-text` |
-| S08 sessions | `table*`, `btn-outline-danger btn-sm`, `badge`, `btn[disabled]` |
-| S09 usage | `table table-sm table-hover table-danger` (hàng lỗi), `table-responsive`, `form-select form-select-sm`, `form-check`, `row-cols-2/3/6`, `badge`, `card*` |
-| S10 settings | `card`, `form-label`+`form-control`+`form-text`, `row col-md-6`, `btn btn-dark`, `badge` |
-| S11 error | `alert alert-info`, `card`, `btn btn-outline-secondary`, `badge` |
-| Chung | `navbar` + `nav-link` (nav ngang, không sidebar), `container-xxl`, thang `d-flex/gap-*/mb-*/py-*` |
+| **S01** login | `alert` · `alert-danger` · `align-items-center` · `badge` · `bg-body` · `btn` · `btn-dark` · `card` · `card-body` · `col-12` · `col-lg-5` · `col-md-8` · `d-flex` · `form-control` · `form-label` · `form-text` · `fw-semibold` · `h4` · `invalid-feedback` · `is-invalid` · `justify-content-center` · `rounded-1` · `row` · `shadow-sm` · `small` · `text-bg-dark` · `text-body-secondary` · `text-danger` · `text-uppercase` |
+| **S02** dashboard | `alert` · `alert-warning` · `align-items-center` · `align-items-start` · `align-middle` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `btn` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `card-header` · `col` · `col-12` · `col-5` · `col-7` · `col-xl-5` · `col-xl-7` · `d-block` · `d-flex` · `display-6` · `flex-row` · `font-monospace` · `form-text` · `fs-6` · `fw-normal` · `fw-semibold` · `h-100` · `h3` · `h6` · `justify-content-between` · `lh-1` · `me-auto` · `ms-3` · `rounded-1` · `row` · `row-cols-1` · `row-cols-md-2` · `row-cols-xl-4` · `small` · `table` · `table-group-divider` · `table-hover` · `table-responsive` · `table-sm` · `text-bg-danger` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-bg-warning` · `text-body` · `text-body-secondary` · `text-end` · `text-uppercase` |
+| **S03** providers | `align-items-center` · `align-items-start` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `border-opacity-50` · `border-secondary` · `btn` · `btn-close` · `btn-dark` · `btn-outline-danger` · `btn-outline-dark` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `col` · `col-5` · `col-7` · `d-flex` · `fade` · `flex-row` · `flex-shrink-0` · `font-monospace` · `fw-normal` · `fw-semibold` · `h-100` · `h3` · `h5` · `justify-content-between` · `me-auto` · `modal` · `modal-body` · `modal-content` · `modal-dialog` · `modal-dialog-scrollable` · `modal-header` · `modal-lg` · `modal-title` · `ms-3` · `rounded-1` · `row` · `row-cols-1` · `row-cols-lg-2` · `row-cols-xxl-4` · `small` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-body` · `text-body-secondary` · `text-truncate` · `text-uppercase` |
+| **S04** dialog provider | `align-items-center` · `align-items-end` · `align-middle` · `badge` · `bg-body` · `btn` · `btn-close` · `btn-dark` · `btn-group` · `btn-group-sm` · `btn-outline-danger` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `card-header` · `col` · `col-12` · `col-5` · `col-7` · `col-lg-5` · `col-lg-7` · `d-flex` · `font-monospace` · `form-check` · `form-check-input` · `form-check-label` · `form-control` · `form-control-sm` · `form-label` · `form-text` · `fw-normal` · `fw-semibold` · `h5` · `h6` · `justify-content-between` · `justify-content-end` · `ms-auto` · `row` · `row-cols-1` · `row-cols-md-2` · `row-cols-md-3` · `small` · `table` · `table-responsive` · `table-sm` · `text-bg-secondary` · `text-bg-success` · `text-body-secondary` · `text-break` · `text-danger` · `text-end` · `text-uppercase` · `visually-hidden` · `w-100` |
+| **S05** models/alias | `align-items-center` · `align-items-start` · `align-middle` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `btn` · `btn-dark` · `btn-group` · `btn-group-sm` · `btn-outline-danger` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `d-block` · `d-flex` · `flex-row` · `font-monospace` · `fw-semibold` · `h3` · `justify-content-between` · `me-auto` · `ms-3` · `rounded-1` · `small` · `table` · `table-hover` · `table-responsive` · `table-sm` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-bg-warning` · `text-body` · `text-body-secondary` · `text-center` · `text-end` · `text-uppercase` · `visually-hidden` |
+| **S06** keys | `align-items-center` · `align-items-start` · `align-middle` · `badge` · `bg-body` · `bg-warning` · `bg-white` · `border-bottom` · `btn` · `btn-dark` · `btn-group` · `btn-group-sm` · `btn-outline-danger` · `btn-outline-secondary` · `btn-sm` · `card` · `card-footer` · `d-block` · `d-flex` · `flex-grow-1` · `flex-row` · `font-monospace` · `fw-semibold` · `h3` · `justify-content-between` · `me-auto` · `ms-3` · `progress` · `progress-bar` · `rounded-1` · `small` · `table` · `table-hover` · `table-responsive` · `table-sm` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-bg-warning` · `text-body` · `text-body-secondary` · `text-end` · `text-nowrap` · `text-uppercase` · `visually-hidden` |
+| **S07** key reveal | `alert` · `alert-warning` · `align-items-start` · `bg-body` · `bg-body-tertiary` · `border` · `btn` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-header` · `d-flex` · `font-monospace` · `form-control` · `form-label` · `form-text` · `h3` · `h6` · `input-group` · `justify-content-between` · `overflow-auto` · `rounded` · `small` · `text-body-secondary` · `text-uppercase` |
+| **S08** sessions | `align-items-center` · `align-items-start` · `align-middle` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `btn` · `btn-outline-danger` · `btn-outline-secondary` · `btn-sm` · `card` · `d-block` · `d-flex` · `flex-row` · `font-monospace` · `fw-semibold` · `h3` · `justify-content-between` · `me-auto` · `ms-3` · `rounded-1` · `small` · `table` · `table-hover` · `table-responsive` · `table-sm` · `text-bg-dark` · `text-bg-success` · `text-body` · `text-body-secondary` · `text-break` · `text-end` · `text-uppercase` · `visually-hidden` |
+| **S09** usage | `align-items-center` · `align-items-start` · `align-middle` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `btn` · `btn-dark` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `card-header` · `d-flex` · `flex-row` · `font-monospace` · `form-check` · `form-check-input` · `form-check-label` · `form-control` · `form-control-sm` · `form-label` · `form-select` · `form-select-sm` · `fw-semibold` · `h3` · `h6` · `justify-content-between` · `me-auto` · `ms-3` · `rounded-1` · `row` · `row-cols-2` · `row-cols-md-3` · `row-cols-xl-6` · `small` · `table` · `table-danger` · `table-hover` · `table-responsive` · `table-sm` · `text-bg-danger` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-bg-warning` · `text-body` · `text-body-secondary` · `text-center` · `text-end` · `text-uppercase` |
+| **S10** settings | `align-items-center` · `align-items-start` · `badge` · `bg-body` · `bg-white` · `border-bottom` · `border-top` · `btn` · `btn-dark` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `card-header` · `col-12` · `col-4` · `col-8` · `col-md-6` · `d-flex` · `flex-row` · `form-control` · `form-label` · `form-text` · `fw-normal` · `fw-semibold` · `h3` · `h6` · `invalid-feedback` · `is-invalid` · `justify-content-between` · `me-auto` · `ms-3` · `rounded-1` · `row` · `small` · `text-bg-dark` · `text-body` · `text-body-secondary` · `text-danger` · `text-uppercase` |
+| **S11** error | `alert` · `alert-info` · `align-items-center` · `badge` · `bg-body` · `btn` · `btn-dark` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `col-12` · `col-lg-6` · `col-md-8` · `d-flex` · `fw-semibold` · `h4` · `justify-content-center` · `rounded-1` · `row` · `small` · `text-bg-dark` · `text-body-secondary` · `text-uppercase` |
+| **F1–F5** 5 luồng | `alert` · `alert-info` · `alert-warning` · `align-items-center` · `align-items-end` · `align-items-start` · `align-middle` · `align-self-start` · `badge` · `border` · `btn` · `btn-close` · `btn-danger` · `btn-dark` · `btn-group` · `btn-group-sm` · `btn-outline-danger` · `btn-outline-dark` · `btn-outline-secondary` · `btn-sm` · `card` · `card-body` · `card-footer` · `card-header` · `col` · `col-12` · `col-5` · `col-7` · `col-lg-5` · `col-lg-7` · `d-block` · `d-flex` · `fade` · `font-monospace` · `form-control` · `form-control-sm` · `form-label` · `fw-normal` · `fw-semibold` · `h-100` · `h3` · `h5` · `h6` · `input-group` · `justify-content-between` · `modal` · `modal-body` · `modal-content` · `modal-dialog` · `modal-dialog-centered` · `modal-dialog-scrollable` · `modal-footer` · `modal-header` · `modal-lg` · `modal-title` · `ms-auto` · `rounded` · `row` · `row-cols-1` · `row-cols-md-3` · `row-cols-xl-2` · `small` · `table` · `table-responsive` · `table-sm` · `text-bg-dark` · `text-bg-secondary` · `text-bg-success` · `text-body-secondary` · `text-break` · `text-end` · `text-uppercase` · `w-100` |
 
-**Không dùng** (đã cân nhắc và loại): `dropdown`, `toast`, `spinner`, `list-group`, `offcanvas`, `accordion`, `pagination` — mỗi thứ hoặc không cần, hoặc tạo thêm một cơ chế trạng thái phải canh. Số đo: `list-group/dropdown/spinner = 0` lần trong `index.html`.
+Khung dùng chung ở mọi màn có nav: `navbar navbar-expand navbar-brand navbar-nav nav-item nav-link flex-row me-auto ms-3 small active` + `container-xxl` / `container`.
+
+Thang khoảng cách thật đã dùng (dist Bootstrap, không tự đặt): `g-2 g-3 g-4` · `gap-1 gap-2 gap-3` · `mb-0 mb-1 mb-2 mb-3 mb-4` · `mt-2 mt-3 mt-4` · `mx-auto` · `p-2 p-3 p-4` · `pb-2 pb-4 pb-5` · `pt-3` · `px-3` · `py-1 py-4 py-5` · grid `row` `col` `col-4` `col-5` `col-7` `col-8` `col-12` `col-md-6` `col-md-8` `col-lg-5` `col-lg-6` `col-lg-7` `col-xl-5` `col-xl-7`.
+
+**Không dùng** (đã cân nhắc và loại): `dropdown`, `toast`, `spinner`, `list-group`, `offcanvas`, `accordion`, `pagination` — mỗi thứ hoặc không cần, hoặc tạo thêm một cơ chế trạng thái phải canh. Số đo: `list-group`/`dropdown`/`spinner` = **0** lần trong `index.html`.
 
 ---
 
@@ -181,17 +187,19 @@ Bảo mật                             ok   12 key_id công khai, 0 secret
 → TẤT CẢ ĐẠT  (exit 0)
 ```
 
-Phần **tương tác** (không đo được bằng grep) kiểm bằng jsdom + htmx thật trên `index.html` và `standalone.html`, 7 thao tác:
+Phần **tương tác** (grep không đo được) do `test/flows.mjs` đo — jsdom + `vendor/htmx.min.js` + `vendor/bootstrap.bundle.min.js` + `app.js` thật, mỗi luồng một DOM sạch:
 
-| Thao tác | Kết quả đo |
-|---|---|
-| F1 toggle | 1 request · `aria-checked` true→false · nhãn Bật→Tắt · focus về `toggle-demo` · flash có chữ · scrollY 0 |
-| F2 mở dialog | 1 request · modal `show` · body có nội dung form · URL không đổi |
-| F3 thêm key | 1 request · pool 2→3 hàng |
-| F3 xoá key | 1 request · **modal xác nhận có hiện** · pool 3→1 · **0 `window.confirm()`** |
-| F4 rotate | 1 request · flash "secret mới chỉ hiện một lần" |
-| F4 revoke | 1 request · badge "đã thu hồi" · nút còn 1 |
-| F5 archive | 1 request · bảng 2→1 hàng · flash "đã archive alias ds-flash" |
+```
+$ node design/prototype-v2/test/flows.mjs
+  ok   F1 toggle provider: 1 request, aria đảo, focus giữ, không reload   (8 assert)
+  ok   F2 mở dialog: 1 request, nội dung có TRƯỚC rồi dialog mới mở      (7 assert)
+  ok   F3 thêm/xoá key: 2 request, xoá qua modal lib, không POST trước   (9 assert)
+  ok   F4 rotate/revoke key: modal xác nhận, 1 request, secret một lần  (11 assert)
+  ok   F5 archive alias: 1 request, hàng biến mất, flash xanh            (6 assert)
+  5 luồng · 41 assert · TẤT CẢ PASS  (exit 0)
+```
+
+Harness bắt được lỗi thật, không phải assert rỗng (mutation-test): bỏ `data-focus-id` khỏi nút toggle → FAIL đúng 1 assert (`focus về đúng nút`); chèn một `window.confirm()` vào `app.js` → FAIL 4/5 luồng ở assert `0 confirm()`.
 
 **Giới hạn đã biết:** môi trường agent không có Chromium chạy được (`libnss3` thiếu, Playwright MCP ở namespace khác nên không mở được `file://`/localhost). Vì vậy: (a) tương tác kiểm bằng jsdom, (b) **ảnh chụp thật phải do user/CTO mở `standalone.html` xác nhận** — đây là lý do prototype được đính kèm dạng 1 file. Hình dạng thị giác (màu, khoảng cách) chưa có ai nhìn bằng mắt; phần đó thuộc buổi duyệt.
 

@@ -71,6 +71,30 @@ src=re.sub(r'^\s*//.*$','',src,flags=re.M)
 print(len(re.findall(r'\b(?:window\.)?confirm\s*\(', src)))" )
 [ "$n" -eq 0 ] && ok '0 lời gọi confirm() trong app.js (chỉ dialog của lib)' || bad "$n lời gọi confirm()"
 
+h 'AC-2 · docs/ui-v2.md §4 ghi class literal, không dạng ghép'
+python3 - <<'PY2' && ok 'mọi class trong bảng §4 có thật trong index.html, 0 dạng ghép' || bad 'bảng §4 có class không có thật / dạng ghép'
+import re, sys, pathlib
+doc = pathlib.Path('../../docs/ui-v2.md').read_text()
+sec = doc[doc.index('## 4. Component lib'):doc.index('## 5. Năm luồng')]
+rows = [l for l in sec.splitlines() if l.startswith('| **')]
+tokens = set()
+for r in rows:
+    for m in re.finditer(r'`([a-z0-9-]+)`', r.split('|')[2]):
+        tokens.add(m.group(1))
+html = pathlib.Path('index.html').read_text()
+present = set()
+for m in re.finditer(r'class="([^"]*)"', html):
+    present |= set(m.group(1).split())
+missing = sorted(t for t in tokens if t not in present)
+# chỉ soi các dòng bảng; phần văn xuôi có nhắc dạng ghép như một ví dụ sai
+compound = sorted({m for r in rows for m in re.findall(r'`[a-z0-9-]+/[a-z0-9/]+`', r)})
+if missing:
+    print('    class không xuất hiện trong index.html:', missing); sys.exit(1)
+if compound:
+    print('    dạng ghép:', compound); sys.exit(1)
+print('    %d class literal trong %d dòng bảng' % (len(tokens), len(rows)))
+PY2
+
 h 'AC-3 · 5 luồng bấm nút'
 flows=$(grep -o 'data-flow="F[^"]*"' index.html | grep -v '…' | sort -u)
 [ "$(printf '%s\n' "$flows" | wc -l)" -eq 5 ] && ok "5 luồng: $(printf '%s ' $flows)" || bad 'không đủ 5 luồng'
