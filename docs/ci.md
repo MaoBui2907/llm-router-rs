@@ -102,17 +102,20 @@ full-match ở cả hai job — key `v0-rust-lint-…` và `v0-rust-test-…`):
 | `cargo clippy` | 1m20s · 1m49s | 1m46s · 2m09s · 2m04s |
 | `cargo test --all-targets` | 4m26s · 6m28s | 5m09s · 6m46s · 8m26s |
 
-Năm run **1 job** đã đo — đây mới là cấu hình được ship, nên đây là bằng chứng của AC-3 (không
-phải 3 run của cấu hình tách phía trên): [47965285945](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47965285945)
+Sáu run **1 job** đã đo — đây mới là cấu hình được ship, nên đây là bằng chứng của AC-3 (không
+phải 3 run của cấu hình tách phía trên). Danh sách này **không** gắn với head bàn giao: head đổi thì
+thêm run, không đổi nhãn. [47965285945](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47965285945)
 `26743c64` — **6m04s** / **6,38 job-min**; [47966901387](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47966901387)
 `b000e9b8` — **8m38s** / **8,97 job-min**; [47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205)
 `04b4cda8` — wall **8m22s**, **8,75 job-min**, 4 job; [47982133017](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47982133017)
 `1c366993` — wall **10m17s**, **10,58 job-min**, 4 job; [47984326656](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47984326656)
-`87207541` (head bàn giao) — wall **10m39s**, **11,12 job-min**, 4 job (`cargo clippy` 2m13s +
-`cargo test --all-targets` 8m04s). Cả năm đều xanh và đều **dưới ngưỡng 13 phút**, nhưng chúng cho
+`87207541` — wall **10m39s**, **11,12 job-min**, 4 job (`cargo clippy` 2m13s +
+`cargo test --all-targets` 8m04s); [47986812319](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47986812319)
+`d7c3d45` — wall **8m58s**, **9,00 job-min**, 4 job. Cả sáu đều xanh và đều **dưới ngưỡng 13 phút**, nhưng chúng cho
 thấy biến thiên thật của `cargo test` trên cấu hình 1 job là **rộng hơn** dải 6–9 phút mà bảng trên
 tóm tắt, và **cận trên thật cao hơn** dải đã ghi ở bản trước của tài liệu (8,8–10,6 job-min): run
-bàn giao đẩy cận trên lên **11,12 job-min**. Xác nhận việc revert không làm mất gate nào; đồng thời
+`87207541` đẩy cận trên lên **11,12 job-min**. Cận dưới thật cũng thấp hơn bản trước: `26743c64`
+= **6,38 job-min**, không phải 8,75 — bản trước chỉ dẫn 3 run cuối nên bỏ sót hai run nhanh nhất. Xác nhận việc revert không làm mất gate nào; đồng thời
 là lý do **không** nên hứa một con số wall time cố định cho run PR — chỉ nên hứa "< 13 phút" và
 job-min là **min–max của các run đã đo**, cập nhật khi có run nằm ngoài.
 
@@ -135,7 +138,7 @@ Repo private, mỗi phút job là quota của plan. Một vòng làm việc đi�
 | | Trước HYP-401 | Sau HYP-401 (giữ 1 job + concurrency) |
 |---|---|---|
 | Run/commit trên nhánh có PR | 1 (`pull_request`), nhưng 7/20 run gần nhất chạy lại SHA đã kiểm | 1; commit mới **cancel** run cũ |
-| job-min/run | 6,38–11,12 (5 run 1 job, đo đến 2026-12-08) | không đổi (cấu hình job giữ nguyên) |
+| job-min/run | 6,38–11,12 (6 run 1 job, đo đến 2026-12-08) | không đổi (cấu hình job giữ nguyên) |
 | job-min/tháng (15 commit) | **≈96–167** + ~70 phút/tháng chạy trùng | **≈96–167**, không còn phần chạy trùng |
 
 Phần tiết kiệm thật của HYP-401 nằm ở **việc bỏ run trùng** (dedupe + cancel), không phải ở việc
@@ -211,7 +214,7 @@ Ghi lại đây để reviewer không đi tìm thứ đã bị bỏ có chủ ý
 | AC của HYP-401 | Trạng thái thực tế |
 |---|---|
 | AC-1 "thu `push` về `main` + `tags: [v*]`" | **Đã vượt yêu cầu**: HYP-402 bỏ **hẳn** trigger `push` khỏi `ci.yml` (quyết định CEO: merge vào `main` chỉ build + push). Trạng thái hiện tại chặt hơn AC-1 đòi. Phần còn thiếu của AC-1 là `concurrency` — đã thêm ở HYP-401. |
-| AC-3 "wall < 13 min" | **Đạt**, đo trên chính cấu hình được bàn giao (1 job `check`, đã revert việc tách), 5 run 1 job: `26743c64` 6m04s / 6,38 job-min; `b000e9b8` 8m38s / 8,97; [47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205) `04b4cda8` = 8m22s / 8,75; [47982133017](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47982133017) `1c366993` = 10m17s / 10,58; head bàn giao [47984326656](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47984326656) `87207541` = 10m39s / 11,12 job-min. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. **Không** dùng số của 3 run cấu hình đã-revert (5m28s / 7m02s / 9m01s) làm bằng chứng AC-3 — đó là số của cấu hình không ship. |
+| AC-3 "wall < 13 min" | **Đạt**, đo trên chính cấu hình được bàn giao (1 job `check`, đã revert việc tách), 6 run 1 job: `26743c64` 6m04s / 6,38 job-min; `b000e9b8` 8m38s / 8,97; [47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205) `04b4cda8` = 8m22s / 8,75; [47982133017](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47982133017) `1c366993` = 10m17s / 10,58; [47984326656](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47984326656) `87207541` = 10m39s / 11,12; head bàn giao [47986812319](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47986812319) `d7c3d45` = 8m58s / 9,00 job-min. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. **Không** dùng số của 3 run cấu hình đã-revert (5m28s / 7m02s / 9m01s) làm bằng chứng AC-3 — đó là số của cấu hình không ship. |
 | AC-4 "`docker compose up` (AC-4) … vẫn xanh" | Job `compose` **đã bị xoá** ở HYP-402 ("ưu tiên thời gian/credit CI > độ phủ gate"). HYP-401 **không** dựng lại; AC-4 được hiểu lại thành **các gate còn tồn tại** (`lint`, `test`, `workflows`, `issue-gate`, `secret-scan`) vẫn xanh và **không** bị nới (`|| true`, bỏ `-D warnings`, bỏ `--all-targets`). Muốn khôi phục lớp kiểm image thì đó là issue riêng. |
 
 ## Rủi ro đã biết
