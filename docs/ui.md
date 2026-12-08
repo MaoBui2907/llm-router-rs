@@ -919,7 +919,9 @@ nào trong fragment; mỗi ô là `overflow-wrap: anywhere`.
 **Bẫy đã đo được (HYP-400):** grid/flex item mặc định `min-width: auto`, nên id `vendor/model:free` dài
 kéo track rộng hơn container rồi `overflow-x: hidden` của `.model-rows` **cắt** cột cuối (31/50 dòng,
 tới 70px); và vì `.model-pick` là `<button>` nên rule toàn cục `button { white-space: nowrap }` giữ id
-trên một dòng không ngắt được (205px chữ trong ô 161px). Sửa bằng `min-width: 0` cho mọi ô +
+trên một dòng không ngắt được (205px chữ trong ô 161px) — bẫy này chỉ còn ở form alias, nơi id vẫn là
+`<button>`; ở panel `/providers/{id}` id là `<span class="model-pick is-static">` từ HYP-400 D2 nên
+không còn chịu rule đó, nhưng `white-space: normal` vẫn đặt tường minh để hai mount không lệch. Sửa bằng `min-width: 0` cho mọi ô +
 `white-space: normal` cho id/tên/ô số — **không** nới ngưỡng lên 1024px: đã ép thử bảng 7 cột ở
 viewport 768px, 0 ô bị cắt, hàng cao nhất 67px. Hai bất biến này được chốt bằng test đọc CSS phục vụ
 (`tests/provider_models.rs`), gỡ fix là test đỏ.
@@ -1536,7 +1538,7 @@ EOF
 | `--accent` | 1 | admin_auth.rs:384 |
 | `plaintext-key` (assert **âm**: trang lỗi không được có) | 1 | client_keys.rs:196 — dùng thật thì xem §9.1 |
 | `data-quota-banner` | 3 | dashboard_usage.rs:1521, dashboard_usage.rs:1530, dashboard_usage.rs:1542 |
-| `data-model-count=` | 1 | presets.rs:557 (HYP-400 thêm 6 assert cùng thuộc tính trong `provider_models.rs`) |
+| `data-model-count=` | 1 | presets.rs:557 (HYP-400 thêm 8 assert cùng thuộc tính trong `provider_models.rs`, gồm `a_model_id_is_clickable_only_where_the_field_it_fills_exists` cho D2 và `an_above_ceiling_price_is_printed_and_never_written_into_the_form` cho D3) |
 | `banner error` | 1 | client_keys.rs:193 |
 | `<option value="day" selected>` | 1 | client_keys.rs:410 |
 | `value="custom" selected` | 1 | presets.rs:706 |
