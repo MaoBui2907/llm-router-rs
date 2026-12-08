@@ -1,0 +1,2074 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta name="color-scheme" content="light">
+<title>llm-router admin v2 — prototype (Bootstrap 5.3)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<!-- `hx-ext="mock"` là DUY NHẤT thứ chỉ có ở prototype: nó trả lời htmx bằng
+     fragment trong `<template data-mock>` để trang chạy được với file://.
+     Bản thật bỏ attribute này, mọi thứ còn lại giữ nguyên. -->
+<body class="bg-body-tertiary" hx-ext="mock">
+
+<!-- ==========================================================================
+     HYP-416 — prototype v2, cổng duyệt trước khi Engineer chạm `src/**`.
+
+     Mở trực tiếp bằng `file://`, không cần server, không CDN: mọi thứ nạp từ
+     `vendor/` (Bootstrap 5.3.3 MIT + htmx 2.0.4 0BSD, đã vendor).
+
+     Quy ước đọc file này:
+       * `[data-screen="…"]` = một màn render đầy đủ như askama sẽ xuất ra;
+       * `[data-flow="…"]`   = một luồng "bấm nút" bấm được thật, có bộ đếm
+                               request ở thanh trên để chứng minh không reload;
+       * mọi secret ở đây là `••••` + 4 ký tự cuối — không có key thật.
+
+     Bảng component theo màn + ngưỡng số đo + license: `docs/ui-v2.md`.
+     ========================================================================== -->
+
+<nav class="navbar navbar-expand bg-white border-bottom sticky-top" aria-label="Prototype">
+  <div class="container-xxl">
+    <span class="navbar-brand mb-0 small text-body-secondary text-uppercase">Prototype HYP-416</span>
+    <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto small">
+      <li class="nav-item"><a class="nav-link py-1" href="#s01">01 login</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s02">02 dashboard</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s03">03 providers</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s04">04 dialog</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s05">05 models</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s06">06 keys</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s07">07 reveal</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s08">08 sessions</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s09">09 usage</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s10">10 settings</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s11">11 error</a></li>
+      <li class="nav-item"><a class="nav-link py-1 fw-semibold" href="#f1">5 luồng</a></li>
+    </ul>
+    <span class="small text-body-secondary">
+      <span data-request-log class="font-monospace" aria-live="polite">request: 0</span>
+    </span>
+  </div>
+</nav>
+
+<main>
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta name="color-scheme" content="light">
+<title>llm-router admin v2 — prototype (Bootstrap 5.3)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<body class="bg-body-tertiary">
+
+<!-- ==========================================================================
+     HYP-416 — prototype v2, cổng duyệt trước khi Engineer chạm `src/**`.
+
+     Mở trực tiếp bằng `file://`, không cần server, không CDN. Mọi thứ nạp từ
+     `vendor/` (Bootstrap 5.3.3 + htmx 2.0.4 đã vendor, MIT/0BSD).
+
+     Quy ước đọc file này:
+       * `[data-screen="…"]` = một màn render đầy đủ như askama sẽ xuất ra;
+       * `[data-flow="…"]`   = một luồng "bấm nút" bấm được thật, có bộ đếm
+                               request ngay trên màn để chứng minh không reload;
+       * mọi secret ở đây là `••••` + 4 ký tự cuối, không có key thật.
+
+     Bảng component theo màn + ngưỡng số đo: `docs/ui-v2.md`.
+     ========================================================================== -->
+
+<nav class="navbar navbar-expand bg-white border-bottom sticky-top" aria-label="Prototype">
+  <div class="container-xxl">
+    <span class="navbar-brand mb-0 small text-body-secondary text-uppercase">Prototype HYP-416</span>
+    <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto small">
+      <li class="nav-item"><a class="nav-link py-1" href="#s01">01 login</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s02">02 dashboard</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s03">03 providers</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s04">04 dialog</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s05">05 models</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s06">06 keys</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s07">07 reveal</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s08">08 sessions</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s09">09 usage</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s10">10 settings</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s11">11 error</a></li>
+      <li class="nav-item"><a class="nav-link py-1 fw-semibold" href="#f1">5 luồng</a></li>
+    </ul>
+    <span class="small text-body-secondary">
+      request <span data-request-log class="font-monospace" aria-live="polite">request: 0</span>
+    </span>
+  </div>
+</nav>
+
+<main>
+
+<!-- ============================================================ 01 LOGIN -->
+<section class="border-bottom pb-5" id="s01">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S01</strong> login — trạng thái lỗi (sai mật khẩu), không có topbar</p>
+  <div data-screen="login" class="bg-body py-5">
+    <div class="container">
+      <div class="row justify-content-center">
+        <div class="col-12 col-md-8 col-lg-5">
+          <a class="navbar-brand d-flex align-items-center gap-2 mb-3" href="#s02">
+            <span class="badge text-bg-dark rounded-1">LR</span>
+            <span class="fw-semibold">llm-router</span>
+            <span class="text-body-secondary">· admin</span>
+          </a>
+          <div class="card shadow-sm">
+            <div class="card-body p-4">
+              <p class="text-uppercase small text-body-secondary mb-1">Bảng điều khiển</p>
+              <h1 class="h4 mb-3">Đăng nhập</h1>
+
+              <div class="alert alert-danger d-flex gap-2" role="alert">
+                <span aria-hidden="true">!</span>
+                <div>
+                  <p class="mb-1">Email hoặc mật khẩu không đúng.</p>
+                  <p class="small mb-0">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</p>
+                </div>
+              </div>
+
+              <form method="post" action="/login" autocomplete="on">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <div class="mb-3">
+                  <label class="form-label" for="email">Email <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control is-invalid" id="email" name="email" type="email"
+                         value="mao@example.com" autocomplete="username" required aria-invalid="true"
+                         aria-describedby="email-error">
+                  <div class="invalid-feedback" id="email-error">Sai địa chỉ hoặc mật khẩu.</div>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="password">Mật khẩu <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control" id="password" name="password" type="password"
+                         autocomplete="current-password" required aria-describedby="password-hint">
+                  <div class="form-text" id="password-hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                  <button class="btn btn-dark" type="submit">Đăng nhập</button>
+                  <span class="form-text mb-0">Một tài khoản quản trị duy nhất.</span>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== 02 DASHBOARD -->
+<section class="border-bottom pb-5" id="s02">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S02</strong> dashboard <code>/</code> — có traffic · 4 số liệu chính · 3 bảng</p>
+  <div data-screen="dashboard" class="bg-body">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link active" href="#s02" aria-current="page">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">14 ngày gần nhất · 24/11 → 08/12</p>
+          <h1 class="h3 mb-1">Tổng quan</h1>
+          <p class="text-body-secondary mb-0">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
+        </div>
+        <div class="d-flex gap-2">
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Usage chi tiết</a>
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Export CSV</a>
+        </div>
+      </div>
+
+      <div class="alert alert-warning d-flex gap-2" role="alert">
+        <span aria-hidden="true">!</span>
+        <div>
+          <p class="mb-1"><strong>2 client key</strong> đã chạm ngưỡng cảnh báo hạn mức của kỳ hiện tại.</p>
+          <p class="form-text mb-1">Ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = 80%). Request vẫn được phục vụ; vượt 100% mới trả <code>429 quota_exceeded</code>.</p>
+          <p class="mb-0"><a href="#s06">Xem key trong Client key</a></p>
+        </div>
+      </div>
+
+      <div class="row row-cols-1 row-cols-md-2 row-cols-xl-4 g-3 mb-4">
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Chi phí 14 ngày</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">3.421869 <span class="fs-6 text-body-secondary">USD</span></p>
+            <p class="small text-body-secondary mb-0">1.842 request · 7 lỗi</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Token</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">4.186.204</p>
+            <p class="small text-body-secondary mb-0">prompt + completion, token upstream báo về</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Đang giữ chỗ</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">0.041200 <span class="fs-6 text-body-secondary">USD</span></p>
+            <p class="small text-body-secondary mb-0">pending, chưa settle</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Thiếu usage</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">3</p>
+            <p class="mb-0"><span class="badge text-bg-warning">3 request upstream không trả usage</span></p>
+          </div></div>
+        </div>
+      </div>
+
+      <div class="card mb-4">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Theo ngày</h2>
+          <span class="small text-body-secondary">Múi giờ UTC · 14 dòng</span>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+            <thead class="table-group-divider">
+              <tr>
+                <th scope="col">Ngày</th>
+                <th scope="col" class="text-end">Request</th>
+                <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">Thiếu usage</th>
+                <th scope="col" class="text-end">Lỗi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="font-monospace">2026-12-08</td><td class="text-end font-monospace">214</td><td class="text-end font-monospace">612.004</td><td class="text-end font-monospace">98.221</td><td class="text-end font-monospace">0.481203</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">1</td></tr>
+              <tr><td class="font-monospace">2026-12-07</td><td class="text-end font-monospace">402</td><td class="text-end font-monospace">1.104.882</td><td class="text-end font-monospace">201.400</td><td class="text-end font-monospace">0.912880</td><td class="text-end font-monospace"><span class="badge text-bg-warning">2</span></td><td class="text-end font-monospace">4</td></tr>
+              <tr><td class="font-monospace">2026-12-06</td><td class="text-end font-monospace">388</td><td class="text-end font-monospace">998.120</td><td class="text-end font-monospace">184.006</td><td class="text-end font-monospace">0.844011</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">2</span></td></tr>
+              <tr><td class="font-monospace">2026-12-05</td><td class="text-end font-monospace">241</td><td class="text-end font-monospace">701.338</td><td class="text-end font-monospace">120.884</td><td class="text-end font-monospace">0.530770</td><td class="text-end font-monospace">1</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-04</td><td class="text-end font-monospace">597</td><td class="text-end font-monospace">769.860</td><td class="text-end font-monospace">149.320</td><td class="text-end font-monospace">0.653005</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</div>
+      </div>
+
+      <div class="row g-3 mb-4">
+        <div class="col-12 col-xl-7">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Top 5 key theo chi phí</h2>
+              <a class="small" href="#s09">Xem toàn bộ usage</a>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+                <thead><tr>
+                  <th scope="col">Key</th>
+                  <th scope="col" class="text-end">Request</th>
+                  <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                </tr></thead>
+                <tbody>
+                  <tr><td><a href="#s06" class="fw-semibold">laptop</a><span class="d-block small text-body-secondary font-monospace">ck_9f21</span></td><td class="text-end font-monospace">1.102</td><td class="text-end font-monospace">2.041880</td></tr>
+                  <tr><td><a href="#s06" class="fw-semibold">ci-runner</a><span class="d-block small text-body-secondary font-monospace">ck_4b07</span></td><td class="text-end font-monospace">588</td><td class="text-end font-monospace">1.132004</td></tr>
+                  <tr><td><a href="#s06" class="fw-semibold">team-thao</a><span class="d-block small text-body-secondary font-monospace">ck_77ac</span></td><td class="text-end font-monospace">152</td><td class="text-end font-monospace">0.247985</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-xl-5">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Cấu hình hiện tại</h2>
+              <span class="small text-body-secondary">4 provider · 6 alias · 3 key</span>
+            </div>
+            <div class="card-body">
+              <dl class="row mb-0 small">
+                <dt class="col-5 text-body-secondary fw-normal">Provider</dt>
+                <dd class="col-7 mb-2"><strong>4</strong> hoạt động, <strong>2</strong> đang bật</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Model alias</dt>
+                <dd class="col-7 mb-2"><strong>6</strong> đang bật</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Client key còn hiệu lực</dt>
+                <dd class="col-7 mb-2"><strong>3</strong> còn hiệu lực, <strong>2</strong> có hạn mức</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Proxy</dt>
+                <dd class="col-7 mb-0 font-monospace">POST /v1/chat/completions · GET /v1/models</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Provider</h2>
+          <a class="small" href="#s03">Quản lý provider</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Provider đang hoạt động</caption>
+            <thead><tr>
+              <th scope="col">Provider</th>
+              <th scope="col">Base URL</th>
+              <th scope="col">Key upstream</th>
+              <th scope="col" class="text-end">Alias <span class="small text-body-secondary">đang bật</span></th>
+              <th scope="col">Trạng thái</th>
+            </tr></thead>
+            <tbody>
+              <tr>
+                <td><a class="fw-semibold" href="#s03">DeepSeek API</a><span class="d-block small text-body-secondary font-monospace">deepseek</span></td>
+                <td class="font-monospace">https://api.deepseek.com/v1</td>
+                <td><span class="font-monospace">••••9f2c</span> <span class="small text-body-secondary">· key #1</span></td>
+                <td class="text-end font-monospace">4</td>
+                <td><span class="badge text-bg-success">bật</span></td>
+              </tr>
+              <tr>
+                <td><a class="fw-semibold" href="#s03">OpenRouter</a><span class="d-block small text-body-secondary font-monospace">openrouter</span></td>
+                <td class="font-monospace">https://openrouter.ai/api/v1</td>
+                <td><span class="badge text-bg-secondary">không dùng key</span></td>
+                <td class="text-end font-monospace">0</td>
+                <td><span class="badge text-bg-secondary">chưa cấu hình</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- ======================================================= 03 PROVIDERS -->
+<section class="border-bottom pb-5" id="s03">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S03</strong> providers <code>/providers</code> — grid preset cố định; toggle + dialog <strong>bấm được thật</strong> (luồng 1, 2, 3)</p>
+  <div data-screen="providers-list" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link active" href="#s03" aria-current="page">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <!-- flash: vùng duy nhất nhận HX-Trigger, không toast tự biến mất -->
+      <div data-flash-region aria-live="polite"></div>
+
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Cấu hình upstream</p>
+          <h1 class="h3 mb-1">Provider</h1>
+          <p class="text-body-secondary mb-0">Danh sách provider là cố định. Một provider là một tầng kết nối và giữ được nhiều key upstream; bấm <em>Cấu hình</em> để mở dialog và quản lý key ngay tại chỗ.</p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="#s03">Thêm provider tự nhập</a>
+      </div>
+
+      <p class="small text-body-secondary">4 provider được hỗ trợ · bật toggle để cấu hình · archive không xoá lịch sử usage</p>
+
+      <div class="row row-cols-1 row-cols-lg-2 row-cols-xxl-4 g-3">
+
+        <!-- card: DeepSeek, configured + enabled. `id` is the htmx swap target:
+             bấm toggle chỉ thay đúng card này, không render lại trang. -->
+        <div class="col">
+          <div class="card h-100" id="provider-card-deepseek">
+            <div class="card-body">
+              <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <svg class="flex-shrink-0" viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 8h20"/><path d="M9 14l7 6 7-6"/><path d="M12 21l4 4 4-4"/></svg>
+                  <div>
+                    <p class="mb-0 fw-semibold">DeepSeek API</p>
+                    <p class="mb-0 small text-body-secondary font-monospace">deepseek</p>
+                  </div>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button"
+                        data-focus-id="dialog-deepseek"
+                        hx-get="/providers/dialog?preset=deepseek"
+                        hx-target="#provider-dialog-body"
+                        hx-swap="innerHTML">Cấu hình</button>
+              </div>
+
+              <p class="mb-2 small font-monospace text-truncate" title="https://api.deepseek.com/v1">https://api.deepseek.com/v1</p>
+
+              <dl class="row mb-2 small">
+                <dt class="col-5 text-body-secondary fw-normal">Key upstream</dt>
+                <dd class="col-7 mb-1 font-monospace">••••9f2c <span class="text-body-secondary">· key #1 / 3</span></dd>
+                <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+                <dd class="col-7 mb-1 font-monospace">4</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Header phụ</dt>
+                <dd class="col-7 mb-0 font-monospace text-body-secondary">—</dd>
+              </dl>
+            </div>
+            <div class="card-footer d-flex align-items-center justify-content-between gap-2">
+              <div class="d-flex align-items-center gap-2">
+                <span class="badge text-bg-success" id="provider-state-deepseek">bật</span>
+                <span class="small text-body-secondary font-monospace">cập nhật 07/12 22:10</span>
+              </div>
+              <div class="d-flex align-items-center gap-2">
+                <form method="post" action="/providers/1/toggle"
+                      hx-post="/providers/1/toggle"
+                      hx-target="#provider-card-deepseek" hx-swap="outerHTML">
+                  <input type="hidden" name="_csrf" value="csrf-placeholder">
+                  <button class="btn btn-sm btn-dark" type="submit"
+                          role="switch" aria-checked="true" aria-pressed="true"
+                          data-focus-id="toggle-deepseek">Bật</button>
+                </form>
+                <button class="btn btn-sm btn-outline-secondary" type="button"
+                        hx-post="/providers/1/test" hx-vals='{"_csrf":"csrf-placeholder"}'
+                        hx-target="#probe-1" hx-swap="innerHTML"
+                        data-focus-id="test-1">Test kết nối</button>
+                <form method="post" action="/providers/1/archive"
+                      data-confirm="Archive provider deepseek? Alias đang trỏ tới nó phải được archive trước.">
+                  <input type="hidden" name="_csrf" value="csrf-placeholder">
+                  <button class="btn btn-sm btn-outline-danger" type="submit" data-focus-id="archive-1">Archive</button>
+                </form>
+              </div>
+            </div>
+            <div id="probe-1" class="px-3 pb-2 small text-body-secondary" role="status"></div>
+          </div>
+        </div>
+
+        <!-- card: OpenRouter, configured + off -->
+        <div class="col">
+          <div class="card h-100" id="provider-card-openrouter">
+            <div class="card-body">
+              <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <svg class="flex-shrink-0" viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="7" cy="16" r="3.25"/><circle cx="25" cy="7" r="3.25"/><circle cx="25" cy="16" r="3.25"/><circle cx="25" cy="25" r="3.25"/><path d="M10.25 16H21.75"/><path d="M10.9 13.6 21.1 9.4"/><path d="M10.9 18.4 21.1 22.6"/></svg>
+                  <div>
+                    <p class="mb-0 fw-semibold">OpenRouter</p>
+                    <p class="mb-0 small text-body-secondary font-monospace">openrouter</p>
+                  </div>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button"
+                        data-focus-id="dialog-openrouter"
+                        hx-get="/providers/dialog?preset=openrouter"
+                        hx-target="#provider-dialog-body"
+                        hx-swap="innerHTML">Cấu hình</button>
+              </div>
+
+              <p class="mb-2 small font-monospace text-truncate" title="https://openrouter.ai/api/v1">https://openrouter.ai/api/v1</p>
+
+              <dl class="row mb-2 small">
+                <dt class="col-5 text-body-secondary fw-normal">Key upstream</dt>
+                <dd class="col-7 mb-1 font-monospace">••••41ab <span class="text-body-secondary">· key #1 / 2</span></dd>
+                <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+                <dd class="col-7 mb-1 font-monospace">1</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Header phụ</dt>
+                <dd class="col-7 mb-0 font-monospace">HTTP-Referer, X-Title</dd>
+              </dl>
+            </div>
+            <div class="card-footer d-flex align-items-center justify-content-between gap-2">
+              <div class="d-flex align-items-center gap-2">
+                <span class="badge text-bg-secondary">tắt</span>
+                <span class="small text-body-secondary font-monospace">cập nhật 06/12 09:02</span>
+              </div>
+              <div class="d-flex align-items-center gap-2">
+                <form method="post" action="/providers/2/toggle"
+                      hx-post="/providers/2/toggle"
+                      hx-target="#provider-card-openrouter" hx-swap="outerHTML">
+                  <input type="hidden" name="_csrf" value="csrf-placeholder">
+                  <button class="btn btn-sm btn-outline-dark" type="submit"
+                          role="switch" aria-checked="false" aria-pressed="false"
+                          data-focus-id="toggle-openrouter">Tắt</button>
+                </form>
+                <button class="btn btn-sm btn-outline-secondary" type="button"
+                        hx-post="/providers/2/test" hx-vals='{"_csrf":"csrf-placeholder"}'
+                        hx-target="#probe-2" hx-swap="innerHTML"
+                        data-focus-id="test-2">Test kết nối</button>
+                <form method="post" action="/providers/2/archive"
+                      data-confirm="Archive provider openrouter? Alias đang trỏ tới nó phải được archive trước.">
+                  <input type="hidden" name="_csrf" value="csrf-placeholder">
+                  <button class="btn btn-sm btn-outline-danger" type="submit" data-focus-id="archive-2">Archive</button>
+                </form>
+              </div>
+            </div>
+            <div id="probe-2" class="px-3 pb-2 small text-body-secondary" role="status"></div>
+          </div>
+        </div>
+
+        <!-- card: Command Code, chưa cấu hình -->
+        <div class="col">
+          <div class="card h-100 border-secondary border-opacity-50" id="provider-card-commandcode">
+            <div class="card-body">
+              <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <svg class="flex-shrink-0" viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 11l6 5-6 5"/><path d="M17 21h7"/></svg>
+                  <div>
+                    <p class="mb-0 fw-semibold">Command Code</p>
+                    <p class="mb-0 small text-body-secondary font-monospace">commandcode</p>
+                  </div>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button" disabled>Cấu hình</button>
+              </div>
+
+              <p class="mb-2 small font-monospace text-truncate" title="https://api.commandcode.ai/provider/v1">https://api.commandcode.ai/provider/v1</p>
+
+              <dl class="row mb-2 small">
+                <dt class="col-5 text-body-secondary fw-normal">Key upstream</dt>
+                <dd class="col-7 mb-1 font-monospace text-body-secondary">—</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+                <dd class="col-7 mb-1 font-monospace text-body-secondary">—</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Header phụ</dt>
+                <dd class="col-7 mb-0 font-monospace text-body-secondary">—</dd>
+              </dl>
+            </div>
+            <div class="card-footer d-flex align-items-center justify-content-between gap-2">
+              <span class="badge text-bg-secondary">chưa cấu hình</span>
+              <form method="post" action="/providers/preset/commandcode/enable"
+                    hx-post="/providers/preset/commandcode/enable"
+                    hx-target="#provider-card-commandcode" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <button class="btn btn-sm btn-outline-dark" type="submit"
+                        role="switch" aria-checked="false" aria-pressed="false"
+                        data-focus-id="toggle-commandcode">Tắt</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- card: Ollama, keyless preset -->
+        <div class="col">
+          <div class="card h-100 border-secondary border-opacity-50" id="provider-card-ollama">
+            <div class="card-body">
+              <div class="d-flex align-items-start justify-content-between gap-2 mb-2">
+                <div class="d-flex align-items-center gap-2">
+                  <svg class="flex-shrink-0" viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="9" width="14" height="14" rx="2"/><path d="M13 9V4M19 9V4M13 28v-5M19 28v-5"/><path d="M9 13H4M9 19H4M28 13h-5M28 19h-5"/></svg>
+                  <div>
+                    <p class="mb-0 fw-semibold">Ollama (local)</p>
+                    <p class="mb-0 small text-body-secondary font-monospace">ollama</p>
+                  </div>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button" disabled>Cấu hình</button>
+              </div>
+
+              <p class="mb-2 small font-monospace text-truncate" title="http://localhost:11434/v1">http://localhost:11434/v1</p>
+
+              <dl class="row mb-2 small">
+                <dt class="col-5 text-body-secondary fw-normal">Key upstream</dt>
+                <dd class="col-7 mb-1"><span class="badge text-bg-secondary">không dùng key</span></dd>
+                <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+                <dd class="col-7 mb-1 font-monospace text-body-secondary">—</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Header phụ</dt>
+                <dd class="col-7 mb-0 font-monospace text-body-secondary">—</dd>
+              </dl>
+            </div>
+            <div class="card-footer d-flex align-items-center justify-content-between gap-2">
+              <span class="badge text-bg-secondary">chưa cấu hình</span>
+              <form method="post" action="/providers/preset/ollama/enable"
+                    hx-post="/providers/preset/ollama/enable"
+                    hx-target="#provider-card-ollama" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <button class="btn btn-sm btn-outline-dark" type="submit"
+                        role="switch" aria-checked="false" aria-pressed="false"
+                        data-focus-id="toggle-ollama">Tắt</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="small text-body-secondary mt-3 mb-0">
+        Upstream OpenAI-compatible nằm ngoài danh sách preset: <a href="#s03">thêm provider tự nhập</a>.
+        Archive không xoá dữ liệu — lịch sử usage vẫn giữ nguyên.
+      </p>
+    </div>
+
+    <!-- ONE dialog for the whole page. The fragment is fetched into
+         #provider-dialog-body; app.js opens the modal *after* the swap
+         (htmx:afterSwap) — that is why it cannot flicker.
+         Không còn `?open=<slug>` + `hx-trigger="load"`: mở dialog là state
+         phía client, không phải một request thứ ba. -->
+    <div class="modal fade" id="provider-dialog" tabindex="-1"
+         aria-labelledby="provider-dialog-title" aria-hidden="true">
+      <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2 class="modal-title h5" id="provider-dialog-title">Cấu hình provider</h2>
+            <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Đóng"></button>
+          </div>
+          <div class="modal-body" id="provider-dialog-body">
+            <p class="text-body-secondary mb-0">Bấm <strong>Cấu hình</strong> trên một card để mở nội dung tại đây.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================== 04 DIALOG (pool) -->
+<section class="border-bottom pb-5" id="s04">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S04</strong> dialog provider — <strong>1 dialog / provider chứa nhiều key</strong> (HYP-405); thêm/xoá key bấm được thật (luồng 3)</p>
+  <div data-screen="provider-dialog" class="bg-body">
+    <div class="container-xxl py-4">
+
+      <div class="card mx-auto" id="provider-dialog-mock" aria-label="Dialog provider — bản dựng tĩnh">
+        <div class="card-header d-flex align-items-center gap-2">
+          <h2 class="h5 mb-0">DeepSeek API</h2>
+          <span class="small text-body-secondary font-monospace">deepseek</span>
+          <span class="badge text-bg-success">bật</span>
+          <button class="btn-close ms-auto" type="button" aria-label="Đóng" disabled></button>
+        </div>
+        <div class="card-body">
+          <div class="row g-4">
+            <div class="col-12 col-lg-5">
+              <h3 class="h6 text-uppercase text-body-secondary mb-2">Kết nối</h3>
+              <dl class="row mb-2 small">
+                <dt class="col-5 text-body-secondary fw-normal">Base URL</dt>
+                <dd class="col-7 mb-1 font-monospace text-break">https://api.deepseek.com/v1</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Xác thực</dt>
+                <dd class="col-7 mb-1">bearer</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Header phụ</dt>
+                <dd class="col-7 mb-1 font-monospace text-body-secondary">—</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+                <dd class="col-7 mb-0 font-monospace">4</dd>
+              </dl>
+              <p class="small text-body-secondary mb-0">Sửa base URL, slug hay header phụ ở <a href="#s03">trang cấu hình đầy đủ</a>.</p>
+            </div>
+
+            <div class="col-12 col-lg-7">
+              <div class="d-flex align-items-center justify-content-between mb-2">
+                <h3 class="h6 text-uppercase text-body-secondary mb-0">Upstream keys <span class="badge text-bg-secondary">3</span></h3>
+                <span class="small text-body-secondary">Router dùng key theo thứ tự dưới đây</span>
+              </div>
+
+              <!-- swap target duy nhất của thao tác key: đúng khối này thay,
+                   modal vẫn mở, scroll của modal không đổi. -->
+              <div id="key-pool">
+                <div class="table-responsive">
+                  <table class="table table-sm align-middle mb-0">
+                    <caption>3 key · thứ tự là thứ tự thử; key tắt/archive vẫn giữ lịch sử usage</caption>
+                    <thead><tr>
+                      <th scope="col">Nhãn</th>
+                      <th scope="col">Key</th>
+                      <th scope="col" class="text-end">Thứ tự</th>
+                      <th scope="col">Trạng thái</th>
+                      <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+                    </tr></thead>
+                    <tbody>
+                      <tr data-key-row="11">
+                        <td class="fw-semibold">personal</td>
+                        <td class="font-monospace">••••9f2c</td>
+                        <td class="text-end"><span class="font-monospace">1</span></td>
+                        <td><span class="badge text-bg-success">bật</span></td>
+                        <td class="text-end">
+                          <div class="btn-group btn-group-sm">
+                            <button class="btn btn-outline-secondary" type="button" disabled title="Đang ở vị trí đầu">↑</button>
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/11/move" hx-vals='{"delta":"1","_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-pool" hx-swap="outerHTML" data-focus-id="move-11">↓</button>
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/11/test" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-probe-11" hx-swap="innerHTML" data-focus-id="ktest-11">Test</button>
+                            <button class="btn btn-outline-danger" type="button"
+                                    data-confirm="Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ."
+                                    hx-post="/providers/1/keys/11/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-trigger="confirmed" hx-target="#key-pool" hx-swap="outerHTML"
+                                    data-focus-id="karchive-11">Xoá</button>
+                          </div>
+                          <div id="key-probe-11" class="small text-body-secondary" role="status"></div>
+                        </td>
+                      </tr>
+                      <tr data-key-row="12">
+                        <td class="fw-semibold">team</td>
+                        <td class="font-monospace">••••77ab</td>
+                        <td class="text-end"><span class="font-monospace">2</span></td>
+                        <td><span class="badge text-bg-success">bật</span></td>
+                        <td class="text-end">
+                          <div class="btn-group btn-group-sm">
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/12/move" hx-vals='{"delta":"-1","_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-pool" hx-swap="outerHTML" data-focus-id="move-12">↑</button>
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/12/move" hx-vals='{"delta":"1","_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-pool" hx-swap="outerHTML" data-focus-id="move-12b">↓</button>
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/12/test" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-probe-12" hx-swap="innerHTML" data-focus-id="ktest-12">Test</button>
+                            <button class="btn btn-outline-danger" type="button"
+                                    data-confirm="Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ."
+                                    hx-post="/providers/1/keys/12/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-trigger="confirmed" hx-target="#key-pool" hx-swap="outerHTML"
+                                    data-focus-id="karchive-12">Xoá</button>
+                          </div>
+                          <div id="key-probe-12" class="small text-body-secondary" role="status"></div>
+                        </td>
+                      </tr>
+                      <tr data-key-row="13">
+                        <td class="fw-semibold">spare <span class="badge text-bg-secondary">legacy</span></td>
+                        <td class="font-monospace">••••021e</td>
+                        <td class="text-end"><span class="font-monospace">3</span></td>
+                        <td><span class="badge text-bg-secondary">tắt</span></td>
+                        <td class="text-end">
+                          <div class="btn-group btn-group-sm">
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/13/move" hx-vals='{"delta":"-1","_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-pool" hx-swap="outerHTML" data-focus-id="move-13">↑</button>
+                            <button class="btn btn-outline-secondary" type="button" disabled title="Đang ở vị trí cuối">↓</button>
+                            <button class="btn btn-outline-secondary" type="button"
+                                    hx-post="/providers/1/keys/13/test" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-target="#key-probe-13" hx-swap="innerHTML" data-focus-id="ktest-13">Test</button>
+                            <button class="btn btn-outline-danger" type="button"
+                                    data-confirm="Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ."
+                                    hx-post="/providers/1/keys/13/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                                    hx-trigger="confirmed" hx-target="#key-pool" hx-swap="outerHTML"
+                                    data-focus-id="karchive-13">Xoá</button>
+                          </div>
+                          <div id="key-probe-13" class="small text-body-secondary" role="status"></div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end mt-3" method="post"
+                      action="/providers/1/keys"
+                      hx-post="/providers/1/keys"
+                      hx-target="#key-pool" hx-swap="outerHTML">
+                  <input type="hidden" name="_csrf" value="csrf-placeholder">
+                  <div>
+                    <label class="form-label" for="key_label">Nhãn</label>
+                    <input class="form-control form-control-sm" id="key_label" name="label" type="text"
+                           maxlength="40" autocomplete="off" placeholder="personal, team, key #2…"
+                           aria-describedby="key_label_hint">
+                    <div class="form-text" id="key_label_hint">Để trống thì dùng nhãn mặc định <code>key</code>.</div>
+                  </div>
+                  <div>
+                    <label class="form-label" for="key_api_key">Key upstream <span class="text-danger" aria-hidden="true">*</span></label>
+                    <input class="form-control form-control-sm" id="key_api_key" name="api_key" type="password"
+                           required autocomplete="new-password" spellcheck="false"
+                           placeholder="chỉ dán key, không dán cả header Bearer">
+                  </div>
+                  <div>
+                    <button class="btn btn-dark btn-sm w-100" type="submit" data-focus-id="add-key">Thêm key</button>
+                  </div>
+                </form>
+              </div>
+
+              <fieldset class="mt-3">
+                <legend class="h6 text-uppercase text-body-secondary">Chọn key</legend>
+                <div class="row row-cols-1 row-cols-md-2 g-2">
+                  <div class="col">
+                    <div class="form-check">
+                      <input class="form-check-input" id="ks-fill" type="radio" name="key_strategy" value="fill_first" checked>
+                      <label class="form-check-label" for="ks-fill"><code>fill_first</code> — luôn dùng key đầu tiên còn dùng được</label>
+                    </div>
+                    <div class="form-check">
+                      <input class="form-check-input" id="ks-rr" type="radio" name="key_strategy" value="round_robin">
+                      <label class="form-check-label" for="ks-rr"><code>round_robin</code> — xoay vòng theo lần dùng cuối</label>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <label class="form-label" for="key_sticky_limit">Sticky limit</label>
+                    <input class="form-control form-control-sm" id="key_sticky_limit" type="number" min="1" max="100" value="3">
+                    <div class="form-text">Chỉ dùng cho <code>round_robin</code>: số lần liên tiếp một key được phục vụ. Mặc định 3.</div>
+                  </div>
+                </div>
+              </fieldset>
+            </div>
+          </div>
+        </div>
+        <div class="card-footer d-flex justify-content-end gap-2">
+          <button class="btn btn-outline-secondary btn-sm" type="button" disabled>Đóng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- =========================================================== 05 MODELS -->
+<section class="border-bottom pb-5" id="s05">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S05</strong> models/alias <code>/models</code> — alias → nhiều target; archive bấm được thật (luồng 5)</p>
+  <div data-screen="models-list" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link active" href="#s05" aria-current="page">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div data-flash-region aria-live="polite"></div>
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Định tuyến model</p>
+          <h1 class="h3 mb-1">Model alias</h1>
+          <p class="text-body-secondary mb-0">Tên client gửi trong <code>model</code> → danh sách target theo thứ tự ưu tiên. Giá và context lấy theo target đang phục vụ (target nhỏ nhất còn sống).</p>
+        </div>
+        <a class="btn btn-dark btn-sm" href="#s05">Thêm alias</a>
+      </div>
+
+      <!-- target của toggle/archive: đúng khối bảng, không render lại trang -->
+      <div class="card" id="alias-table">
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
+            <thead>
+              <tr>
+                <th scope="col">Alias</th>
+                <th scope="col">Target đầu tiên</th>
+                <th scope="col" class="text-end">Target <span class="small text-body-secondary">số lượng</span></th>
+                <th scope="col">Chọn target</th>
+                <th scope="col" class="text-end">Input <span class="small text-body-secondary">USD / 1M</span></th>
+                <th scope="col" class="text-end">Cached <span class="small text-body-secondary">USD / 1M</span></th>
+                <th scope="col" class="text-end">Output <span class="small text-body-secondary">USD / 1M</span></th>
+                <th scope="col" class="text-end">Context <span class="small text-body-secondary">token</span></th>
+                <th scope="col">Trạng thái</th>
+                <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-alias-row="31">
+                <td><a class="fw-semibold" href="#s05">ds-flash</a></td>
+                <td class="font-monospace">deepseek · deepseek-flash</td>
+                <td class="text-end font-monospace">2 <span class="d-block small text-body-secondary">có fallback</span></td>
+                <td><span class="badge text-bg-secondary">fallback</span></td>
+                <td class="text-end font-monospace">0.070000</td>
+                <td class="text-end font-monospace">0.014000</td>
+                <td class="text-end font-monospace">0.280000</td>
+                <td class="text-end font-monospace">64.000</td>
+                <td><span class="badge text-bg-success">phục vụ</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            hx-post="/models/31/toggle" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#alias-table" hx-swap="outerHTML" data-focus-id="atoggle-31">Tắt</button>
+                    <button class="btn btn-outline-danger" type="button"
+                            data-confirm="Archive alias ds-flash? Client gọi alias này sẽ nhận 404 model_not_found."
+                            hx-post="/models/31/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#alias-table" hx-swap="outerHTML"
+                            data-focus-id="aarchive-31">Archive</button>
+                  </div>
+                </td>
+              </tr>
+              <tr data-alias-row="32">
+                <td><a class="fw-semibold" href="#s05">ds-pro</a></td>
+                <td class="font-monospace">deepseek · deepseek-v4-pro</td>
+                <td class="text-end font-monospace">1</td>
+                <td><span class="badge text-bg-secondary">round_robin</span> <span class="d-block small text-body-secondary">sticky 3</span></td>
+                <td class="text-end font-monospace">0.140000</td>
+                <td class="text-end font-monospace">0.028000</td>
+                <td class="text-end font-monospace">0.560000</td>
+                <td class="text-end font-monospace">128.000</td>
+                <td><span class="badge text-bg-success">phục vụ</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            hx-post="/models/32/toggle" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#alias-table" hx-swap="outerHTML" data-focus-id="atoggle-32">Tắt</button>
+                    <button class="btn btn-outline-danger" type="button"
+                            data-confirm="Archive alias ds-pro? Client gọi alias này sẽ nhận 404 model_not_found."
+                            hx-post="/models/32/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#alias-table" hx-swap="outerHTML"
+                            data-focus-id="aarchive-32">Archive</button>
+                  </div>
+                </td>
+              </tr>
+              <tr data-alias-row="33">
+                <td><a class="fw-semibold" href="#s05">or-sonnet</a></td>
+                <td class="font-monospace">openrouter · anthropic/claude-sonnet-4</td>
+                <td class="text-end font-monospace">0</td>
+                <td><span class="badge text-bg-secondary">fallback</span></td>
+                <td class="text-end font-monospace">3.000000</td>
+                <td class="text-end font-monospace">0.300000</td>
+                <td class="text-end font-monospace">15.000000</td>
+                <td class="text-end font-monospace">200.000</td>
+                <td><span class="badge text-bg-warning">chưa có target</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            hx-post="/models/33/toggle" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#alias-table" hx-swap="outerHTML" data-focus-id="atoggle-33">Tắt</button>
+                    <button class="btn btn-outline-danger" type="button"
+                            data-confirm="Archive alias or-sonnet? Client gọi alias này sẽ nhận 404 model_not_found."
+                            hx-post="/models/33/archive" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#alias-table" hx-swap="outerHTML"
+                            data-focus-id="aarchive-33">Archive</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer small text-body-secondary">
+          Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên sửa giá không làm sai lịch sử.
+        </div>
+      </div>
+
+      <!-- trạng thái rỗng của cùng màn: cùng component, không màn mới -->
+      <div class="card mt-4">
+        <div class="card-body text-center py-5">
+          <p class="fw-semibold mb-1">Chưa có model alias nào <span class="badge text-bg-secondary">trạng thái rỗng</span></p>
+          <p class="text-body-secondary mb-3">Alias là tên client gửi đi. Không có alias thì <code>/v1/chat/completions</code> trả <code>404 model_not_found</code>.</p>
+          <a class="btn btn-dark btn-sm" href="#s05">Thêm alias đầu tiên</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= 06 KEYS -->
+<section class="border-bottom pb-5" id="s06">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S06</strong> keys <code>/keys</code> — quota bằng <code>progress</code> của lib; rotate/revoke bấm được thật (luồng 4)</p>
+  <div data-screen="keys-list" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link active" href="#s06" aria-current="page">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div data-flash-region aria-live="polite"></div>
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Truy cập <code>/v1</code></p>
+          <h1 class="h3 mb-1">Client key</h1>
+          <p class="text-body-secondary mb-0">Key cấp cho client gọi <code>/v1/chat/completions</code>. Plaintext chỉ hiện <strong>một lần</strong> khi tạo/rotate; DB chỉ giữ hash argon2id.</p>
+        </div>
+        <a class="btn btn-dark btn-sm" href="#s06">Tạo key</a>
+      </div>
+
+      <div class="card" id="key-table">
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">3 client key · số đã dùng là của kỳ hiện tại (micro-USD)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Key</th>
+                <th scope="col">Kỳ / hạn mức</th>
+                <th scope="col">Đã dùng</th>
+                <th scope="col" class="text-end">Request</th>
+                <th scope="col" class="text-end">Rate limit</th>
+                <th scope="col">Hạn dùng</th>
+                <th scope="col">Trạng thái</th>
+                <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-key-row="k1">
+                <td><a class="fw-semibold" href="#s06">laptop</a><span class="d-block small text-body-secondary font-monospace">ck_9f21 · dùng 2 giờ trước</span></td>
+                <td>Ngày · 5.00 USD <span class="d-block small text-body-secondary">cảnh báo ở 80%</span></td>
+                <td>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="progress flex-grow-1" role="progressbar" aria-valuenow="84" aria-valuemin="0" aria-valuemax="100" aria-label="Đã dùng 84%">
+                      <div class="progress-bar bg-warning" data-width="84"></div>
+                    </div>
+                    <span class="small font-monospace text-nowrap">84% · 0.72 USD</span>
+                  </div>
+                </td>
+                <td class="text-end font-monospace">1.102</td>
+                <td class="text-end font-monospace">60</td>
+                <td class="font-monospace">31/12/2026</td>
+                <td><span class="badge text-bg-warning">gần hạn mức</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            data-confirm="Rotate key laptop? Secret cũ mất hiệu lực ngay."
+                            hx-post="/keys/k1/rotate" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#key-table" hx-swap="outerHTML"
+                            data-focus-id="krotate-k1">Rotate</button>
+                    <button class="btn btn-outline-danger" type="button"
+                            data-confirm="Thu hồi key laptop? Client dùng key này sẽ nhận 401 ngay."
+                            hx-post="/keys/k1/revoke" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#key-table" hx-swap="outerHTML"
+                            data-focus-id="krevoke-k1">Thu hồi</button>
+                  </div>
+                </td>
+              </tr>
+              <tr data-key-row="k2">
+                <td><a class="fw-semibold" href="#s06">ci-runner</a><span class="d-block small text-body-secondary font-monospace">ck_4b07 · dùng 5 phút trước</span></td>
+                <td>Tháng · 20.00 USD <span class="d-block small text-body-secondary">cảnh báo ở 80%</span></td>
+                <td>
+                  <div class="d-flex align-items-center gap-2">
+                    <div class="progress flex-grow-1" role="progressbar" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100" aria-label="Đã dùng 42%">
+                      <div class="progress-bar" data-width="42"></div>
+                    </div>
+                    <span class="small font-monospace text-nowrap">42% · 8.41 USD</span>
+                  </div>
+                </td>
+                <td class="text-end font-monospace">588</td>
+                <td class="text-end font-monospace">—</td>
+                <td class="font-monospace">—</td>
+                <td><span class="badge text-bg-success">hoạt động</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            data-confirm="Rotate key ci-runner? Secret cũ mất hiệu lực ngay."
+                            hx-post="/keys/k2/rotate" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#key-table" hx-swap="outerHTML"
+                            data-focus-id="krotate-k2">Rotate</button>
+                    <button class="btn btn-outline-danger" type="button"
+                            data-confirm="Thu hồi key ci-runner? Client dùng key này sẽ nhận 401 ngay."
+                            hx-post="/keys/k2/revoke" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#key-table" hx-swap="outerHTML"
+                            data-focus-id="krevoke-k2">Thu hồi</button>
+                  </div>
+                </td>
+              </tr>
+              <tr data-key-row="k3">
+                <td><a class="fw-semibold" href="#s06">team-thao</a><span class="d-block small text-body-secondary font-monospace">ck_77ac · dùng 3 ngày trước</span></td>
+                <td>Ngày · không giới hạn</td>
+                <td><span class="small font-monospace">0.18 USD</span></td>
+                <td class="text-end font-monospace">152</td>
+                <td class="text-end font-monospace">—</td>
+                <td class="font-monospace">—</td>
+                <td><span class="badge text-bg-secondary">đã thu hồi</span></td>
+                <td class="text-end">
+                  <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-secondary" type="button"
+                            data-confirm="Rotate key team-thao? Secret cũ mất hiệu lực ngay."
+                            hx-post="/keys/k3/rotate" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-trigger="confirmed" hx-target="#key-table" hx-swap="outerHTML"
+                            data-focus-id="krotate-k3">Rotate</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer small text-body-secondary">
+          1 USD = 1.000.000 micro-USD, đúng header <code>x-quota-used-micro-usd</code>. Key đã thu hồi vẫn xem được hạn mức nhưng mọi request trả <code>401 key_revoked</code>.
+        </div>
+      </div>
+      <p class="small text-body-secondary mt-3 mb-0">3 client key · 1 gần hạn mức · 1 đã thu hồi</p>
+    </div>
+  </div>
+</section>
+
+<!-- =========================================================== 07 REVEAL -->
+<section class="border-bottom pb-5" id="s07">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S07</strong> key reveal <code>/keys/{id}?created=1</code> — hiện <strong>đúng một lần</strong>; secret ở <code>input-group</code> của lib</p>
+  <div data-screen="key-reveal" class="bg-body">
+    <div class="container py-5">
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Vừa tạo · chỉ hiện một lần</p>
+          <h1 class="h3 mb-1">Client key vừa tạo</h1>
+          <p class="text-body-secondary mb-0">Nhãn <strong>laptop-2</strong> · <span class="font-monospace">ck_a1b2</span></p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="#s06">Xong</a>
+      </div>
+
+      <div class="alert alert-warning d-flex gap-2" role="alert">
+        <span aria-hidden="true">!</span>
+        <div>
+          <p class="mb-1">Đây là lần <strong>duy nhất</strong> secret hiển thị. Tải lại trang này sẽ không còn.</p>
+          <p class="small mb-0">DB chỉ lưu hash argon2id — không có cách nào xem lại. Sao chép ngay và cất an toàn.</p>
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-body">
+          <label class="form-label" for="plaintext-key">Authorization: Bearer</label>
+          <div class="input-group">
+            <input class="form-control font-monospace" id="plaintext-key" type="text"
+                   value="sk-lr-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" readonly autocomplete="off" spellcheck="false">
+            <button class="btn btn-outline-secondary" type="button" disabled title="Bản thật: một nút bấm clipboard, không thêm lib">Sao chép</button>
+          </div>
+          <div class="form-text">Client gửi header <code>Authorization: Bearer &lt;key&gt;</code>. Key gồm <code>key_id</code> (công khai) và secret (bí mật).</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2 class="h6 mb-0">Cấu hình client</h2></div>
+        <div class="card-body">
+          <pre class="bg-body-tertiary border rounded p-3 mb-2 overflow-auto"><code>export OPENAI_BASE_URL=https://router.example
+export OPENAI_API_KEY=&lt;key vừa tạo&gt;
+curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"model":"ds-flash","messages":[{"role":"user","content":"ping"}]}'</code></pre>
+          <p class="small text-body-secondary mb-0">Mọi request đều mang <code>x-request-id</code>; xem quota trong response header <code>x-quota-*</code> và rate limit trong <code>x-ratelimit-*</code>.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- ========================================================= 08 SESSIONS -->
+<section class="border-bottom pb-5" id="s08">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S08</strong> sessions <code>/sessions</code> — thu hồi phiên, nút của phiên hiện tại bị <code>disabled</code></p>
+  <div data-screen="sessions" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link active" href="#s08" aria-current="page">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Bảo mật tài khoản</p>
+          <h1 class="h3 mb-1">Phiên đăng nhập</h1>
+          <p class="text-body-secondary mb-0">Các phiên admin còn hiệu lực. Thu hồi xong là trình duyệt đó bị đẩy về <code>/login</code> ngay ở request kế tiếp.</p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="#s10">Cài đặt</a>
+      </div>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">3 phiên còn hiệu lực · cột "phiên" là hash SHA-256 của token, không dùng lại được để đăng nhập</caption>
+            <thead>
+              <tr>
+                <th scope="col">Tài khoản</th>
+                <th scope="col">Thiết bị</th>
+                <th scope="col">IP</th>
+                <th scope="col">Đăng nhập</th>
+                <th scope="col">Dùng gần nhất</th>
+                <th scope="col">Hết hạn</th>
+                <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="fw-semibold">mao@example.com</span><span class="d-block small text-body-secondary">admin · <span class="badge text-bg-success">phiên này</span></span></td>
+                <td class="font-monospace text-break">Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15</td>
+                <td class="font-monospace">203.0.113.24</td>
+                <td class="font-monospace">08/12 21:41</td>
+                <td class="font-monospace">08/12 23:29</td>
+                <td class="font-monospace">09/12 21:41</td>
+                <td class="text-end">
+                  <form method="post" action="/sessions/9a1f/revoke"
+                        data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
+                    <input type="hidden" name="_csrf" value="csrf-placeholder">
+                    <button class="btn btn-sm btn-outline-danger" type="submit" disabled>Thu hồi</button>
+                  </form>
+                  <span class="d-block small text-body-secondary">Đây là phiên bạn đang dùng.</span>
+                </td>
+              </tr>
+              <tr>
+                <td><span class="fw-semibold">mao@example.com</span><span class="d-block small text-body-secondary">admin</span></td>
+                <td class="font-monospace text-break">Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36</td>
+                <td class="font-monospace">198.51.100.7</td>
+                <td class="font-monospace">07/12 09:12</td>
+                <td class="font-monospace">07/12 18:03</td>
+                <td class="font-monospace">08/12 09:12</td>
+                <td class="text-end">
+                  <form method="post" action="/sessions/4b07/revoke"
+                        data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
+                    <input type="hidden" name="_csrf" value="csrf-placeholder">
+                    <button class="btn btn-sm btn-outline-danger" type="submit">Thu hồi</button>
+                  </form>
+                </td>
+              </tr>
+              <tr>
+                <td><span class="fw-semibold">mao@example.com</span><span class="d-block small text-body-secondary">admin</span></td>
+                <td class="font-monospace text-break">Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148</td>
+                <td class="font-monospace">192.0.2.55</td>
+                <td class="font-monospace">05/12 07:44</td>
+                <td class="font-monospace">05/12 08:01</td>
+                <td class="font-monospace">06/12 07:44</td>
+                <td class="text-end">
+                  <form method="post" action="/sessions/77ac/revoke"
+                        data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
+                    <input type="hidden" name="_csrf" value="csrf-placeholder">
+                    <button class="btn btn-sm btn-outline-danger" type="submit">Thu hồi</button>
+                  </form>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 09 USAGE -->
+<section class="border-bottom pb-5" id="s09">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S09</strong> usage <code>/usage</code> — 12 cột, <code>table-sm</code> + <code>table-responsive</code>, cột nào cũng wrap được số 12 chữ số</p>
+  <div data-screen="usage-list" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link active" href="#s09" aria-current="page">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Nhật ký request</p>
+          <h1 class="h3 mb-1">Usage</h1>
+          <p class="text-body-secondary mb-0">Mỗi dòng là một request đã settle: token do upstream báo về, giá chốt tại thời điểm gọi, độ trễ và TTFT.</p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="#s09">Export CSV</a>
+      </div>
+
+      <!-- filter bar: card của lib, không tự vẽ nền -->
+      <form class="card mb-3" method="get" action="/usage">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Bộ lọc</h2>
+          <span class="small text-body-secondary">GET form — chạy được khi không có JS</span>
+        </div>
+        <div class="card-body">
+          <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2">
+            <div><label class="form-label" for="f-from">Từ ngày</label><input class="form-control form-control-sm" id="f-from" type="date" name="from" value="2026-11-25"></div>
+            <div><label class="form-label" for="f-to">Đến ngày</label><input class="form-control form-control-sm" id="f-to" type="date" name="to" value="2026-12-08"></div>
+            <div><label class="form-label" for="f-key">Key</label>
+              <select class="form-select form-select-sm" id="f-key" name="key">
+                <option value="">Tất cả</option>
+                <option selected>laptop (ck_9f21)</option>
+                <option>ci-runner (ck_4b07)</option>
+              </select>
+            </div>
+            <div><label class="form-label" for="f-alias">Alias</label><input class="form-control form-control-sm" id="f-alias" type="text" name="alias" placeholder="vd. ds-flash"></div>
+            <div><label class="form-label" for="f-outcome">Outcome</label>
+              <select class="form-select form-select-sm" id="f-outcome" name="outcome">
+                <option value="">Tất cả</option>
+                <option>ok</option>
+                <option>upstream_error</option>
+                <option>quota_exceeded</option>
+              </select>
+            </div>
+            <div><label class="form-label" for="f-stream">Stream</label>
+              <select class="form-select form-select-sm" id="f-stream" name="stream">
+                <option value="">Tất cả</option><option>SSE</option><option>JSON</option>
+              </select>
+            </div>
+          </div>
+          <div class="d-flex align-items-center justify-content-between gap-3 mt-3">
+            <div class="d-flex align-items-center gap-3">
+              <div class="form-check"><input class="form-check-input" id="f-missing" type="checkbox" name="missing" value="1"><label class="form-check-label" for="f-missing">Thiếu usage</label></div>
+              <span class="small text-body-secondary">Trang 1 · 50 dòng mỗi trang</span>
+            </div>
+            <div class="d-flex gap-2">
+              <a class="btn btn-outline-secondary btn-sm" href="#s09">Xoá lọc</a>
+              <button class="btn btn-dark btn-sm" type="submit">Lọc</button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      <p class="small mb-2"><strong>50</strong> dòng · Tổng chi phí trang này <strong class="font-monospace">0.214880</strong> USD · Mới nhất <span class="font-monospace">08/12 23:21</span> · Cũ nhất <span class="font-monospace">07/12 20:04</span></p>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">50 request mới nhất khớp bộ lọc · thời điểm theo UTC</caption>
+            <thead>
+              <tr>
+                <th scope="col">Thời điểm</th>
+                <th scope="col">Key</th>
+                <th scope="col">Alias</th>
+                <th scope="col">Model upstream</th>
+                <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Cached <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                <th scope="col">Kết quả</th>
+                <th scope="col" class="text-end">Latency</th>
+                <th scope="col" class="text-end">TTFT</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="font-monospace">08/12 23:21:04</td>
+                <td>laptop</td>
+                <td class="font-monospace">ds-flash</td>
+                <td class="font-monospace">deepseek-flash <span class="badge text-bg-secondary">SSE</span></td>
+                <td class="text-end font-monospace">128412</td>
+                <td class="text-end font-monospace">2410</td>
+                <td class="text-end font-monospace">118000</td>
+                <td class="text-end font-monospace">0.010204</td>
+                <td><span class="font-monospace">200</span> <span class="badge text-bg-success">ok</span></td>
+                <td class="text-end font-monospace">1842 ms</td>
+                <td class="text-end font-monospace">402 ms</td>
+              </tr>
+              <tr>
+                <td class="font-monospace">08/12 23:18:51</td>
+                <td>ci-runner</td>
+                <td class="font-monospace">ds-pro</td>
+                <td class="font-monospace">deepseek-v4-pro</td>
+                <td class="text-end font-monospace">2048</td>
+                <td class="text-end font-monospace">512</td>
+                <td class="text-end font-monospace">0</td>
+                <td class="text-end font-monospace">0.000573</td>
+                <td><span class="font-monospace">429</span> <span class="badge text-bg-warning">quota_exceeded</span></td>
+                <td class="text-end font-monospace">6 ms</td>
+                <td class="text-end font-monospace">—</td>
+              </tr>
+              <tr class="table-danger">
+                <td class="font-monospace">08/12 23:17:02</td>
+                <td>laptop</td>
+                <td class="font-monospace">ds-flash</td>
+                <td class="font-monospace">deepseek-flash</td>
+                <td class="text-end font-monospace">—</td>
+                <td class="text-end font-monospace">—</td>
+                <td class="text-end font-monospace">—</td>
+                <td class="text-end font-monospace">—</td>
+                <td><span class="font-monospace">502</span> <span class="badge text-bg-danger">upstream_error</span> <span class="badge text-bg-warning">thiếu usage</span></td>
+                <td class="text-end font-monospace">30.001 ms</td>
+                <td class="text-end font-monospace">—</td>
+              </tr>
+              <tr>
+                <td class="font-monospace">08/12 23:12:44</td>
+                <td>team-thao</td>
+                <td class="font-monospace">ds-flash</td>
+                <td class="font-monospace">deepseek-flash</td>
+                <td class="text-end font-monospace">999999999999</td>
+                <td class="text-end font-monospace">999999999999</td>
+                <td class="text-end font-monospace">999999999999</td>
+                <td class="text-end font-monospace">999999999999</td>
+                <td><span class="font-monospace">200</span> <span class="badge text-bg-success">ok</span></td>
+                <td class="text-end font-monospace">999999999999 ms</td>
+                <td class="text-end font-monospace">999999999999 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer d-flex align-items-center justify-content-between">
+          <span class="small text-body-secondary">Đang hiện 50 dòng · trang tiếp dùng cursor</span>
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Trang tiếp</a>
+        </div>
+      </div>
+
+      <div class="card mt-4">
+        <div class="card-body text-center py-5">
+          <p class="fw-semibold mb-1">Không có request nào khớp bộ lọc <span class="badge text-bg-secondary">trạng thái rỗng</span></p>
+          <p class="text-body-secondary mb-3">Bộ lọc hiện tại không khớp dòng nào — nới khoảng ngày hoặc bỏ một điều kiện.</p>
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Xoá bộ lọc</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 10 SETTINGS -->
+<section class="border-bottom pb-5" id="s10">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S10</strong> settings <code>/settings</code> — form + khối chỉ-đọc tách bằng <code>card-header</code>, lỗi gắn tại field</p>
+  <div data-screen="settings" class="bg-body pb-4">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link" href="#s02">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link active" href="#s10" aria-current="page">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container py-4">
+      <div data-flash-region aria-live="polite"></div>
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">Toàn cục · một admin</p>
+          <h1 class="h3 mb-1">Cài đặt</h1>
+          <p class="text-body-secondary mb-0">Ba giá trị toàn cục lưu trong bảng <code>setting</code>. Lưu là áp dụng ngay cho request kế tiếp — không cần restart, không cần sửa file cấu hình.</p>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="#s08">Phiên đăng nhập</a>
+      </div>
+
+      <form class="card mb-4" method="post" action="/settings"
+            hx-post="/settings" hx-target="#settings-form" hx-swap="outerHTML" id="settings-form">
+        <input type="hidden" name="_csrf" value="csrf-placeholder">
+        <div class="card-header"><h2 class="h6 mb-0">Giá trị toàn cục</h2></div>
+        <div class="card-body">
+          <div class="mb-3">
+            <label class="form-label" for="site_name">Tên hiển thị (site name) <span class="text-danger" aria-hidden="true">*</span></label>
+            <input class="form-control" id="site_name" name="site_name" type="text" value="llm-router"
+                   required maxlength="60" autocomplete="off" aria-describedby="site_name_hint">
+            <div class="form-text" id="site_name_hint">Hiện ở tiêu đề tab và thanh trên của dashboard.</div>
+          </div>
+
+          <div class="row g-3">
+            <div class="col-12 col-md-6">
+              <label class="form-label" for="warn_ratio_default">Ngưỡng cảnh báo quota mặc định (%) <span class="text-danger" aria-hidden="true">*</span></label>
+              <input class="form-control" id="warn_ratio_default" name="warn_ratio_default" type="number"
+                     value="80" min="1" max="100" step="1" required aria-describedby="warn_ratio_hint">
+              <div class="form-text" id="warn_ratio_hint">Dùng cho key không đặt ngưỡng riêng; key đặt riêng thì lấy ngưỡng <strong>nhỏ hơn</strong> giữa hai giá trị. Vượt ngưỡng thì response có header <code>x-quota-warning</code>, request vẫn được phục vụ.</div>
+            </div>
+            <div class="col-12 col-md-6">
+              <label class="form-label" for="usage_retention_days">Giữ usage log bao nhiêu ngày <span class="text-danger" aria-hidden="true">*</span></label>
+              <input class="form-control" id="usage_retention_days" name="usage_retention_days" type="number"
+                     value="90" min="1" max="3650" step="1" required aria-describedby="retention_hint">
+              <div class="form-text" id="retention_hint">Job dọn dữ liệu chạy trong tiến trình, mỗi ngày một lần, xoá theo lô và không đụng tới <code>quota_window</code>.</div>
+            </div>
+          </div>
+
+          <!-- cùng file, trạng thái lỗi: lỗi gắn tại field, không banner trên cùng -->
+          <div class="mt-4 pt-3 border-top">
+            <p class="small text-body-secondary mb-2">Trạng thái lỗi (cùng màn):</p>
+            <div class="mb-3">
+              <label class="form-label" for="site_name_bad">Tên hiển thị (site name) <span class="text-danger" aria-hidden="true">*</span></label>
+              <input class="form-control is-invalid" id="site_name_bad" type="text" value=""
+                     aria-invalid="true" aria-describedby="site_name_bad_error">
+              <div class="invalid-feedback" id="site_name_bad_error">Tên hiển thị không được để trống.</div>
+            </div>
+          </div>
+        </div>
+        <div class="card-footer d-flex gap-2">
+          <button class="btn btn-dark" type="submit">Lưu cài đặt</button>
+          <a class="btn btn-outline-secondary" href="#s10">Hoàn tác</a>
+        </div>
+      </form>
+
+      <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Job nền</h2>
+          <span class="small text-body-secondary">Chỉ đọc · không cấu hình được</span>
+        </div>
+        <div class="card-body">
+          <dl class="row mb-0 small">
+            <dt class="col-4 text-body-secondary fw-normal">Dọn phiên admin</dt>
+            <dd class="col-8 mb-2">Mỗi 15 phút, xoá <code>admin_session</code> đã quá <code>expires_at</code>.</dd>
+            <dt class="col-4 text-body-secondary fw-normal">Dọn usage log</dt>
+            <dd class="col-8 mb-2">Một lần mỗi ngày (UTC), xoá <code>usage_log</code> cũ hơn số ngày ở trên, mỗi câu 5.000 dòng.</dd>
+            <dt class="col-4 text-body-secondary fw-normal">Không cần cron</dt>
+            <dd class="col-8 mb-0">Cả hai chạy trong chính tiến trình router; container chỉ có một tiến trình.</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 11 ERROR -->
+<section class="border-bottom pb-5" id="s11">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S11</strong> error <code>error.html</code> — 404 khi chưa đăng nhập; có brand + lối về</p>
+  <div data-screen="error" class="bg-body py-5">
+    <div class="container">
+      <div class="row justify-content-center">
+        <div class="col-12 col-md-8 col-lg-6">
+          <a class="navbar-brand d-flex align-items-center gap-2 mb-3" href="#s02">
+            <span class="badge text-bg-dark rounded-1">LR</span>
+            <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+          </a>
+          <div class="card">
+            <div class="card-body">
+              <p class="text-uppercase small text-body-secondary mb-1">HTTP 404</p>
+              <h1 class="h4 mb-2">Không tìm thấy trang</h1>
+              <p class="text-body-secondary">Đường dẫn này không tồn tại trên dashboard quản trị.</p>
+              <div class="alert alert-info d-flex gap-2" role="status">
+                <span aria-hidden="true">i</span>
+                <div><p class="mb-0">Đây là trang lỗi của dashboard quản trị, không phải lỗi của <code>/v1</code>.</p></div>
+              </div>
+              <div class="d-flex gap-2">
+                <a class="btn btn-dark btn-sm" href="#s02">Về tổng quan</a>
+                <a class="btn btn-outline-secondary btn-sm" href="#s01">Đăng nhập lại</a>
+              </div>
+              <p class="small text-body-secondary mt-3 mb-0">Mã lỗi HTTP 404.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<!-- ================================================== 5 LUỒNG "BẤM NÚT" -->
+<section id="f1">
+  <div class="container-xxl py-4">
+    <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+      <div>
+        <p class="text-uppercase small text-body-secondary mb-1">AC-3 · bằng chứng</p>
+        <h2 class="h3 mb-1">5 luồng "bấm nút" — bấm được thật, ngay trên trang này</h2>
+        <p class="text-body-secondary mb-0">
+          Mỗi nút bên dưới <strong>không reload trang</strong>: màn không nhảy lên đầu, focus được trả về đúng nút,
+          dialog chỉ mở <em>sau khi</em> nội dung đã swap xong. Bộ đếm <span class="font-monospace">request</span> ở
+          thanh trên cùng tăng 1 cho mỗi lần bấm — đó là toàn bộ request của luồng.
+        </p>
+      </div>
+      <span class="badge text-bg-dark align-self-start">prototype không có server</span>
+    </div>
+
+    <div class="alert alert-info d-flex gap-2" role="status">
+      <span aria-hidden="true">i</span>
+      <div>
+        <p class="mb-1">Trang này chạy <code>file://</code> nên htmx được trả lời bằng fragment đóng sẵn trong
+        <code>&lt;template data-mock&gt;</code> của chính file (extension <code>mock</code> trong <code>app.js</code>).
+        Bản thật bỏ extension đó và fragment do askama render — <strong>markup, target, swap, trigger y hệt</strong>.</p>
+        <p class="small mb-0">Không có request nào ra khỏi máy: không `fetch`, không CDN, không ảnh ngoài.</p>
+      </div>
+    </div>
+
+    <div class="row row-cols-1 row-cols-xl-2 g-3">
+
+      <!-- F1 ------------------------------------------------------------------>
+      <div class="col">
+        <div class="card h-100" data-flow="F1-toggle-provider">
+          <div class="card-header d-flex align-items-center gap-2">
+            <span class="badge text-bg-dark">F1</span>
+            <h3 class="h6 mb-0">Toggle provider (<code>/providers</code>)</h3>
+            <span class="badge text-bg-secondary ms-auto">hx-target = card</span>
+          </div>
+          <div class="card-body">
+            <div data-flash-region aria-live="polite"></div>
+            <p class="small text-body-secondary">Trước: provider <strong>bật</strong>, badge <span class="badge text-bg-success">bật</span>, nút <code>Bật</code>.</p>
+            <div class="d-flex align-items-center gap-3 mb-3">
+              <form method="post" action="/providers/1/toggle" hx-post="/providers/1/toggle"
+                    hx-target="#provider-toggle-demo" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <button class="btn btn-dark" type="submit" role="switch" aria-checked="true"
+                        id="provider-toggle-demo" data-focus-id="toggle-demo">Bật</button>
+              </form>
+              <span class="small text-body-secondary">1 request · card swap · <strong>không</strong> reload</span>
+            </div>
+            <p class="small mb-0">Sau: badge <span class="badge text-bg-secondary">tắt</span>, nút <code>Tắt</code> (fragment
+              <code>/providers/1/toggle</code> trả về), flash xanh báo đã tắt, focus ở lại nút toggle.</p>
+          </div>
+          <div class="card-footer small text-body-secondary">
+            Component: <code>btn</code> + <code>form</code> + <code>badge</code> · bỏ hẳn <code>?open=…&amp;ok=…</code> + <code>admin::redirect</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- F2 ------------------------------------------------------------------>
+      <div class="col">
+        <div class="card h-100" data-flow="F2-open-dialog">
+          <div class="card-header d-flex align-items-center gap-2">
+            <span class="badge text-bg-dark">F2</span>
+            <h3 class="h6 mb-0">Mở dialog provider (<code>/providers/dialog</code>)</h3>
+            <span class="badge text-bg-secondary ms-auto">1 request, 0 đổi URL</span>
+          </div>
+          <div class="card-body">
+            <div data-flash-region aria-live="polite"></div>
+            <p class="small text-body-secondary">Trước: dialog đóng, không có request nào khi tải trang (bỏ <code>hx-trigger="load"</code>).</p>
+            <button class="btn btn-outline-secondary mb-3" type="button"
+                    hx-get="/providers/dialog?preset=deepseek"
+                    hx-target="#demo-dialog-body" hx-swap="innerHTML"
+                    data-focus-id="open-dialog">Cấu hình</button>
+            <p class="small mb-0">Sau: <code>htmx:afterSwap</code> → <code>bootstrap.Modal.show()</code>; nội dung đã có sẵn
+              nên <strong>không nhấp nháy</strong>. Tắt: <kbd>Esc</kbd>, nút <code>×</code>, hoặc bấm nền.</p>
+          </div>
+          <div class="card-footer small text-body-secondary">
+            Component: <code>modal</code> + <code>modal-dialog-scrollable</code> · state mở/đóng chỉ ở <code>app.js</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- F3 ------------------------------------------------------------------>
+      <div class="col">
+        <div class="card h-100" data-flow="F3-key-pool">
+          <div class="card-header d-flex align-items-center gap-2">
+            <span class="badge text-bg-dark">F3</span>
+            <h3 class="h6 mb-0">Thêm / xoá key trong dialog (1 dialog nhiều key)</h3>
+            <span class="badge text-bg-secondary ms-auto">hx-target = #key-pool-demo</span>
+          </div>
+          <div class="card-body">
+            <div data-flash-region aria-live="polite"></div>
+            <p class="small text-body-secondary">Trước: pool 2 key. Thêm một key → 3 key; xoá → 2 key. Dialog vẫn mở suốt.</p>
+            <p class="small text-body-secondary">Key #3 vừa được thêm (pool 2 → 3 key). Bấm <strong>Xoá</strong> để thấy pool về lại 2 key.</p>
+    <div id="key-pool-demo">
+              <table class="table table-sm align-middle mb-2">
+                <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
+                <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+                <tbody>
+                  <tr><td>personal</td><td class="font-monospace">••••9f2c</td>
+                      <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                            data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                            hx-post="/providers/1/keys/11/archive" hx-trigger="confirmed"
+                            hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+                  <tr><td>team</td><td class="font-monospace">••••77ab</td>
+                      <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                            data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                            hx-post="/providers/1/keys/12/archive" hx-trigger="confirmed"
+                            hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+                </tbody>
+              </table>
+              <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
+                    action="/providers/1/keys" hx-post="/providers/1/keys"
+                    hx-target="#key-pool-demo" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <div><label class="form-label" for="demo_key_label">Nhãn</label>
+                  <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
+                <div><label class="form-label" for="demo_key_api">Key upstream</label>
+                  <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
+                <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
+              </form>
+            </div>
+            <p class="small mb-0 mt-2">Xoá đi qua <strong>dialog xác nhận của lib</strong> (<code>data-confirm</code> → <code>modal</code>), không còn <code>window.confirm()</code>.</p>
+          </div>
+          <div class="card-footer small text-body-secondary">
+            Component: <code>table</code> + <code>form</code> + <code>modal</code> · không có request nào mở lại dialog.
+          </div>
+        </div>
+      </div>
+
+      <!-- F4 ------------------------------------------------------------------>
+      <div class="col">
+        <div class="card h-100" data-flow="F4-rotate-revoke-key">
+          <div class="card-header d-flex align-items-center gap-2">
+            <span class="badge text-bg-dark">F4</span>
+            <h3 class="h6 mb-0">Rotate / revoke client key (<code>/keys</code>)</h3>
+            <span class="badge text-bg-secondary ms-auto">hx-target = #key-row-demo</span>
+          </div>
+          <div class="card-body">
+            <div data-flash-region aria-live="polite"></div>
+            <p class="small text-body-secondary">Trước: key <strong>hoạt động</strong>, có Rotate + Thu hồi.</p>
+            <div id="key-row-demo" class="border rounded p-2 mb-3">
+              <div class="d-flex align-items-center justify-content-between gap-2">
+                <div>
+                  <a class="fw-semibold" href="#s06">laptop</a>
+                  <span class="d-block small text-body-secondary font-monospace">ck_9f21</span>
+                </div>
+                <span class="badge text-bg-success">hoạt động</span>
+                <div class="btn-group btn-group-sm">
+                  <button class="btn btn-outline-secondary" type="button"
+                          data-confirm="Rotate key laptop? Secret cũ mất hiệu lực ngay."
+                          hx-post="/keys/k1/rotate" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                          hx-target="#key-row-demo" hx-swap="outerHTML">Rotate</button>
+                  <button class="btn btn-outline-danger" type="button"
+                          data-confirm="Thu hồi key laptop? Client dùng key này sẽ nhận 401 ngay."
+                          hx-post="/keys/k1/revoke" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                          hx-target="#key-row-demo" hx-swap="outerHTML">Thu hồi</button>
+                </div>
+              </div>
+            </div>
+            <p class="small mb-0">Sau: hàng đổi sang <span class="badge text-bg-secondary">đã thu hồi</span>, nút Thu hồi biến mất;
+              secret mới hiện <strong>đúng một lần</strong> trong <code>alert</code> của lib — tải lại là không còn
+              (server đã bỏ khỏi response).</p>
+          </div>
+          <div class="card-footer small text-body-secondary">
+            Component: <code>alert-warning</code> + <code>input-group</code> (reveal) + <code>badge</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- F5 ------------------------------------------------------------------>
+      <div class="col">
+        <div class="card h-100" data-flow="F5-archive-alias">
+          <div class="card-header d-flex align-items-center gap-2">
+            <span class="badge text-bg-dark">F5</span>
+            <h3 class="h6 mb-0">Archive alias (<code>/models</code>)</h3>
+            <span class="badge text-bg-secondary ms-auto">hx-target = #alias-table-demo</span>
+          </div>
+          <div class="card-body">
+            <div data-flash-region aria-live="polite"></div>
+            <p class="small text-body-secondary">Trước: alias <code>ds-flash</code> đang <span class="badge text-bg-success">phục vụ</span>, 2 target.</p>
+            <div id="alias-table-demo" class="mb-3">
+              <table class="table table-sm align-middle mb-0">
+                <thead><tr><th scope="col">Alias</th><th scope="col" class="text-end">Target</th><th scope="col">Trạng thái</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+                <tbody>
+                  <tr><td class="fw-semibold">ds-flash</td><td class="text-end font-monospace">2</td>
+                      <td><span class="badge text-bg-success">phục vụ</span></td>
+                      <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                            data-confirm="Archive alias ds-flash? Client gọi alias này sẽ nhận 404 model_not_found."
+                            hx-post="/models/31/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
+                  <tr><td class="fw-semibold">ds-pro</td><td class="text-end font-monospace">1</td>
+                      <td><span class="badge text-bg-success">phục vụ</span></td>
+                      <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                            data-confirm="Archive alias ds-pro? Client gọi alias này sẽ nhận 404 model_not_found."
+                            hx-post="/models/32/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                            hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="small mb-0">Sau: hàng biến mất khỏi bảng, flash xanh "đã archive", scroll giữ nguyên vì bảng
+              có <strong>chiều cao giữ chỗ</strong> (<code>min-height</code> của <code>card</code> không đổi khi còn hàng).</p>
+          </div>
+          <div class="card-footer small text-body-secondary">
+            Component: <code>table</code> + <code>badge</code> + <code>modal</code> xác nhận.
+          </div>
+        </div>
+      </div>
+
+      <!-- Số đo ------------------------------------------------------------->
+      <div class="col">
+        <div class="card h-100">
+          <div class="card-header"><h3 class="h6 mb-0">Số request mỗi lần bấm (đo trên bản thật)</h3></div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <caption class="px-3">Trước → sau trên <code>main</code> = <code>e3886b0</code>; "sau" là hợp đồng của HYP-417/418/419</caption>
+              <thead><tr>
+                <th scope="col">Luồng</th><th scope="col" class="text-end">Hiện tại</th><th scope="col" class="text-end">v2</th><th scope="col">Vì sao loạn ở hiện tại</th>
+              </tr></thead>
+              <tbody>
+                <tr><td>F1 toggle provider</td><td class="text-end font-monospace">3</td><td class="text-end font-monospace">1</td><td><code>redirect(?open=…&amp;ok=…)</code> + <code>hx-trigger="load"</code> mở lại dialog</td></tr>
+                <tr><td>F2 mở dialog</td><td class="text-end font-monospace">3</td><td class="text-end font-monospace">1</td><td>2 round trip + render lại cả trang ⇒ scroll về đầu</td></tr>
+                <tr><td>F3 thêm/xoá key</td><td class="text-end font-monospace">3</td><td class="text-end font-monospace">1</td><td>form POST full page, dialog nhấp nháy</td></tr>
+                <tr><td>F4 rotate/revoke key</td><td class="text-end font-monospace">3</td><td class="text-end font-monospace">1</td><td>inline <code>confirm()</code> + full reload, mất flash</td></tr>
+                <tr><td>F5 archive alias</td><td class="text-end font-monospace">3</td><td class="text-end font-monospace">1</td><td>inline <code>confirm()</code> + full reload</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================= dialog dùng chung -->
+<div class="modal fade" id="demo-dialog" tabindex="-1" aria-labelledby="demo-dialog-title" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="demo-dialog-title">DeepSeek API <span class="badge text-bg-success">bật</span></h2>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Đóng"></button>
+      </div>
+      <div class="modal-body" id="demo-dialog-body">
+        <p class="text-body-secondary mb-0">Bấm <strong>Cấu hình</strong> ở luồng F2.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- dialog xác nhận: MỘT chỗ duy nhất, dùng cho mọi data-confirm -->
+<div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="confirm-dialog-title">Xác nhận</h2>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Đóng"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-0" data-confirm-text>—</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Huỷ</button>
+        <button class="btn btn-danger" type="button" data-bs-dismiss="modal" data-confirm-accept>Xác nhận</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ====================================================================
+     Mock fragments — CHỈ để trang chạy được với file://.
+     Bỏ toàn bộ khối <template> này ở bản thật; askama render đúng các
+     fragment này từ src/templates/**.
+     ==================================================================== -->
+
+<template data-mock="/providers/1/toggle">
+  <button class="btn btn-outline-dark" type="submit" role="switch" aria-checked="false"
+          id="provider-toggle-demo" data-focus-id="toggle-demo"
+          hx-post="/providers/1/toggle" hx-target="#provider-toggle-demo" hx-swap="outerHTML"
+          data-flash="Đã tắt provider deepseek.">Tắt</button>
+</template>
+
+<template data-mock="/providers/dialog?preset=deepseek">
+  <div class="row g-4">
+    <div class="col-12 col-lg-5">
+      <h3 class="h6 text-uppercase text-body-secondary mb-2">Kết nối</h3>
+      <dl class="row mb-2 small">
+        <dt class="col-5 text-body-secondary fw-normal">Base URL</dt>
+        <dd class="col-7 mb-1 font-monospace text-break">https://api.deepseek.com/v1</dd>
+        <dt class="col-5 text-body-secondary fw-normal">Xác thực</dt>
+        <dd class="col-7 mb-1">bearer</dd>
+        <dt class="col-5 text-body-secondary fw-normal">Alias đang bật</dt>
+        <dd class="col-7 mb-0 font-monospace">4</dd>
+      </dl>
+    </div>
+    <div class="col-12 col-lg-7">
+      <h3 class="h6 text-uppercase text-body-secondary mb-2">Upstream keys <span class="badge text-bg-secondary">3</span></h3>
+      <p class="small mb-2"><span class="font-monospace">••••9f2c</span> · personal · <span class="badge text-bg-success">bật</span></p>
+      <p class="small mb-2"><span class="font-monospace">••••77ab</span> · team · <span class="badge text-bg-success">bật</span></p>
+      <p class="small mb-0"><span class="font-monospace">••••021e</span> · spare · <span class="badge text-bg-secondary">tắt</span></p>
+    </div>
+  </div>
+</template>
+
+<template data-mock="/providers/1/keys">
+  <span hidden data-flash="Đã thêm key vào pool của provider."></span>
+  <!-- outer element là `#key-pool-demo` — đúng như fragment askama sẽ render -->
+  <div id="key-pool-demo">
+  <table class="table table-sm align-middle mb-2">
+    <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
+    <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+    <tbody>
+      <tr><td>personal</td><td class="font-monospace">••••9f2c</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                hx-post="/providers/1/keys/11/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+      <tr><td>team</td><td class="font-monospace">••••77ab</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                hx-post="/providers/1/keys/12/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+      <tr><td>key #3</td><td class="font-monospace">••••b3d1</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                hx-post="/providers/1/keys/13/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+    </tbody>
+  </table>
+  <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
+        action="/providers/1/keys" hx-post="/providers/1/keys"
+        hx-target="#key-pool-demo" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="csrf-placeholder">
+    <div><label class="form-label" for="demo_key_label">Nhãn</label>
+      <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
+    <div><label class="form-label" for="demo_key_api">Key upstream</label>
+      <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
+    <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
+  </form>
+  </div>
+</template>
+
+<template data-mock="/providers/1/keys/11/archive">
+  <div id="key-pool-demo">
+  <span hidden data-flash="Đã archive key personal."></span>
+  <table class="table table-sm align-middle mb-2">
+    <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
+    <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+    <tbody>
+      <tr><td>team</td><td class="font-monospace">••••77ab</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                hx-post="/providers/1/keys/12/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+    </tbody>
+  </table>
+  <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
+        action="/providers/1/keys" hx-post="/providers/1/keys"
+        hx-target="#key-pool-demo" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="csrf-placeholder">
+    <div><label class="form-label" for="demo_key_label">Nhãn</label>
+      <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
+    <div><label class="form-label" for="demo_key_api">Key upstream</label>
+      <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
+    <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
+  </form>
+  </div>
+</template>
+
+<template data-mock="/providers/1/keys/12/archive">
+  <div id="key-pool-demo">
+  <span hidden data-flash="Đã archive key team."></span>
+  <table class="table table-sm align-middle mb-2">
+    <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
+    <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+    <tbody>
+      <tr><td>personal</td><td class="font-monospace">••••9f2c</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
+                hx-post="/providers/1/keys/11/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
+    </tbody>
+  </table>
+  <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
+        action="/providers/1/keys" hx-post="/providers/1/keys"
+        hx-target="#key-pool-demo" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="csrf-placeholder">
+    <div><label class="form-label" for="demo_key_label">Nhãn</label>
+      <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
+    <div><label class="form-label" for="demo_key_api">Key upstream</label>
+      <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
+    <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
+  </form>
+  </div>
+</template>
+
+<template data-mock="/keys/k1/rotate">
+  <div id="key-row-demo">
+  <div class="d-flex align-items-center justify-content-between gap-2" data-flash="Đã rotate key laptop — secret mới chỉ hiện một lần.">
+
+    <div>
+      <a class="fw-semibold" href="#s06">laptop</a>
+      <span class="d-block small text-body-secondary font-monospace">ck_9f21 · vừa rotate</span>
+    </div>
+    <span class="badge text-bg-success">hoạt động</span>
+    <div class="btn-group btn-group-sm">
+      <button class="btn btn-outline-secondary" type="button"
+              data-confirm="Rotate key laptop? Secret cũ mất hiệu lực ngay."
+              hx-post="/keys/k1/rotate" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+              hx-target="#key-row-demo" hx-swap="outerHTML">Rotate</button>
+      <button class="btn btn-outline-danger" type="button"
+              data-confirm="Thu hồi key laptop? Client dùng key này sẽ nhận 401 ngay."
+              hx-post="/keys/k1/revoke" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+              hx-target="#key-row-demo" hx-swap="outerHTML">Thu hồi</button>
+    </div>
+  </div>
+  <div class="alert alert-warning mt-2 mb-0" role="alert">
+    <p class="mb-1"><strong>Secret mới — chỉ hiện một lần.</strong></p>
+    <div class="input-group">
+      <input class="form-control font-monospace" type="text" value="sk-lr-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" readonly>
+      <button class="btn btn-outline-secondary" type="button">Sao chép</button>
+    </div>
+  </div></template>
+
+<template data-mock="/keys/k1/revoke">
+  <div id="key-row-demo">
+  <div class="d-flex align-items-center justify-content-between gap-2" data-flash="Đã thu hồi key laptop.">
+
+    <div>
+      <a class="fw-semibold" href="#s06">laptop</a>
+      <span class="d-block small text-body-secondary font-monospace">ck_9f21</span>
+    </div>
+    <span class="badge text-bg-secondary">đã thu hồi</span>
+    <div class="btn-group btn-group-sm">
+      <button class="btn btn-outline-secondary" type="button"
+              data-confirm="Rotate key laptop? Secret cũ mất hiệu lực ngay."
+              hx-post="/keys/k1/rotate" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+              hx-target="#key-row-demo" hx-swap="outerHTML">Rotate</button>
+    </div>
+  </div></template>
+
+<template data-mock="/models/31/archive">
+  <div id="alias-table-demo">
+  <span hidden data-flash="Đã archive alias ds-flash."></span>
+  <table class="table table-sm align-middle mb-0">
+    <thead><tr><th scope="col">Alias</th><th scope="col" class="text-end">Target</th><th scope="col">Trạng thái</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+    <tbody>
+      <tr><td class="fw-semibold">ds-pro</td><td class="text-end font-monospace">1</td>
+          <td><span class="badge text-bg-success">phục vụ</span></td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive alias ds-pro? Client gọi alias này sẽ nhận 404 model_not_found."
+                hx-post="/models/32/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
+    </tbody>
+  </table>
+  </div>
+</template>
+
+<template data-mock="/models/32/archive">
+  <div id="alias-table-demo">
+  <span hidden data-flash="Đã archive alias ds-pro."></span>
+  <table class="table table-sm align-middle mb-0">
+    <thead><tr><th scope="col">Alias</th><th scope="col" class="text-end">Target</th><th scope="col">Trạng thái</th><th scope="col" class="text-end">Hành động</th></tr></thead>
+    <tbody>
+      <tr><td class="fw-semibold">ds-flash</td><td class="text-end font-monospace">2</td>
+          <td><span class="badge text-bg-success">phục vụ</span></td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
+                data-confirm="Archive alias ds-flash? Client gọi alias này sẽ nhận 404 model_not_found."
+                hx-post="/models/31/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
+                hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
+    </tbody>
+  </table>
+  </div>
+</template>
+
+<script src="vendor/bootstrap.bundle.min.js"></script>
+<script src="vendor/htmx.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
