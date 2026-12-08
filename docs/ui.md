@@ -905,7 +905,7 @@ Chỉ có ở trang provider **đã tồn tại** (`is_new == false`) — provid
 endpoint), nên tắt JS thì trình duyệt chỉ hiện fragment — **không** có nhánh "chỉ dùng được khi có JS".
 `#provider-models:empty { display: none }` giữ panel không vẽ hộp rỗng trước lần bấm đầu.
 
-Nội dung fragment (dùng chung với §6.6) là bảng 7 cột từ 768px, và **card 2 dòng** dưới 768px:
+Nội dung fragment (dùng chung với §6.6) là bảng 7 cột từ **768px** trở lên, và **card 2 dòng** dưới 768px (CTO chốt trong luồng "Đo đơn vị"):
 
 ```
 │ Model / Context / Output tối đa / Giá in / Giá out / Giá cached / Modality   │  ← >=768px
@@ -913,8 +913,16 @@ Nội dung fragment (dùng chung với §6.6) là bảng 7 cột từ 768px, và
 │ Context: 1 048 576 · Output tối đa: 943 718 · Giá in: 0 (0) · …            │  ← <768px
 ```
 
-Lý do card ở mobile: bảng 7 cột ở 360px tràn ngang — đúng lỗi HYP-399 B1. Không có `min-width` nào
-trong fragment; mỗi ô là `overflow-wrap: anywhere`.
+Lý do card ở mobile: bảng 7 cột ở 360px tràn ngang — đúng lỗi HYP-399 B1. Không có `min-width` cứng
+nào trong fragment; mỗi ô là `overflow-wrap: anywhere`.
+
+**Bẫy đã đo được (HYP-400):** grid/flex item mặc định `min-width: auto`, nên id `vendor/model:free` dài
+kéo track rộng hơn container rồi `overflow-x: hidden` của `.model-rows` **cắt** cột cuối (31/50 dòng,
+tới 70px); và vì `.model-pick` là `<button>` nên rule toàn cục `button { white-space: nowrap }` giữ id
+trên một dòng không ngắt được (205px chữ trong ô 161px). Sửa bằng `min-width: 0` cho mọi ô +
+`white-space: normal` cho id/tên/ô số — **không** nới ngưỡng lên 1024px: đã ép thử bảng 7 cột ở
+viewport 768px, 0 ô bị cắt, hàng cao nhất 67px. Hai bất biến này được chốt bằng test đọc CSS phục vụ
+(`tests/provider_models.rs`), gỡ fix là test đỏ.
 
 Dòng đầu của fragment: `hiển thị 50/472 model dùng được qua /chat/completions · trang 1/10` và toggle
 `Chỉ model free` / `Bỏ lọc free` (link thật `?free=1`). Số đếm **luôn** nói rõ N/M — không cắt âm thầm

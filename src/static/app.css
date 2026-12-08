@@ -2414,13 +2414,14 @@ progress.quota-bar.danger::-moz-progress-bar {
   overflow-wrap: anywhere;
 }
 
-/* < 1024px: one card per model, two lines. Line 1 = id + name + badges,
+/* < 768px: one card per model, two lines. Line 1 = id + name + badges,
    line 2 = context · out · in/out/cached · modality, each labelled because a
    bare number in a stacked list has no column header above it.
-   1024, not 768: the sidebar (`main` cap 1080px) leaves ~700px of content at a
-   768px viewport, and 7 tracks in 700px shrink prices to `1 400 000 (1.4)`
-   wrapped over three lines — measured, unreadable (HYP-400). */
-@media (max-width: 1023px) {
+   The 768px cut-off is the CTO's ruling (`multica` thread "Đo đơn vị"): a table
+   from 768px up. It only became true once the cells could shrink — forced at a
+   768px viewport with `min-width: 0` in place, the 7 tracks draw 0 clipped
+   cells and rows grow to at most 67px, so nothing needed a wider breakpoint. */
+@media (max-width: 767px) {
   .model-table-head {
     display: none;
   }

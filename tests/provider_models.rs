@@ -591,11 +591,16 @@ async fn the_catalogue_layout_lets_every_cell_shrink_and_wrap() {
         "and it may shrink inside its track: {pick}"
     );
 
-    // Below 1024px the seven tracks get ~700px of content at a 768px viewport
-    // and each price wraps over three lines — one card per model instead.
-    let narrow = rules_for(&css.body, ".model-row").join("\n");
+    // The CTO pinned the layout split: a table from 768px up, cards below.
+    // Shrinking cells is what makes the table actually fit at 768px, so the
+    // breakpoint must stay exactly there rather than creep upward.
     assert!(
-        css.body.contains("@media (max-width: 1023px)"),
-        "the catalogue stacks below 1024px: {narrow}"
+        css.body.contains("@media (max-width: 767px)"),
+        "the catalogue stacks below 768px (CTO ruling)"
+    );
+    assert!(
+        !css.body
+            .contains("@media (max-width: 1023px) {\n  .model-row"),
+        "and not at an invented, higher breakpoint"
     );
 }
