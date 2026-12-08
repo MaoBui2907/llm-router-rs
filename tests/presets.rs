@@ -269,6 +269,188 @@ fn no_preset_awareness_outside_the_admin_form() {
     );
 }
 // ---------------------------------------------------------------------------
+// HYP-409 — OpenRouter serves the decision plane too
+// ---------------------------------------------------------------------------
+
+/// Read the `checked` state of the two capability boxes on a provider form.
+///
+/// The form always posts the hidden `capabilities_posted` marker (`0005`), and a
+/// ticked box is the one that carries `checked` — so "arrives ticked" is what an
+/// admin actually saves without touching anything, which is the whole point of a
+/// preset.
+fn capability_boxes(html: &str) -> (bool, bool) {
+    fn checked(html: &str, id: &str) -> bool {
+        let start = html
+            .find(&format!("id=\"{id}\""))
+            .unwrap_or_else(|| panic!("no checkbox #{id} in the page"));
+        // The tag ends at the first `>`; `checked` sits inside it, not after.
+        let tag = &html[start..];
+        let end = tag.find('>').expect("the input tag closes");
+        tag[..end].contains("checked")
+    }
+    (checked(html, "supports_llm_on"), checked(html, "supports_decision_on"))
+}
+
+/// AC G1: the OpenRouter preset pre-fills **both** planes.
+///
+/// OpenRouter's `/api/v1/systemone` is a real route (measured 08/12/2026: `POST`
+/// → 401 behind the auth gate, a garbage path → 404, `GET` → 404 because it is
+/// POST-only), so a form that arrives LLM-only makes the admin discover the toggle
+/// before a decision alias can even be saved. It also seeds **no** decision model
+/// hint: no entry in `GET /models` advertises `/api/v1/systemone`, so there is
+/// nothing to suggest and the upstream model name is typed by hand.
+#[tokio::test]
+async fn the_openrouter_preset_arrives_with_both_planes_ticked() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let reply = page(&mut browser, "/providers/new?preset=openrouter").await;
+    assert_eq!(
+        capability_boxes(&reply.body),
+        (true, true),
+        "HYP-409: the OpenRouter preset must tick llm **and** decision: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("System One") && reply.body.contains("/api/v1/systemone"),
+        "the preset note says why decision is ticked and that no model is advertised: {}",
+        reply.body
+    );
+
+    // The other LLM presets stay LLM-only, and Verathos stays decision-only: the
+    // change is one row of preset data, not a capability free-for-all.
+    for slug in ["deepseek", "commandcode", "ollama"] {
+        let reply = page(&mut browser, &format!("/providers/new?preset={slug}")).await;
+        assert_eq!(
+            capability_boxes(&reply.body),
+            (true, false),
+            "{slug} stays LLM-only: {}",
+            reply.body
+        );
+    }
+    let reply = page(&mut browser, "/providers/new?preset=verathos").await;
+    assert_eq!(
+        capability_boxes(&reply.body),
+        (false, true),
+        "verathos stays decision-only: {}",
+        reply.body
+    );
+}
+
+/// AC G1: enabling the OpenRouter card provisions a `llm+decision` row, and a
+/// decision alias then points at it **without** a `plane_mismatch`.
+///
+/// This is the user-visible outcome of the issue: "OpenRouter hỗ trợ decision" has
+/// to mean an alias on `plane=decision` saves against the OpenRouter provider, not
+/// that a badge changed colour.
+#[tokio::test]
+async fn an_openrouter_decision_alias_saves_after_enabling_the_card() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let csrf = browser.csrf("/providers").await;
+    let enabled = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.status, 302, "{}", enabled.body);
+
+    let row = provider_row(&harness.state, "openrouter").await;
+    assert_eq!(
+        (row.supports_llm, row.supports_decision),
+        (1, 1),
+        "HYP-409: the row provisioned from the preset serves both planes"
+    );
+
+    // The card says so, and it is still one card per preset.
+    let list = page(&mut browser, "/providers").await;
+    assert!(
+        list.body.contains("data-capability=\"llm+decision\""),
+        "the OpenRouter card shows both planes: {}",
+        list.body
+    );
+    assert_eq!(
+        list.body.matches("<li class=\"provider-card").count(),
+        5,
+        "enabling a preset never adds a card: {}",
+        list.body
+    );
+
+    // A decision alias pointing at it saves (302), where an LLM-only provider
+    // would answer 400 `plane_mismatch`.
+    let csrf = browser.csrf("/models/new").await;
+    let alias = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "systemone-openrouter"),
+                ("plane", "decision"),
+                ("provider_id", &row.id.to_string()),
+                ("upstream_model", "openai/gpt-5.1"),
+                ("price_in", "1000000"),
+                ("price_cached_in", ""),
+                ("price_out", "2000000"),
+                ("context_window", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        alias.status, 302,
+        "a decision alias on the OpenRouter provider must save: {}",
+        alias.body
+    );
+    let stored: String =
+        sqlx::query_scalar("SELECT plane FROM model_alias WHERE alias = 'systemone-openrouter'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, "decision");
+}
+
+/// AC G1 (the escape hatch): the admin can still narrow OpenRouter back to LLM
+/// only, so ticking decision by default never locks a plane on.
+#[tokio::test]
+async fn the_admin_can_untick_decision_on_the_openrouter_form() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Provision the row from the card, then edit it through the form with only
+    // `supports_llm` ticked — exactly what a submission of the page above does
+    // when the admin unticks the second box.
+    let csrf = browser.csrf("/providers").await;
+    browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    let row = provider_row(&harness.state, "openrouter").await;
+
+    let csrf = browser.csrf(&format!("/providers/{}", row.id)).await;
+    let narrowed = browser
+        .post_form(
+            &format!("/providers/{}", row.id),
+            &[
+                ("name", "openrouter"),
+                ("display_name", "OpenRouter"),
+                ("base_url", "https://openrouter.ai/api/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "1"),
+                ("supports_decision", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(narrowed.status, 302, "{}", narrowed.body);
+
+    let row = provider_row(&harness.state, "openrouter").await;
+    assert_eq!(
+        (row.supports_llm, row.supports_decision),
+        (1, 0),
+        "the preset default is a default, not a lock"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // T2.14 — the probe must not promise more than it checks
 // ---------------------------------------------------------------------------
 

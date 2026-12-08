@@ -414,8 +414,17 @@ pub const PRESETS: [Preset; 5] = [
         auth_kind: "bearer",
         extra_headers_hint: "HTTP-Referer: https://your-site.example\nX-Title: llm-router",
         model_hints: &[],
-        capabilities: Capabilities::LLM_ONLY,
-        note: "Lấy giá từ GET /api/v1/models: pricing.prompt × 1e12 = micro-USD/1M token.",
+        // HYP-409: `/api/v1/systemone` is a real route on OpenRouter — measured
+        // 08/12/2026: POST → 401 (behind the auth gate, same shape as
+        // `/chat/completions`), a garbage path → 404, GET → 404 (POST only). So
+        // the provider serves both planes and the form ticks both. What it does
+        // **not** do is advertise a decision model: none of the 476 entries in
+        // `GET /models` lists `/api/v1/systemone` in `endpoints`, so there is no
+        // model hint to seed — the admin types the upstream model name by hand.
+        capabilities: Capabilities::BOTH,
+        note: "Lấy giá từ GET /api/v1/models: pricing.prompt × 1e12 = micro-USD/1M token. \
+               System One (POST /api/v1/systemone) là route thật nhưng không model nào trong \
+               /models khai báo ⇒ nhập tay tên model; giá plane decision cũng nhập tay.",
     },
     Preset {
         slug: "commandcode",
@@ -3233,7 +3242,14 @@ mod tests {
         assert_eq!(preset.auth_kind, "bearer");
         assert_eq!(preset.capabilities, Capabilities::DECISION_ONLY);
         assert!(!preset.model_hints.is_empty());
-        for other in PRESETS.iter().filter(|p| p.slug != "verathos") {
+        // HYP-409: `openrouter` serves **both** planes — `/api/v1/systemone` is a
+        // real POST-only route (401 behind auth, 404 for a garbage path) — but no
+        // model in `/models` advertises it, so it seeds no decision model hint.
+        assert_eq!(preset_by_slug("openrouter").capabilities, Capabilities::BOTH);
+        for other in PRESETS
+            .iter()
+            .filter(|p| p.slug != "verathos" && p.slug != "openrouter")
+        {
             assert_eq!(
                 other.capabilities,
                 Capabilities::LLM_ONLY,
@@ -3247,6 +3263,11 @@ mod tests {
     fn the_form_seed_carries_the_preset_capability() {
         let seed = FormSeed::from_preset(preset_by_slug("verathos"), None);
         assert_eq!(seed.capabilities, Capabilities::DECISION_ONLY);
+        // HYP-409: the OpenRouter form must arrive with **both** boxes ticked, so
+        // an admin can save a decision alias against it without discovering the
+        // toggle first.
+        let seed = FormSeed::from_preset(preset_by_slug("openrouter"), None);
+        assert_eq!(seed.capabilities, Capabilities::BOTH);
         let seed = FormSeed::from_preset(preset_by_slug("deepseek"), None);
         assert_eq!(seed.capabilities, Capabilities::LLM_ONLY);
         // A blank (`custom`) form starts LLM-only, the plane the router serves.
@@ -3707,7 +3728,18 @@ mod tests {
             "the Verathos preset is decision-only"
         );
         assert_eq!(verathos.capability_label(), "Decision");
-        for card in empty.iter().filter(|c| c.slug != "verathos") {
+        // HYP-409: OpenRouter answers both planes, so its card says so.
+        let openrouter = empty.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert_eq!(
+            openrouter.capability_slug(),
+            "llm+decision",
+            "the OpenRouter preset serves both planes"
+        );
+        assert_eq!(openrouter.capability_label(), "LLM + Decision");
+        for card in empty
+            .iter()
+            .filter(|c| c.slug != "verathos" && c.slug != "openrouter")
+        {
             assert_eq!(
                 card.capability_slug(),
                 "llm",
