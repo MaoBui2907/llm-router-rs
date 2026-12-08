@@ -14,7 +14,7 @@ mod common;
 use common::*;
 
 /// The `<option>` element of one provider inside a rendered select.
-fn option_block<'a>(html: &'a str, provider_id: i64) -> &'a str {
+fn option_block(html: &str, provider_id: i64) -> &str {
     let needle = format!("<option value=\"{provider_id}\"");
     let start = html
         .find(&needle)
@@ -36,16 +36,26 @@ fn tag_of<'a>(html: &'a str, id: &str) -> &'a str {
     &rest[..end]
 }
 
+/// Whether `markup` carries the bare attribute `name`. Split on whitespace and on
+/// the characters that can glue an attribute to its neighbour (`>` at the end of a
+/// tag, `/` in a self-closing one, `=`/`"` for values), so `selected>` still reads
+/// as `selected` and a value that happens to contain the word does not.
+fn has_attr(markup: &str, name: &str) -> bool {
+    markup
+        .split(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | '=' | '"'))
+        .any(|part| part == name)
+}
+
 fn is_checked(tag: &str) -> bool {
-    tag.split_whitespace().any(|part| part == "checked")
+    has_attr(tag, "checked")
 }
 
 fn is_disabled(tag: &str) -> bool {
-    tag.split_whitespace().any(|part| part == "disabled")
+    has_attr(tag, "disabled")
 }
 
 fn is_selected(tag: &str) -> bool {
-    tag.split_whitespace().any(|part| part == "selected")
+    has_attr(tag, "selected")
 }
 
 /// One chat-only provider and one decision-only provider, through the real admin

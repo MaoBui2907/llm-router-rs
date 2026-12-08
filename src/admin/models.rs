@@ -1071,7 +1071,7 @@ async fn list(
 fn plane_from_query(query: &HashMap<String, String>) -> Result<String, AdminError> {
     match query.get("plane").map(|raw| raw.trim()) {
         None | Some("") => Ok(PLANES[0].to_string()),
-        Some(plane) if PLANES.iter().any(|known| *known == plane) => Ok(plane.to_string()),
+        Some(plane) if PLANES.contains(&plane) => Ok(plane.to_string()),
         Some(other) => Err(AdminError::BadRequest(format!(
             "Mặt phẳng '{other}' không hợp lệ — chỉ có llm hoặc decision."
         ))),
