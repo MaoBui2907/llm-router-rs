@@ -1376,12 +1376,18 @@ async fn enable_preset(
             // sealed key; the autoincrement id does not exist yet (`create`).
             let uid = Uuid::now_v7().to_string();
             let now = now_ms();
+            // `preset_slug` is written here for the same reason `create` writes
+            // it: `ux_provider_preset_live` is a **partial** index
+            // (`WHERE preset_slug IS NOT NULL`), so a row inserted with NULL sits
+            // outside the slot and a second live row for the same upstream stays
+            // legal — the exact bug `0004` exists to end. Every writer of a
+            // provider row must set it.
             let result = sqlx::query(
                 "INSERT INTO provider \
                     (uid, name, display_name, base_url, auth_kind, api_key_cipher, \
                      api_key_last4, api_key_fingerprint, extra_headers_json, enabled, \
-                     created_at, updated_at, key_strategy, key_sticky_limit) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3)",
+                     created_at, updated_at, key_strategy, key_sticky_limit, preset_slug) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3, ?7)",
             )
             .bind(&uid)
             .bind(preset.slug)
@@ -1389,26 +1395,28 @@ async fn enable_preset(
             .bind(preset.base_url)
             .bind(preset.auth_kind)
             .bind(now)
+            .bind(preset.slug)
             .execute(&state.pool)
             .await;
 
             let (id, _uid) = match result {
                 Ok(done) => (done.last_insert_rowid(), uid),
                 // A racing request already created the row: re-read it instead of
-                // failing the admin's click (`ux_provider_name_live`).
+                // failing the admin's click (`ux_provider_name_live` /
+                // `ux_provider_preset_live`). Look the preset up by the column, not
+                // by name — a merge can leave the surviving row named differently.
                 Err(err) if is_unique_violation(&err) => {
-                    let existing = sqlx::query_as::<_, ProviderRow>(&provider_select(
-                        "p.name = ?1 AND p.archived_at IS NULL",
+                    let rows = sqlx::query_as::<_, ProviderRow>(&provider_select(
+                        "p.archived_at IS NULL ORDER BY p.name",
                     ))
-                    .bind(preset.slug)
-                    .fetch_optional(&state.pool)
-                    .await?
-                    .ok_or_else(|| {
+                    .fetch_all(&state.pool)
+                    .await?;
+                    let existing = preset_row(&rows, preset.slug).ok_or_else(|| {
                         AdminError::Internal(format!(
                             "preset {slug} tranh chấp insert nhưng không đọc lại được"
                         ))
                     })?;
-                    (existing.id, existing.uid)
+                    (existing.id, existing.uid.clone())
                 }
                 Err(err) => return Err(err.into()),
             };
@@ -1533,6 +1541,29 @@ async fn create(
     // otherwise a second row for the same upstream would be NULL and legal.
     let preset_slug = preset_slug_for(&input.base_url, &input.name);
 
+    // `/providers/new` stays for a hand-written upstream, but it must not be a
+    // second door into a preset that already has a card: that is precisely the
+    // "2 key ⇒ 2 card" bug. Refuse it here with a message that names the door to
+    // use, instead of letting `ux_provider_preset_live` surface as a slug clash.
+    if let Some(slug) = preset_slug {
+        if let Some(taken) = live_preset_row(&state, slug, None).await? {
+            return form_error(
+                &state,
+                &session,
+                None,
+                form,
+                format!(
+                    "{} đã có provider (#{}) — mở card {} trên /providers để thêm key vào đó, \
+                     không tạo provider thứ hai. Ô này chỉ dùng cho upstream tự nhập ngoài preset.",
+                    preset_by_slug(slug).display_name,
+                    taken.id,
+                    slug
+                ),
+            )
+            .await;
+        }
+    }
+
     // The three `api_key_*` columns are named only because `0001` declared them
     // `NOT NULL` without a default and SQLite cannot add a default afterwards, so
     // an insert must supply a value. That value is always the empty string; the
@@ -1606,6 +1637,24 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .map(|db| db.message().to_ascii_lowercase().contains("unique"))
         .unwrap_or(false)
+}
+
+/// The live row that already represents `slug`, ignoring `except_id` (the row
+/// being edited). `preset_row` picks the smallest id, so the answer is stable.
+async fn live_preset_row(
+    state: &AppState,
+    slug: &str,
+    except_id: Option<i64>,
+) -> Result<Option<ProviderRow>, AdminError> {
+    let rows =
+        sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| Some(row.id) != except_id)
+        .filter(|row| row_preset(row) == Some(slug))
+        .min_by_key(|row| row.id))
 }
 
 async fn form_error(
@@ -1831,6 +1880,31 @@ async fn update(
     // onto (or off) a preset upstream must move it in and out of the preset's
     // unique slot, or the index stops meaning "one row per preset".
     let preset_slug = preset_slug_for(&input.base_url, &input.name);
+
+    // Editing a hand-written upstream *onto* a preset that already has a live row
+    // would leave two rows racing for one slot: `ux_provider_preset_live` aborts it
+    // as a "unique" error, which reads to the admin as a name clash. Say what
+    // actually happened.
+    if let Some(slug) = preset_slug {
+        if row_preset(&existing) != Some(slug) {
+            if let Some(taken) = live_preset_row(&state, slug, Some(existing.id)).await? {
+                return form_error(
+                    &state,
+                    &session,
+                    Some(&existing),
+                    form,
+                    format!(
+                        "{} đã có provider (#{}) — sửa card {} trên /providers thay vì \
+                         trỏ provider này vào cùng upstream.",
+                        preset_by_slug(slug).display_name,
+                        taken.id,
+                        slug
+                    ),
+                )
+                .await;
+            }
+        }
+    }
 
     let result = sqlx::query(
         "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
