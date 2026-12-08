@@ -511,3 +511,91 @@ async fn a_failing_upstream_keeps_the_documented_outcomes() {
         reply.body
     );
 }
+
+/// The body of every rule whose selector list starts with `selector`.
+fn rules_for<'a>(css: &'a str, selector: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = css[from..].find(selector) {
+        let at = from + rel;
+        // `selector` must start a selector, not sit inside a longer identifier.
+        let starts_rule = at == 0
+            || matches!(
+                css.as_bytes()[at - 1],
+                b'\n' | b'}' | b',' | b' ' | b'\t' | b'\r'
+            );
+        let body = if starts_rule {
+            css[at..].find('{').map(|i| at + i)
+        } else {
+            None
+        };
+        match body {
+            Some(open) => {
+                let mut depth = 0usize;
+                let mut end = css.len();
+                for (i, ch) in css[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = open + i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(&css[open..end]);
+                from = end;
+            }
+            None => from = at + selector.len(),
+        }
+    }
+    out
+}
+
+/// HYP-400, found on the 360/768/1440px screenshots rather than in Rust: the
+/// seven-column catalogue overflowed its own grid. Two causes, both invisible
+/// to a markup test —
+///
+///  * a grid/flex child defaults to `min-width: auto` (its min-content width),
+///    so a long `vendor/model:free` id widened its track past the container and
+///    `overflow-x: hidden` on `.model-rows` then **clipped** the last column;
+///  * `.model-pick` is a `<button>`, and the global `button { white-space:
+///    nowrap }` kept the id on one unbreakable line even after the track could
+///    shrink (measured 205px of text in a 161px cell, 31 of 50 rows).
+///
+/// The layout contract is the served stylesheet, so pin it there (same approach
+/// as `tests/providers_list_grid.rs`).
+#[tokio::test]
+async fn the_catalogue_layout_lets_every_cell_shrink_and_wrap() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let css = browser.get("/static/app.css").await;
+    assert_eq!(css.status, 200);
+
+    let children = rules_for(&css.body, ".model-row > *").join("\n");
+    assert!(
+        children.contains("min-width: 0"),
+        "every cell may shrink below its content width: {children}"
+    );
+
+    let pick = rules_for(&css.body, ".model-pick").join("\n");
+    assert!(
+        pick.contains("white-space: normal"),
+        "the id button must escape the global `button {{ white-space: nowrap }}`: {pick}"
+    );
+    assert!(
+        pick.contains("min-width: 0"),
+        "and it may shrink inside its track: {pick}"
+    );
+
+    // Below 1024px the seven tracks get ~700px of content at a 768px viewport
+    // and each price wraps over three lines — one card per model instead.
+    let narrow = rules_for(&css.body, ".model-row").join("\n");
+    assert!(
+        css.body.contains("@media (max-width: 1023px)"),
+        "the catalogue stacks below 1024px: {narrow}"
+    );
+}

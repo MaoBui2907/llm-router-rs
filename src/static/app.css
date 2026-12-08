@@ -2224,6 +2224,34 @@ progress.quota-bar.danger::-moz-progress-bar {
   color: var(--accent-ink);
 }
 
+/* The panel head carries a full `base_url` + `/models` in `.section-note`.
+   `.card-head` is `display:flex` with no wrap, so at 360px the note kept the
+   width and squeezed the title into `Model / của / upstream` (seen on the
+   360px screenshot, HYP-400). Let the note fall to its own line and wrap. */
+#provider-models-panel .card-head {
+  flex-wrap: wrap;
+  row-gap: var(--sp-1);
+}
+
+#provider-models-panel .card-head .section-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Under 480px even wrapping does not help: the note (`http://host:port/v1/models`)
+   keeps the line and the title breaks mid-phrase into `Model / của / upstream`.
+   Stack them instead. */
+@media (max-width: 480px) {
+  #provider-models-panel .card-head {
+    display: block;
+  }
+
+  #provider-models-panel .card-head .section-note {
+    display: block;
+    margin-top: var(--sp-1);
+  }
+}
+
 /* ------------------------------------------------- HYP-400 model catalogue
    The fragment in `src/templates/providers/models.html`, swapped into
    `#model-suggestions` (alias form) and `#provider-models` (provider panel).
@@ -2271,6 +2299,15 @@ progress.quota-bar.danger::-moz-progress-bar {
   align-items: start;
 }
 
+/* Grid and flex items default to `min-width: auto`, so a long `vendor/model`
+   id pushes its track wider than the container and `overflow-x: hidden` above
+   then CLIPS the last column (caught on a 1440/768 screenshot, HYP-400). Every
+   child gets `min-width: 0` so the track keeps its share and the text wraps. */
+.model-table-head > span,
+.model-row > * {
+  min-width: 0;
+}
+
 .model-table-head {
   font-size: var(--fs-11);
   font-weight: 600;
@@ -2304,9 +2341,15 @@ progress.quota-bar.danger::-moz-progress-bar {
   min-width: 0;
 }
 
-/* The id is the button that fills `#upstream_model`: monospace, no chrome. */
+/* The id is the button that fills `#upstream_model`: monospace, no chrome.
+   `white-space: normal` is load-bearing: the global `button { white-space:
+   nowrap }` (app.css:1643) made a long `vendor/model:free` id one unbreakable
+   line, so it overflowed its grid track by up to 70px and `overflow-x: hidden`
+   on `.model-rows` clipped it (measured on 1440/768 screenshots, HYP-400). */
 .model-pick {
+  min-width: 0;
   min-height: 0;
+  white-space: normal;
   padding: 0;
   font-family: var(--mono);
   font-size: var(--fs-12);
@@ -2326,6 +2369,8 @@ progress.quota-bar.danger::-moz-progress-bar {
 }
 
 .model-name {
+  min-width: 0;
+  white-space: normal;
   font-size: var(--fs-11);
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -2337,6 +2382,8 @@ progress.quota-bar.danger::-moz-progress-bar {
 }
 
 .model-cell {
+  min-width: 0;
+  white-space: normal;
   font-size: var(--fs-12);
   color: var(--ink-2);
   overflow-wrap: anywhere;
@@ -2367,10 +2414,13 @@ progress.quota-bar.danger::-moz-progress-bar {
   overflow-wrap: anywhere;
 }
 
-/* < 768px: one card per model, two lines. Line 1 = id + name + badges,
+/* < 1024px: one card per model, two lines. Line 1 = id + name + badges,
    line 2 = context · out · in/out/cached · modality, each labelled because a
-   bare number in a stacked list has no column header above it. */
-@media (max-width: 767px) {
+   bare number in a stacked list has no column header above it.
+   1024, not 768: the sidebar (`main` cap 1080px) leaves ~700px of content at a
+   768px viewport, and 7 tracks in 700px shrink prices to `1 400 000 (1.4)`
+   wrapped over three lines — measured, unreadable (HYP-400). */
+@media (max-width: 1023px) {
   .model-table-head {
     display: none;
   }
