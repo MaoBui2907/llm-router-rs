@@ -768,4 +768,23 @@ async fn an_above_ceiling_price_is_printed_and_never_written_into_the_form() {
         "the provider page must not prefill an alias price field: {}",
         panel.body
     );
+
+    // "không tràn" is the other half of the clause: the wide number must be able
+    // to wrap instead of pushing the row past the container. `.model-cell` is
+    // where a price lands, so pin the rule that breaks the line.
+    let css = include_str!("../src/static/app.css");
+    let cell = rules_for(css, ".model-cell")
+        .into_iter()
+        .find(|rule| rule.contains("width"))
+        .or_else(|| rules_for(css, ".model-cell").into_iter().next())
+        .expect("CSS has a `.model-cell` rule");
+    assert!(
+        cell.contains("overflow-wrap: anywhere"),
+        "an above-ceiling price must be able to break mid-number, or a cell \
+         12 digits wide overflows its column: {cell}"
+    );
+    assert!(
+        cell.contains("min-width: 0"),
+        "and the cell must be allowed to shrink below its content: {cell}"
+    );
 }
