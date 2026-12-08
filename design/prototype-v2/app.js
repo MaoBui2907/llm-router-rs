@@ -167,7 +167,22 @@
       if (!node) return false;
 
       var swap = elt.getAttribute('hx-swap') || 'innerHTML';
-      var html = tpl.innerHTML;
+
+      // `/…/{id}/archive` inside a table: the server answers with the table minus
+      // THAT row. A canned per-URL fragment cannot do that once the pool has
+      // changed, so build the answer from what is on screen — otherwise
+      // "add a key, then archive one" would silently drop two.
+      var row = elt.closest ? elt.closest('tr') : null;
+      var html;
+      if (row && /\/archive$/.test(key) && row.parentElement) {
+        var copy = node.cloneNode(true);
+        var index = Array.prototype.indexOf.call(row.parentElement.children, row);
+        var rows = copy.querySelectorAll('tbody tr');
+        if (rows[index]) rows[index].remove();
+        html = copy.outerHTML;
+      } else {
+        html = tpl.innerHTML;
+      }
       if (swap === 'outerHTML') {
         node.outerHTML = html;
         node = document.querySelector(target);
@@ -192,7 +207,13 @@
       }));
       // The message belongs to the state we just rendered, so it is read from
       // the new markup first — the element that was clicked is already gone.
-      var trigger = messageIn(node) || messageIn(elt);
+      // flash: from the swapped markup, else the clicked element, else the
+      // canned template (the table case above rebuilds the markup itself).
+      var trigger = messageIn(node) || messageIn(elt) ||
+                    tpl.content.querySelector('[data-flash],[hx-flash]');
+      if (trigger && trigger.getAttribute) {
+        trigger = trigger.getAttribute('hx-flash') || trigger.getAttribute('data-flash');
+      }
       if (trigger) flash(pendingRegion, trigger, 'success');
       return false;
     }

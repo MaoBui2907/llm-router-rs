@@ -1934,57 +1934,15 @@ curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
 </template>
 
 <template data-mock="/providers/1/keys/11/archive">
-  <div id="key-pool-demo">
-  <span hidden data-flash="Đã archive key personal."></span>
-  <table class="table table-sm align-middle mb-2">
-    <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
-    <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
-    <tbody>
-      <tr><td>team</td><td class="font-monospace">••••77ab</td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
-                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
-                hx-post="/providers/1/keys/12/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
-                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
-    </tbody>
-  </table>
-  <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
-        action="/providers/1/keys" hx-post="/providers/1/keys"
-        hx-target="#key-pool-demo" hx-swap="outerHTML">
-    <input type="hidden" name="_csrf" value="csrf-placeholder">
-    <div><label class="form-label" for="demo_key_label">Nhãn</label>
-      <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
-    <div><label class="form-label" for="demo_key_api">Key upstream</label>
-      <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
-    <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
-  </form>
-  </div>
+  <!-- fragment thật = bảng hiện tại bỏ đúng hàng vừa bấm; app.js dựng nó
+       từ DOM sống. Ở đây chỉ giữ câu flash. -->
+  <span data-flash="Đã archive key personal."></span>
 </template>
 
 <template data-mock="/providers/1/keys/12/archive">
-  <div id="key-pool-demo">
-  <span hidden data-flash="Đã archive key team."></span>
-  <table class="table table-sm align-middle mb-2">
-    <caption class="small">Pool key của provider · thứ tự là thứ tự thử</caption>
-    <thead><tr><th scope="col">Nhãn</th><th scope="col">Key</th><th scope="col" class="text-end">Hành động</th></tr></thead>
-    <tbody>
-      <tr><td>personal</td><td class="font-monospace">••••9f2c</td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
-                data-confirm="Archive key này? Lịch sử usage vẫn giữ."
-                hx-post="/providers/1/keys/11/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
-                hx-target="#key-pool-demo" hx-swap="outerHTML">Xoá</button></td></tr>
-    </tbody>
-  </table>
-  <form class="row row-cols-1 row-cols-md-3 g-2 align-items-end" method="post"
-        action="/providers/1/keys" hx-post="/providers/1/keys"
-        hx-target="#key-pool-demo" hx-swap="outerHTML">
-    <input type="hidden" name="_csrf" value="csrf-placeholder">
-    <div><label class="form-label" for="demo_key_label">Nhãn</label>
-      <input class="form-control form-control-sm" id="demo_key_label" name="label" type="text" placeholder="key #3"></div>
-    <div><label class="form-label" for="demo_key_api">Key upstream</label>
-      <input class="form-control form-control-sm" id="demo_key_api" name="api_key" type="password" autocomplete="new-password"></div>
-    <div><button class="btn btn-dark btn-sm w-100" type="submit">Thêm key</button></div>
-  </form>
-  </div>
+  <!-- fragment thật = bảng hiện tại bỏ đúng hàng vừa bấm; app.js dựng nó
+       từ DOM sống. Ở đây chỉ giữ câu flash. -->
+  <span data-flash="Đã archive key team."></span>
 </template>
 
 <template data-mock="/keys/k1/rotate">
@@ -2033,37 +1991,15 @@ curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
   </div></template>
 
 <template data-mock="/models/31/archive">
-  <div id="alias-table-demo">
-  <span hidden data-flash="Đã archive alias ds-flash."></span>
-  <table class="table table-sm align-middle mb-0">
-    <thead><tr><th scope="col">Alias</th><th scope="col" class="text-end">Target</th><th scope="col">Trạng thái</th><th scope="col" class="text-end">Hành động</th></tr></thead>
-    <tbody>
-      <tr><td class="fw-semibold">ds-pro</td><td class="text-end font-monospace">1</td>
-          <td><span class="badge text-bg-success">phục vụ</span></td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
-                data-confirm="Archive alias ds-pro? Client gọi alias này sẽ nhận 404 model_not_found."
-                hx-post="/models/32/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
-                hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
-    </tbody>
-  </table>
-  </div>
+  <!-- fragment thật = bảng hiện tại bỏ đúng hàng vừa bấm; app.js dựng nó
+       từ DOM sống. Ở đây chỉ giữ câu flash. -->
+  <span data-flash="Đã archive alias ds-flash."></span>
 </template>
 
 <template data-mock="/models/32/archive">
-  <div id="alias-table-demo">
-  <span hidden data-flash="Đã archive alias ds-pro."></span>
-  <table class="table table-sm align-middle mb-0">
-    <thead><tr><th scope="col">Alias</th><th scope="col" class="text-end">Target</th><th scope="col">Trạng thái</th><th scope="col" class="text-end">Hành động</th></tr></thead>
-    <tbody>
-      <tr><td class="fw-semibold">ds-flash</td><td class="text-end font-monospace">2</td>
-          <td><span class="badge text-bg-success">phục vụ</span></td>
-          <td class="text-end"><button class="btn btn-sm btn-outline-danger" type="button"
-                data-confirm="Archive alias ds-flash? Client gọi alias này sẽ nhận 404 model_not_found."
-                hx-post="/models/31/archive" hx-trigger="confirmed" hx-vals='{"_csrf":"csrf-placeholder"}'
-                hx-target="#alias-table-demo" hx-swap="outerHTML">Archive</button></td></tr>
-    </tbody>
-  </table>
-  </div>
+  <!-- fragment thật = bảng hiện tại bỏ đúng hàng vừa bấm; app.js dựng nó
+       từ DOM sống. Ở đây chỉ giữ câu flash. -->
+  <span data-flash="Đã archive alias ds-pro."></span>
 </template>
 
 <script src="vendor/bootstrap.bundle.min.js"></script>

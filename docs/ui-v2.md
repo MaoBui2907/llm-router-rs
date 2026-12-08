@@ -16,9 +16,9 @@ node design/prototype-v2/test/flows.mjs           # đo TƯƠNG TÁC 5 luồng (
 | `index.html` | 11 màn + 5 luồng, tham chiếu `vendor/*` (bản review trong repo) |
 | `standalone.html` | y hệt, Bootstrap/CSS/JS nhúng inline — 1 file để gửi user mở là xem được |
 | `theme.css` | **chỉ token**: `:root` + 50 custom property, override `--bs-*` của Bootstrap. 0 selector khác, 0 `!important` |
-| `app.js` | 200 dòng glue: modal xác nhận, flash, mở dialog sau swap. **+ extension `mock` chỉ dùng cho prototype** |
+| `app.js` | 221 dòng glue: modal xác nhận, flash, mở dialog sau swap, focus sau swap. **+ extension `mock` chỉ dùng cho prototype** |
 | `vendor/` | Bootstrap 5.3.3 css+js, htmx 2.0.4 — dist dựng sẵn, không build step |
-| `test/flows.mjs` | harness tương tác: jsdom + `vendor/htmx.min.js` + `vendor/bootstrap.bundle.min.js` + `app.js` thật, 5 luồng / 41 assert. Cần `npm i jsdom`; **không** nằm trong đường build sản phẩm, không chạy trong CI Rust |
+| `test/flows.mjs` | harness tương tác: jsdom + `vendor/htmx.min.js` + `vendor/bootstrap.bundle.min.js` + `app.js` thật, 5 luồng / 43 assert. Cần `npm i jsdom`; **không** nằm trong đường build sản phẩm, không chạy trong CI Rust |
 
 > **Ranh giới prototype ↔ sản phẩm.** `hx-ext="mock"` trên `<body>`, toàn bộ `<template data-mock>` và nhánh `window.htmx.defineExtension('mock', …)` trong `app.js` là **giả lập server**, phải bỏ ở bản thật. Mọi thứ còn lại — markup, `class`, `hx-post/get/target/swap/trigger`, `data-confirm`, `data-flash-region` — là hợp đồng Engineer phải render y nguyên. Khi bỏ mock, hành vi thật do htmx + askama lo, không cần viết thêm JS.
 
@@ -133,8 +133,8 @@ Mỗi luồng nằm trong một `[data-flow]` ở cuối prototype, **bấm đư
 | | |
 |---|---|
 | Trước | pool 2 key; form thêm key ở chân bảng |
-| Thao tác | (a) submit form `hx-post=/providers/1/keys` → pool 3 key. (b) bấm `Xoá` (`data-confirm` + `hx-trigger="confirmed"`) → dialog xác nhận của lib → `hx-post=…/keys/11/archive` → pool 1 key |
-| Sau | bảng pool đổi tại chỗ, **dialog vẫn mở**, `key-pool-demo` là target duy nhất |
+| Thao tác | (a) submit form `hx-post=/providers/1/keys` → pool 3 key. (b) bấm `Xoá` trên hàng `personal` (`data-confirm` + `hx-trigger="confirmed"`) → dialog xác nhận của lib → `hx-post=…/keys/11/archive` → **pool 3 → 2 key** (chỉ hàng vừa bấm biến mất) |
+| Sau | bảng pool đổi tại chỗ, **dialog vẫn mở**, `key-pool-demo` là target duy nhất. Fragment archive chỉ bỏ đúng hàng đó — không trả về bảng cố định, vì bảng đã đổi sau khi thêm key |
 | Request | 1 mỗi thao tác; **0** request mở lại dialog (bản cũ mở lại dialog = thêm 2 request) |
 | Component | `table` + `form` + `modal` (xác nhận) |
 
@@ -181,6 +181,7 @@ AC-1 · không tải gì từ ngoài        ok   0 asset ngoài · standalone 0 
 AC-1 · phủ màn                      ok   11 màn data-screen
 AC-2 · 0 CSS tự viết ngoài token    ok   theme.css chỉ :root, 50 token, 0 !important
 AC-2 · 0 cơ chế JS trong markup     ok   0 on*= · 0 style= · 0 confirm()
+AC-2 · §4 class literal             ok   130 class trong 12 dòng bảng, 0 dạng ghép
 AC-3 · 5 luồng bấm nút              ok   F1 F2 F3 F4 F5
 AC-4 · license asset                ok   Bootstrap 5.3.3 MIT ×2 · htmx 2.0.4 0BSD
 Bảo mật                             ok   12 key_id công khai, 0 secret
@@ -193,13 +194,17 @@ Phần **tương tác** (grep không đo được) do `test/flows.mjs` đo — j
 $ node design/prototype-v2/test/flows.mjs
   ok   F1 toggle provider: 1 request, aria đảo, focus giữ, không reload   (8 assert)
   ok   F2 mở dialog: 1 request, nội dung có TRƯỚC rồi dialog mới mở      (7 assert)
-  ok   F3 thêm/xoá key: 2 request, xoá qua modal lib, không POST trước   (9 assert)
+  ok   F3 thêm/xoá key: 2 request, xoá qua modal lib, không POST trước  (11 assert)
   ok   F4 rotate/revoke key: modal xác nhận, 1 request, secret một lần  (11 assert)
   ok   F5 archive alias: 1 request, hàng biến mất, flash xanh            (6 assert)
-  5 luồng · 41 assert · TẤT CẢ PASS  (exit 0)
+  5 luồng · 43 assert · TẤT CẢ PASS  (exit 0)
 ```
 
-Harness bắt được lỗi thật, không phải assert rỗng (mutation-test): bỏ `data-focus-id` khỏi nút toggle → FAIL đúng 1 assert (`focus về đúng nút`); chèn một `window.confirm()` vào `app.js` → FAIL 4/5 luồng ở assert `0 confirm()`.
+Harness bắt được lỗi thật, không phải assert rỗng — ba lần nó bắt lỗi thật trong chính vòng này:
+
+1. bỏ `data-focus-id` khỏi nút toggle → FAIL đúng 1 assert (`focus về đúng nút`);
+2. chèn một `window.confirm()` vào `app.js` → FAIL 4/5 luồng ở assert `0 confirm()`;
+3. fragment archive trả về bảng cố định 1 hàng → FAIL `pool 3 → 2 key` (bug thật: xoá 1 key làm mất luôn key vừa thêm). Sửa `app.js` để fragment archive **bỏ đúng hàng vừa bấm từ DOM sống**, và assert được siết thành 3 điều kiện (còn 2 hàng, `team` + `key #3` còn, `personal` mất).
 
 **Giới hạn đã biết:** môi trường agent không có Chromium chạy được (`libnss3` thiếu, Playwright MCP ở namespace khác nên không mở được `file://`/localhost). Vì vậy: (a) tương tác kiểm bằng jsdom, (b) **ảnh chụp thật phải do user/CTO mở `standalone.html` xác nhận** — đây là lý do prototype được đính kèm dạng 1 file. Hình dạng thị giác (màu, khoảng cách) chưa có ai nhìn bằng mắt; phần đó thuộc buổi duyệt.
 
@@ -212,7 +217,7 @@ Harness bắt được lỗi thật, không phải assert rỗng (mutation-test)
 | `vendor/bootstrap.min.css` (232.758 B) | Bootstrap 5.3.3 dist | **MIT** | header license nằm trong file |
 | `vendor/bootstrap.bundle.min.js` (80.721 B) | Bootstrap 5.3.3 dist (kèm Popper) | **MIT** | header license nằm trong file |
 | `vendor/htmx.min.js` (50.917 B) | htmx 2.0.4 dist | **0BSD** | trùng sha256 `e209dda5…` với `src/static/htmx.min.js` đang dùng trên `main` |
-| `theme.css`, `app.js` | viết trong issue này | cùng license repo | 77 + 200 dòng |
+| `theme.css`, `app.js` | viết trong issue này | cùng license repo | 77 + 221 dòng |
 
 Không có GPL/AGPL. Không đọc/copy code từ `Helicone/ai-gateway` (GPL-3.0) hay `QuantumNous/new-api` (AGPL-3.0). Source-map comment đã bóc khỏi 3 file vendor.
 

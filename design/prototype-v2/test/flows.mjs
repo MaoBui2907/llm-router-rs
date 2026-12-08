@@ -133,7 +133,15 @@ test('F3 thêm/xoá key: 2 request, xoá qua modal lib, không POST trước khi
 
   await accept(doc);
   assert.push(['xoá: 1 request', requests(doc) - mid === 1]);
-  assert.push(['pool 3 → 1 key', rows() === 1]);
+  // 3 → 2, not 3 → 1: archiving "personal" must remove exactly that row. The
+  // first canned fragment answered with a fixed 1-row table and silently threw
+  // away the key added a moment earlier — this assert is what caught it.
+  assert.push(['pool 3 → 2 key (chỉ xoá đúng hàng vừa bấm)', rows() === 2]);
+  assert.push(['hàng còn lại là "team" + key #3',
+    /team/.test(text(doc.querySelector('#key-pool-demo tbody'))) &&
+    /key #3/.test(text(doc.querySelector('#key-pool-demo tbody')))]);
+  assert.push(['"personal" đã biến mất',
+    !/personal/.test(text(doc.querySelector('#key-pool-demo tbody')))]);
   assert.push(['dialog provider vẫn mở (không mở lại)',
     requests(doc) - before === 2]);
   assert.push(['0 confirm()', w.__confirmCalls.length === 0]);
