@@ -1302,8 +1302,13 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
         "one entry, not two: the decision alias is not a chat model"
     );
 
-    // And with only the decision alias left, `/v1/chat/completions` answers 404
-    // rather than borrowing the other plane's row.
+    // And with only the decision alias left, `/v1/chat/completions` refuses the name
+    // loudly rather than borrowing the other plane's row. HYP-413 §4 supplies the
+    // code: the name *is* configured, just on `decision`, so this is
+    // `400 plane_mismatch` ("not served by chat without an error", AC-9) and not
+    // `404` — a 404 would claim nothing is configured, which is now false. Either
+    // way the two invariants this test exists for hold: nothing goes upstream, and
+    // the decision row is never used to answer a chat request.
     sqlx::query("UPDATE model_alias SET archived_at = 1 WHERE id = ?1")
         .bind(llm_alias_id)
         .execute(&harness.state.pool)
@@ -1314,8 +1319,13 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
         .post_json("/v1/chat/completions", &chat_body("flash"), Some(&key))
         .await;
     assert_eq!(
-        reply.status, 404,
+        reply.status, 400,
         "an archived LLM alias is gone, not replaced by the decision one: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("plane_mismatch"),
+        "and the refusal names the plane: {}",
         reply.body
     );
     assert_eq!(received(&server).await.len(), 1, "no new upstream call");
