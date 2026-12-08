@@ -1151,6 +1151,309 @@ input[aria-invalid="true"] {
   gap: 12px 16px;
 }
 
+/* ------------------------------------------------------- provider grid (6.3) */
+
+/* `GET /providers` is a grid of provider cards, not a table (HYP-399). The
+   grid is the whole list: each card is one upstream, its toggle, and the way
+   into that upstream's configuration. */
+
+.grid-summary {
+  margin-bottom: var(--sp-3);
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+.provider-grid {
+  display: grid;
+  /* Bảng breakpoint của §7 (1200/1024/768) là hợp đồng với QA, nên số cột
+     được chốt tường minh thay vì để `auto-fill` tự quyết: đo thật trên trang
+     đang chạy, `auto-fill` cho 4 cột mãi từ 1296px và 3 cột từ 964px — lệch
+     hẳn spec và lệch `.grid-2`/`.grid-3`. Baseline này chỉ còn để khoảng hẹp
+     lạ (không mốc nào phủ) không bao giờ tràn ngang. */
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 1200px) {
+  .provider-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .provider-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .provider-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.provider-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--paper);
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+  transition:
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+
+.provider-card:hover {
+  background: var(--paper-2);
+  border-color: var(--rule-strong);
+}
+
+/* A card whose upstream is switched off reads as off before you look at the
+   badge: the hairline goes dashed. The badge still carries the word, so this
+   never becomes colour-only meaning. */
+.provider-card.is-off {
+  border-style: dashed;
+}
+
+/* The card-wide link. It is an overlay rather than a wrapper because the card
+   contains forms, and a <form> inside an <a> is invalid HTML. Every
+   interactive element inside the card is lifted above it. */
+.provider-card-link {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+
+.provider-card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.provider-card-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.provider-toggle,
+.provider-card-actions {
+  position: relative;
+  z-index: 1;
+}
+
+.provider-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.provider-icon {
+  flex: 0 0 auto;
+  color: var(--ink-2);
+}
+
+.provider-card-title {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.provider-card-name {
+  display: block;
+  font-size: var(--fs-17);
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.provider-card-slug {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.provider-card-url {
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* The three facts a card owes the operator, as label-above-value: at 300px a
+   two-column `dl` squeezes the mono base URL into a 2-line ragged block. */
+.provider-card-meta {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding-top: var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+  font-size: var(--fs-12);
+  line-height: 1.45;
+}
+
+.provider-card-meta > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.provider-card-meta dt {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.provider-card-meta dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.provider-card-note {
+  font-family: var(--sans);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.provider-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: auto;
+  padding-top: var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.provider-card-updated {
+  margin-right: auto;
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+}
+
+.provider-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  margin-left: auto;
+  flex-basis: 100%;
+}
+
+/* ---------------------------------------------------------- switch (6.3) */
+
+/* A real <button> inside the real toggle <form>: the track moves *and* the
+   word changes, so the state is never carried by colour alone. `aria-pressed`
+   is what tells a screen reader which way it currently is. */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--fs-11);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.switch-track {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 18px;
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius-pill);
+  background: var(--paper-2);
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition:
+    transform var(--dur-2) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+
+.switch[aria-pressed="true"] .switch-track {
+  background: var(--ok-tint);
+  border-color: var(--ok);
+}
+
+.switch[aria-pressed="true"] .switch-knob {
+  transform: translateX(14px);
+  background: var(--ok);
+}
+
+.switch[aria-pressed="true"] .switch-label {
+  color: var(--ok);
+}
+
+.switch[aria-pressed="false"] .switch-label {
+  color: var(--ink-3);
+}
+
+.switch:hover .switch-track {
+  border-color: var(--ink);
+}
+
+/* The probe answer owns a full-width strip at the foot of its card, where a
+   long sentence is allowed to be long — but only *downward*. The answer is a
+   `.badge`, and `.badge` is `white-space: nowrap` above 480px, so without this
+   the sentence `upstream từ chối key (401/403) · HTTP 401 (không auth: 401) ·
+   1400 ms` draws 401px wide inside a 276–326px card: the card does not grow
+   (the grid track is `minmax(0, 1fr)`), so the text spills over the neighbour
+   and pushes `document.scrollWidth` past `innerWidth`. The old table hid this
+   by clipping inside `.table-wrap { overflow: auto }`; the grid has no such
+   scroller, so containment has to come from wrapping. */
+.provider-card .probe-result {
+  margin-top: 0;
+  min-width: 0;
+}
+
+.provider-card .probe-result > .badge,
+.provider-card .probe-result > .footnote {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A wrapped badge keeps its dot on the first line instead of floating it into
+   the middle of a 3-line sentence. */
+.provider-card .probe-result > .badge {
+  align-items: flex-start;
+}
+
 /* Separator between target rows in the alias target list. Each row is its own
    <form>, and a row that reads as one block is what makes ↑/↓ obvious. */
 form.stack > hr {

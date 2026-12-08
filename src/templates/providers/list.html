@@ -1,11 +1,27 @@
+{#- Provider list as a card grid (HYP-399, `docs/ui.md` §6.3).
+
+    Two things are deliberately preserved from the table this replaces, because
+    they are behaviour and not styling:
+      * the `POST /providers/{id}/toggle|test|archive` contract — same paths,
+        same `_csrf` field, same htmx attributes on Test, same `#probe-{id}`
+        target and `data-model-count`;
+      * the key-state wording: a keyless provider still says "không dùng key"
+        and `masked_key()` still shows a dash, so a keyless provider can never
+        be mistaken for one whose pool is empty.
+
+    No secret can reach this page: `ProviderRow` carries no ciphertext field and
+    no plaintext key, and the only key-shaped thing rendered here is the pool
+    *size* (`masked_key()`) and the header *names* (`header_names()`).
+-#}
 {% extends "base.html" %}
+{% import "providers/icons.html" as icons %}
 {% block title %}Provider{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
     <span class="eyebrow">Cấu hình upstream</span>
     <h1>Provider</h1>
-    <p class="lede">Upstream OpenAI-compatible. Key upstream mã hoá at-rest (AES-256-GCM) và chỉ hiện 4 ký tự cuối.</p>
+    <p class="lede">Upstream OpenAI-compatible. Key upstream mã hoá at-rest (AES-256-GCM) và chỉ hiện 4 ký tự cuối. Bấm vào một card để mở cấu hình.</p>
   </div>
   <div class="toolbar">
     <a class="button" href="/providers/new">Thêm provider</a>
@@ -24,64 +40,81 @@
     <p class="empty-action"><a class="button" href="/providers/new">Thêm provider đầu tiên</a></p>
   </div>
 {% else %}
-<div class="table-wrap">
-  <table class="table-sticky-first">
-    <caption>{{ providers.len() }} provider đang hoạt động · archive không xoá lịch sử usage</caption>
-    <thead>
-      <tr>
-        <th scope="col">Provider</th>
-        <th scope="col">Base URL</th>
-        <th scope="col">Key upstream</th>
-        <th scope="col">Header phụ</th>
-        <th scope="col" class="num">Alias<span class="th-unit">đang bật</span></th>
-        <th scope="col">Trạng thái</th>
-        <th scope="col">Cập nhật</th>
-        <th scope="col"><span class="sr-only">Hành động</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for p in providers %}
-      <tr>
-        <td><a class="cell-primary" href="/providers/{{ p.id }}">{{ p.display_name }}</a><span class="cell-sub mono">{{ p.name }}</span></td>
-        <td class="mono wrap-any">{{ p.base_url }}</td>
-        <td class="mono">
-          {{ p.masked_key() }}
-          {% if !p.has_key() %}<span class="badge neutral">không dùng key</span>{% endif %}
-        </td>
-        <td class="mono">{{ p.header_names() }}</td>
-        <td class="num mono">{{ p.live_aliases }}</td>
-        <td>
-          {% if p.enabled() %}
-            <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
-          {% else %}
-            <span class="badge"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
-          {% endif %}
-        </td>
-        <td class="mono">{{ p.updated_display() }}</td>
-        <td>
-          <div class="cell-actions">
-            <button class="tiny secondary" type="button"
-                    hx-post="/providers/{{ p.id }}/test"
-                    hx-vals='{"_csrf":"{{ base.csrf }}"}'
-                    hx-target="#probe-{{ p.id }}"
-                    hx-swap="innerHTML">Test kết nối</button>
-            <form class="inline-form" method="post" action="/providers/{{ p.id }}/toggle">
-              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-              <button class="tiny secondary" type="submit">{% if p.enabled() %}Tắt{% else %}Bật{% endif %}</button>
-            </form>
-            <form class="inline-form" method="post" action="/providers/{{ p.id }}/archive"
-                  onsubmit="return confirm('Archive provider {{ p.name }}? Alias đang trỏ tới nó phải được archive trước.');">
-              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-              <button class="tiny danger" type="submit">Archive</button>
-            </form>
-          </div>
-          <div id="probe-{{ p.id }}" class="probe-result" role="status"></div>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+<p class="grid-summary">{{ providers.len() }} provider đang hoạt động · archive không xoá lịch sử usage</p>
+<ul class="provider-grid">
+  {% for p in providers %}
+  <li class="provider-card{% if !p.enabled() %} is-off{% endif %}">
+    {#- The whole card is the link, painted as an overlay so the toggle form
+        and the two buttons inside stay clickable: a form element may not be
+        nested inside an anchor, so the card cannot simply be wrapped in one.
+        (Written without a literal form tag: `scripts/ci/form-contract.mjs`
+        scans template text for them.) #}
+    <a class="provider-card-link" href="/providers/{{ p.id }}">
+      <span class="sr-only">Cấu hình provider {{ p.display_name }}</span>
+    </a>
+
+    <div class="provider-card-head">
+      {% call icons::provider_icon(p.name) %}
+      <div class="provider-card-title">
+        <span class="provider-card-name">{{ p.display_name }}</span>
+        <span class="provider-card-slug mono">{{ p.name }}</span>
+      </div>
+      <form class="provider-toggle" method="post" action="/providers/{{ p.id }}/toggle">
+        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+        <button class="switch" type="submit"
+                aria-pressed="{% if p.enabled() %}true{% else %}false{% endif %}"
+                aria-label="Bật/tắt provider {{ p.name }}">
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          <span class="switch-label">{% if p.enabled() %}bật{% else %}tắt{% endif %}</span>
+        </button>
+      </form>
+    </div>
+
+    <p class="provider-card-url mono">{{ p.base_url }}</p>
+
+    <dl class="provider-card-meta">
+      <div>
+        <dt>Key upstream</dt>
+        <dd class="mono">{{ p.masked_key() }} <span class="provider-card-note">{{ p.auth_label() }}</span></dd>
+      </div>
+      <div>
+        <dt>Alias đang bật</dt>
+        <dd class="mono">{{ p.live_aliases }}</dd>
+      </div>
+      <div>
+        <dt>Header phụ</dt>
+        <dd class="mono">{{ p.header_names() }}</dd>
+      </div>
+    </dl>
+
+    <div class="provider-card-foot">
+      {% if p.enabled() %}
+        <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
+      {% else %}
+        <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
+      {% endif %}
+      <span class="provider-card-updated mono">cập nhật {{ p.updated_display() }}</span>
+      <div class="provider-card-actions">
+        <button class="tiny secondary" type="button"
+                hx-post="/providers/{{ p.id }}/test"
+                hx-vals='{"_csrf":"{{ base.csrf }}"}'
+                hx-target="#probe-{{ p.id }}"
+                hx-swap="innerHTML">Test kết nối</button>
+        <form class="inline-form" method="post" action="/providers/{{ p.id }}/archive"
+              onsubmit="return confirm('Archive provider {{ p.name }}? Alias đang trỏ tới nó phải được archive trước.');">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+          <button class="tiny danger" type="submit">Archive</button>
+        </form>
+      </div>
+    </div>
+
+    {#- The probe answer can be a whole sentence ("không lấy được danh sách
+        model · …"), so it owns a full-width strip under the card, never a
+        table cell. `data-model-count` arrives inside this target. #}
+    <div id="probe-{{ p.id }}" class="probe-result" role="status"></div>
+  </li>
+  {% endfor %}
+</ul>
 <p class="footnote">Danh sách chỉ gồm provider đang hoạt động (chưa archive). Archive không xoá dữ liệu: lịch sử usage vẫn giữ nguyên.</p>
 {% endif %}
 {% endblock %}

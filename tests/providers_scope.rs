@@ -79,7 +79,24 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
     }
     let list = browser.get("/providers").await;
     assert!(list.body.contains("ollama"));
-    assert!(list.body.contains('—'), "the key column shows a dash");
+    // HYP-399 replaced the provider table with a card grid, so the old
+    // `contains('—')` assertion — whose own comment said "the key column shows a
+    // dash" — was pinning the existence of a *table column*, not behaviour.
+    // The behaviour worth keeping is: a keyless provider says so in words and
+    // shows no key material at all. `auth_label()` is that word; the negative
+    // assertion is the part that would catch a leak.
+    assert!(
+        list.body.contains("không dùng key"),
+        "a keyless provider is labelled as such: {}",
+        list.body
+    );
+    for leak in ["1 key", "v1:", "FIXTURE", "bearer"] {
+        assert!(
+            !list.body.contains(leak),
+            "a keyless provider must not claim key material ({leak}): {}",
+            list.body
+        );
+    }
     let detail = browser.get(&format!("/providers/{}", row.id)).await;
     assert_eq!(detail.status, 200);
     assert!(
@@ -194,6 +211,18 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
     // The list now shows a dash and the detail page no longer offers the tick.
     let list = browser.get("/providers").await;
     assert!(!list.body.contains("7d3e"), "no key hint left");
+    // HYP-399: the list is a card grid. Removing the last key turns the provider
+    // keyless, so the card must say that in words and must not still claim a
+    // pool — the wording comes from `masked_key()` / `auth_label()`.
+    assert!(
+        list.body.contains("không dùng key"),
+        "a provider whose pool emptied is labelled as keyless: {}",
+        list.body
+    );
+    assert!(
+        !list.body.contains("1 key"),
+        "the card must not still advertise the removed key"
+    );
     let detail = browser.get(&format!("/providers/{id}")).await;
     assert!(!detail.body.contains("name=\"remove_key\""));
 

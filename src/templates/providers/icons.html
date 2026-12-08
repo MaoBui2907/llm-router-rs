@@ -1,0 +1,75 @@
+{#- Provider icons for the `/providers` grid (HYP-399, `docs/ui.md` §6.3).
+
+    Every icon is an inline, hand-drawn geometric mark: **no** brand logo, no
+    wordmark, no asset copied from any repository (9router included), no CDN,
+    no icon font. Each one is a plain shape that reads at 32px and inherits the
+    surrounding text colour through `currentColor`.
+
+    `aria-hidden="true"` on every icon on purpose: the provider name stands
+    right next to it, so the icon adds nothing for a screen reader.
+
+    The match is on `provider.name` (the slug), which is what the four presets
+    in `src/admin/providers.rs` (`PRESETS`) write. Anything else — including a
+    provider whose slug changed later — falls through to `generic`, which is a
+    deliberate visual, not a broken image: the router never dispatches on a
+    preset name (`docs/providers.md §2`), so an unknown slug is normal.
+
+    Keep this file pure: no field access, no queries, nothing that could leak a
+    key. It takes a slug and returns geometry.
+-#}
+
+{%- macro provider_icon(provider_name) -%}
+  {% if provider_name == "openrouter" %}
+    {#- OpenRouter: a routing hub — one source splitting into three
+        destinations, drawn as a stroke graph. #}
+    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="7" cy="16" r="3.25"/>
+      <circle cx="25" cy="7" r="3.25"/>
+      <circle cx="25" cy="16" r="3.25"/>
+      <circle cx="25" cy="25" r="3.25"/>
+      <path d="M10.25 16H21.75"/>
+      <path d="M10.9 13.6 21.1 9.4"/>
+      <path d="M10.9 18.4 21.1 22.6"/>
+    </svg>
+  {% else if provider_name == "deepseek" %}
+    {#- DeepSeek: a depth gauge — nested chevrons pointing down into a
+        horizontal rule. #}
+    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <path d="M6 8h20"/>
+      <path d="M9 14l7 6 7-6"/>
+      <path d="M12 21l4 4 4-4"/>
+    </svg>
+  {% else if provider_name == "commandcode" %}
+    {#- Command Code: a terminal prompt — a chevron and a caret on one
+        baseline, inside nothing (a boxed glyph turns to mush at 32px). #}
+    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <path d="M8 11l6 5-6 5"/>
+      <path d="M17 21h7"/>
+    </svg>
+  {% else if provider_name == "ollama" %}
+    {#- Ollama: a local machine — a chip outline with pins on all four
+        sides, which is what "runs on my own box" means. #}
+    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <rect x="9" y="9" width="14" height="14" rx="2"/>
+      <path d="M13 9V4M19 9V4M13 28v-5M19 28v-5"/>
+      <path d="M9 13H4M9 19H4M28 13h-5M28 19h-5"/>
+    </svg>
+  {% else %}
+    {#- Generic: an upstream node reached over the wire. #}
+    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="9" cy="16" r="3.25"/>
+      <rect x="19" y="12" width="8" height="8" rx="1.5"/>
+      <path d="M12.25 16H19"/>
+    </svg>
+  {% endif %}
+{%- endmacro -%}
