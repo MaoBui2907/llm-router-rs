@@ -101,7 +101,7 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | GET | `/providers/:id/models` | fragment HTML (htmx target) liệt kê model gọi được qua `/chat/completions`, kèm context · output tối đa · giá in/out/cached (micro-USD/1M) · modality · badge `free`/`biến động`. Query: `?free=1` lọc **server-side** chỉ model có `pricing.prompt == 0 && pricing.completion == 0`; `?page=N` phân trang 50 dòng/trang (dòng đếm luôn ghi `hiển thị N/M`, không cắt âm thầm). Header `x-provider-models-result` = `ok/unauthorized/unreachable/timeout` như `/test`; response không bao giờ chứa key. Dùng chung cho panel ở `/providers/:id` và vùng gợi ý ở form alias — xem `docs/providers.md` §3 |
 | POST | `/providers/:id/archive` | archive (không xoá) |
 | GET | `/models` | danh sách alias + giá + provider |
-| GET | `/models/new`, `POST /models` | tạo alias (alias, provider, upstream model, 3 giá micro-USD/1M) |
+| GET | `/models/new`, `POST /models` | tạo alias (alias, **mặt phẳng** `llm`/`decision`, provider, upstream model, 3 giá micro-USD/1M). `GET /models/new?plane=decision` mở form đã chọn sẵn mặt phẳng decision và provider phục vụ được nó; `?plane=<khác>` ⇒ **400** (không đoán mặt phẳng). Đổi radio mặt phẳng trên form thì danh sách provider lọc lại tại chỗ theo `data-capability` — server vẫn là cổng chặn cuối |
 | GET/POST | `/models/:id` | sửa alias/giá |
 | POST | `/models/:id/toggle`, `/models/:id/archive` | |
 | GET | `/keys` | danh sách key: label, `hint`, quota dùng/hạn mức, kỳ, rpm, hết hạn, lần dùng cuối |
