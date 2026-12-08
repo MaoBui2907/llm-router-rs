@@ -35,14 +35,15 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 | preset | display_name | `base_url` | `auth_kind` mặc định | capability (`0005`) | header phụ | model gợi ý (§3) | nguồn giá |
 |---|---|---|---|---|---|---|---|
 | `deepseek` *(mặc định)* | DeepSeek API | `https://api.deepseek.com/v1` | `bearer` | `llm` | — | `deepseek-flash`, `deepseek-v4-pro` | docs DeepSeek (peak/off-peak) |
-| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `llm` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `llm+decision` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
 | `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
 | `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
 
 Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); bốn preset
 còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
-`0005`): bốn preset LLM là `llm`, `verathos` là `decision` — form tạo provider tick sẵn ô tương ứng, và row
+`0005`): `deepseek` / `commandcode` / `ollama` là `llm`, `openrouter` là `llm+decision`, `verathos` là
+`decision` — form tạo provider tick sẵn ô tương ứng, và row
 dựng lười từ switch trên card ghi đúng capability của preset đó. **Mọi** `base_url` của preset phải gồm đoạn
 version của nó (`/v1`, `/api/v1`, `/provider/v1`): không chỗ nào trong code ghép `/v1` hộ, mọi consumer
 (`Preset::models_url()`, probe "Test kết nối", panel gợi ý model, probe từng key, và stage 2 với `/systemone`)
@@ -61,6 +62,29 @@ một provider khoẻ mạnh hiện "không tới được upstream" và biến 
 đoán (`https://verathos.ai/docs/api.md`). Auth: `Authorization:
 Bearer <key>` như các provider khác. Nó vẫn là **một card** trong grid, toggle/key pool y như preset
 khác — capability là badge, không phải loại card hay luồng "thêm provider" thứ hai.
+
+**OpenRouter (`0005`, HYP-409).** Preset `openrouter` là `llm+decision`: nó phục vụ **cả hai** mặt phẳng.
+Mặt LLM là `POST /api/v1/chat/completions`; mặt decision là `POST /api/v1/systemone` — route **thật**,
+nhưng **không** model nào quảng bá nó. Đo trực tiếp ngày **08/12/2026** (không dùng key):
+
+| Kiểm | Kết quả | Nghĩa |
+|---|---|---|
+| `POST /api/v1/systemone` | `401` `"No cookie auth credentials found"` (bearer rác → `401` `"User not found."`) | Route đã đăng ký, nằm sau auth gate — **giống hệt** `/api/v1/chat/completions` |
+| `POST /api/v1/random-nonsense-abc123`, `POST /api/v1/moderations` | `404` | `401` ở trên **không** phải phản hồi chung của cả host |
+| `GET /api/v1/systemone` | `404` | Route **chỉ** nhận `POST` |
+| `GET /api/v1/models` | `200`, 476 model; **0** model có `/api/v1/systemone` trong `endpoints` | Không auto-discover được model decision ⇒ **admin nhập tay** tên upstream model |
+
+Vì vậy preset bật sẵn **cả hai** ô (admin bỏ tick được — capability là dữ liệu, không phải khoá), nhưng
+**không** có model hint decision: `model_hints` rỗng như trước, và panel "Lấy model gợi ý" chỉ liệt kê model
+chat. Ghi một dòng cảnh báo vào note của preset để admin biết vì sao ô decision đã tick mà không có gợi ý.
+
+**Giá của plane decision phải nhập tay.** Bảng `pricing` trong `GET /api/v1/models` là giá **chat** cho từng
+model; chưa có bằng chứng nào cho giá `/systemone` qua OpenRouter. Không suy giá chat sang plane decision —
+admin nhập `price_in` / `price_out` của alias như mọi alias khác (§5), và đó là giá bị snapshot vào
+`usage_log`. Nếu sau này có bảng giá riêng cho plane này thì mở issue mới, không đoán ở đây.
+
+**Mặt LLM không đổi** vì thay đổi này: OpenRouter vẫn là provider `bearer`, vẫn dùng key pool, vẫn lấy model
+chat từ `/models` và vẫn lọc theo `supported_endpoints` (§3).
 
 ### Bằng chứng (02/12/2026, không dùng key thật)
 
@@ -121,8 +145,12 @@ khác (gợi ý, không phải giới hạn).
 | `ollama` | **bảng model live** | `GET {base_url}/models` liệt kê model đã `ollama pull` trên máy local |
 
 Quy tắc lọc (mọi preset): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
-`"/chat/completions"`. Upstream **không** trả field này (OpenRouter, DeepSeek) ⇒ giữ tất cả, không lọc mò
-theo tên. Cùng một hàm (`provider_models::supports_chat`) dùng cho cả danh sách id lẫn bảng model, nên hai
+`"/chat/completions"`. OpenRouter **có** trả một field danh sách endpoint — nhưng tên nó là **`endpoints`**
+(mảng chuỗi path, ví dụ `["/api/v1/chat/completions", "/api/v1/completions", …]`, có ở 476/476 model ngày
+08/12/2026), **không** phải `supported_endpoints` mà code đọc. Hai field khác nhau: OpenRouter **không** trả
+`supported_endpoints`, nên `provider_models::supports_chat` không thấy danh sách nào ⇒ giữ tất cả. Hành vi
+đúng, nhưng lý do là *tên field khác*, **không** phải "upstream không trả field endpoint" — đọc `endpoints`
+là chỗ dễ tưởng nhầm nhất khi đi tìm model decision (§2). Cùng một hàm (`provider_models::supports_chat`) dùng cho cả danh sách id lẫn bảng model, nên hai
 đường không thể lệch nhau.
 
 Bằng chứng (02/12/2026, `GET .../provider/v1/models`): 107 model, 95 có `/chat/completions`; 12 model
