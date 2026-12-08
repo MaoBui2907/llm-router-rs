@@ -26,6 +26,26 @@ on:
   # `push`, one `pull_request`) — the same work twice, for the same evidence.
   pull_request:
 
+# One run per PR head: pushing a second commit while the first run is still in
+# flight cancels the older one instead of paying for both (HYP-401). The key is
+# the PR ref (`refs/pull/N/merge`), so runs on *different* PRs never cancel each
+# other, and two pushes in a row leave exactly the newest run standing.
+#
+# This closes the second half of the duplicate work: 7 of the 20 runs before
+# HYP-401 re-ran a SHA that had already been checked. Cancel-in-progress makes
+# "latest commit wins" explicit instead of finishing work whose answer is stale.
+#
+# NOT done on purpose — splitting this job into `lint` (fmt + clippy) and `test`
+# running in parallel, which HYP-401 asked for: measured, it does not help this
+# repo. Three runs with the split: wall 5m28s / 7m02s / 9m01s, job-min 7.92 /
+# 9.75 / 11.40. Two runs without it: wall 6m04s / 8m38s, job-min 6.38 / 8.97.
+# Wall time is a wash (7m10s vs 7m21s) while job-min grows ~26%, because
+# `Swatinem/rust-cache` keys on the job id and the dependency graph gets
+# compiled twice. Reverted; numbers and method in `docs/ci.md`.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1

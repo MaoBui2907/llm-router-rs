@@ -124,10 +124,15 @@ không qua kiểm. Chỗ kiểm là PR sinh ra nó.
 
 Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đầy đủ + URL run):
 
-| Đường | Trước HYP-402 | Sau HYP-402 |
-|---|---|---|
-| Một run PR | 8m34s, 13,87 job-min, 5 job | **8,5–10,2 phút, 8,9–10,6 job-min, 4 job** — đo trên run [47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min (mục tiêu ≤5 phút **không đạt** — `cargo test --all-targets` chiếm 6,4–7,8 phút và được giữ có ý thức) |
-| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push |
+| Đường | Trước HYP-402 | Sau HYP-402 | Sau HYP-401 |
+|---|---|---|---|
+| Một run PR | 8m34s, 13,87 job-min, 5 job | 8,5–10,2 phút, 8,9–10,6 job-min, 4 job ([47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min) | **6m04s–10m40s, 6,38–11,12 job-min, 4 job** (8 run 1 job đã đo: wall 6m04s/6,38 → 10m40s/11,02, job-min max 11,12 ở `87207541`; mới nhất `3e0df90` = 10m40s/11,02; danh sách không gắn với head) — cấu hình job không đổi; HYP-401 bỏ hẳn run trùng (xem dưới). Tách `lint`/`test` đã **thử và revert** vì wall time không đổi mà job-min +26% ([số đo](docs/ci.md)) |
+| Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push | không đổi |
+
+`ci.yml` có `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true` (HYP-401): commit mới
+trên cùng PR huỷ run cũ, nên không còn trả tiền cho kết quả đã lạc hậu. Đó là chỗ tiết kiệm thật của
+HYP-401 — ~30% quota CI từng bị đốt vào run trùng (7/20 SHA chạy 2 lần). Chi tiết số đo + luật bằng
+chứng local-vs-CI: [`docs/ci.md`](docs/ci.md), [`docs/tasks.md`](docs/tasks.md).
 
 > ⚠️ **Không còn lớp kiểm image trước merge.** Dockerfile, `HEALTHCHECK`, schema WAL và
 > đường backup `VACUUM INTO` **không** được kiểm tự động nữa. Sau mỗi deploy phải chạy tay
