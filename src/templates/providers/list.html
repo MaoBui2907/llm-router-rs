@@ -133,16 +133,23 @@
 
 {#- One dialog for the whole page. The fragment is server-rendered and swapped
     into `#provider-dialog-body`; after the swap the native `showModal()` opens
-    it, so the focus trap, Escape and the backdrop are the browser's job and no
-    dialog library is needed. `?open=<slug>` (left by a key action taken inside
-    the dialog) loads that card's fragment on page load, keeping the admin in the
-    same surface after saving instead of dropping them on the list.
+    it, so the focus trap and Escape are the browser's job and no dialog library
+    is needed. `?open=<slug>` (left by a key action taken inside the dialog)
+    loads that card's fragment on page load, keeping the admin in the same
+    surface after saving instead of dropping them on the list.
+
+    Backdrop click *is* wired by hand: the HTML spec only closes a `<dialog>` on
+    Escape or an explicit `close()`, so clicking outside a modal does nothing by
+    default. The one-liner compares the event target with the dialog itself,
+    which is only true for the backdrop — a click inside the card body targets a
+    descendant and is ignored.
 
     The handler MUST be `hx-on::after-swap`. htmx 2 emits `htmx:afterSwap` *and*
     its kebab-case alias, but HTML attribute names are lowercased by the parser,
     so `hx-on:htmx:afterSwap` arrives as `htmx:afterswap` and never fires — the
     fragment lands in a closed `<dialog>` and the click looks dead. #}
-<dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider">
+<dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
+        onclick="if (event.target === this) { this.close(); }">
   <div id="provider-dialog-body"
        hx-on::after-swap="const dialog = document.getElementById('provider-dialog'); if (dialog &amp;&amp; !dialog.open) { dialog.showModal(); }"
        {% if !open_slug.is_empty() %}

@@ -312,6 +312,16 @@ async fn a_card_opens_a_dialog_without_navigating() {
         "the page owns one native <dialog>: {}",
         page.body
     );
+    // The HTML spec only closes a modal <dialog> on Escape or an explicit
+    // `close()`, so a click on the backdrop does nothing unless it is wired by
+    // hand. The target comparison is what makes it the backdrop and not the
+    // card: a click inside the body targets a descendant, not the <dialog>.
+    assert!(
+        page.body
+            .contains("onclick=\"if (event.target === this) { this.close(); }\""),
+        "clicking the backdrop closes the dialog: {}",
+        page.body
+    );
 
     // The fragment carries the connection facts, the header *name*, and the key
     // pool — all of it inside the dialog, with no navigation.

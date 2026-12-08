@@ -748,7 +748,12 @@ HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp t
   Test, và **pool key đầy đủ** — hộp thoại `{% include "providers/keys.html" %}`
   nên thêm/sửa/tắt/xoá/di chuyển key đều làm được tại chỗ.
 - `.provider-dialog::backdrop` dùng `--ink-1` alpha; `Esc` đóng theo hành vi
-  native của `<dialog>`, không cần JS.
+  native của `<dialog>`. **Click ra ngoài (backdrop) phải tự nối**, vì spec chỉ
+  đóng `<dialog>` khi `Esc` hoặc `close()` tường minh: template đặt
+  `onclick="if (event.target === this) { this.close(); }"` trên chính `<dialog>`
+  — event target chỉ bằng `<dialog>` khi click trúng backdrop, còn click trong
+  card thì target là phần tử con nên bị bỏ qua. Đo bằng browser thật: click
+  backdrop đóng, click trong nội dung không đóng.
 
 ### 6.3.2 Card và switch
 
