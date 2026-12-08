@@ -1964,6 +1964,56 @@ mod tests {
     }
 
     #[test]
+    fn a_plane_is_one_of_the_two_known_ones_and_never_defaulted() {
+        assert_eq!(validate_plane("llm").unwrap(), "llm");
+        assert_eq!(validate_plane(" decision ").unwrap(), "decision");
+        // Empty is refused, not defaulted: a silently defaulted plane is how an
+        // alias ends up on the surface nobody asked for.
+        assert!(validate_plane("").is_err());
+        assert!(validate_plane("   ").is_err());
+        assert!(validate_plane("embedding").is_err());
+        assert!(
+            validate_plane("LLM").is_err(),
+            "the stored value is lowercase"
+        );
+        assert_eq!(plane_display("decision"), "Decision (System One)");
+        assert_eq!(plane_display("llm"), "LLM (chat)");
+        assert_eq!(PLANES, ["llm", "decision"]);
+    }
+
+    #[test]
+    fn an_alias_plane_must_be_served_by_its_provider() {
+        let option = |llm, decision| ProviderOption {
+            id: 1,
+            name: "p".into(),
+            display_name: "P".into(),
+            enabled: 1,
+            supports_llm: llm,
+            supports_decision: decision,
+        };
+        let llm_only = option(1, 0);
+        let decision_only = option(0, 1);
+        let both = option(1, 1);
+
+        assert!(plane_mismatch("llm", &llm_only).is_none());
+        assert!(plane_mismatch("decision", &llm_only).is_some());
+        assert!(plane_mismatch("llm", &decision_only).is_some());
+        assert!(plane_mismatch("decision", &decision_only).is_none());
+        assert!(plane_mismatch("llm", &both).is_none());
+        assert!(plane_mismatch("decision", &both).is_none());
+
+        // The message must name both sides: with only one side named the operator
+        // cannot tell whether to change the provider or the plane.
+        let message = plane_mismatch("decision", &llm_only).unwrap();
+        assert!(message.contains("LLM"), "names what the provider serves");
+        assert!(
+            message.contains("Decision"),
+            "names the plane the alias wants"
+        );
+        assert!(llm_only.supports_plane("llm") && !llm_only.supports_plane("decision"));
+    }
+
+    #[test]
     fn alias_and_model_rules() {
         assert_eq!(validate_alias(" ds-flash ").unwrap(), "ds-flash");
         assert!(validate_alias("").is_err());

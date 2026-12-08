@@ -12,9 +12,13 @@
 //!   (`auth_kind='none'`, the three key columns empty; T2.8, Ollama);
 //! * a keyless provider is legal everywhere: no `Authorization` header is sent
 //!   on the probe or by the proxy, and the UI says "không dùng key";
-//! * the four presets are **form defaults only**: they fill `base_url` /
-//!   `auth_kind` / model suggestions and create no row, and no proxy code ever
+//! * the presets are **form defaults only**: they fill `base_url` / `auth_kind` /
+//!   capability / model suggestions and create no row, and no proxy code ever
 //!   branches on a preset name (T2.12, `docs/providers.md §1`);
+//! * a provider declares the plane(s) it serves (`supports_llm` /
+//!   `supports_decision`, `0005`). It is data, not a code path: the same card, the
+//!   same pool, the same preset machinery — a decision-only provider is a badge,
+//!   never a second kind of card (HYP-412);
 //! * `base_url` validation lets `http://` through for loopback, RFC1918/ULA
 //!   literals and `host.docker.internal` — Ollama's own default — without
 //!   lowering the https requirement for public hosts (T2.13);
@@ -206,14 +210,18 @@ impl Capabilities {
         Ok(parsed)
     }
 
-    /// [`Capabilities::parse`], but "neither field posted at all" is `None`
-    /// instead of an error — the form is the only writer that always posts both
-    /// (a hidden `0` plus the checkbox), so a body without them is a client that
-    /// predates `0005`. Such a client must not silently *change* a capability it
-    /// knows nothing about: `None` lets the caller keep what is already stored
-    /// (edit) or take the preset default (create).
-    pub fn parse_opt(raw_llm: &str, raw_decision: &str) -> Result<Option<Self>, String> {
-        if raw_llm.trim().is_empty() && raw_decision.trim().is_empty() {
+    /// [`Capabilities::parse`] guarded by the form's `capabilities_posted`
+    /// marker. A body **without** the marker is a client that predates `0005`:
+    /// it posts no capability, and it must not silently widen or narrow a live
+    /// provider — `None` lets the caller keep what is stored (edit) or take the
+    /// preset default (create). A body **with** the marker is a real answer, and
+    /// "both unticked" is then a 400, not a fallback.
+    pub fn parse_opt(
+        posted: &str,
+        raw_llm: &str,
+        raw_decision: &str,
+    ) -> Result<Option<Self>, String> {
+        if !flag_on(posted) {
             return Ok(None);
         }
         Self::parse(raw_llm, raw_decision).map(Some)
@@ -737,10 +745,14 @@ pub fn validate_provider(
     let key_strategy = validate_key_strategy(&raw.key_strategy)?;
     let key_sticky_limit = validate_sticky_limit(&raw.key_sticky_limit)?;
     // `capabilities` is the caller's fallback (the preset on create, the stored
-    // row on edit) for a body that predates `0005`; anything the form *did* post
-    // wins, and "both unticked" is still refused rather than defaulted.
-    let capabilities =
-        Capabilities::parse_opt(&raw.supports_llm, &raw.supports_decision)?.unwrap_or(capabilities);
+    // row on edit) for a body that predates `0005`; a body that carries the
+    // marker is a real answer, where "both unticked" is refused, not defaulted.
+    let capabilities = Capabilities::parse_opt(
+        &raw.capabilities_posted,
+        &raw.supports_llm,
+        &raw.supports_decision,
+    )?
+    .unwrap_or(capabilities);
     Ok(ProviderInput {
         name,
         display_name,
@@ -1024,13 +1036,16 @@ pub struct ProviderForm {
     /// Consecutive uses one key may take (`round_robin` only), 1..=100.
     #[serde(default)]
     pub key_sticky_limit: String,
-    /// `1` when the "LLM" capability checkbox is ticked ("0" from its hidden
-    /// twin). The pair is validated by [`Capabilities::parse`], never defaulted
-    /// here — a plain HTML form (no JavaScript) posts the hidden value.
+    /// Set by the form (`capabilities_posted=1`) so an unticked pair can be told
+    /// apart from a client that predates `0005` and posts nothing. Without it,
+    /// "admin unticked both" and "old client" are the same empty body: the first
+    /// must be a 400, the second must not silently change a live provider.
+    #[serde(default)]
+    pub capabilities_posted: String,
+    /// `1` when the "LLM" capability checkbox is ticked; empty when unticked.
     #[serde(default)]
     pub supports_llm: String,
-    /// `1` when the "Decision" capability checkbox is ticked ("0" from its hidden
-    /// twin).
+    /// `1` when the "Decision" capability checkbox is ticked; empty when unticked.
     #[serde(default)]
     pub supports_decision: String,
     /// Which preset the admin picked. Only used to re-render the form — it is
@@ -1078,8 +1093,8 @@ struct EnablePresetForm {
 // GET /providers
 // ---------------------------------------------------------------------------
 
-/// `GET /providers` — a **fixed grid of the four presets** (HYP-405), not a grid
-/// of `provider` rows.
+/// `GET /providers` — a **fixed grid of the presets** (HYP-405), not a grid of
+/// `provider` rows.
 ///
 /// This is the data-model fix, not a restyle: a provider is a connection tier and
 /// a provider may own many keys, so two OpenRouter keys must collapse into **one**
@@ -1535,8 +1550,9 @@ async fn dialog_for_row(
 /// Enabling a preset **is** its provisioning: the row is created from the preset
 /// (name = slug, its `base_url`, its `auth_kind`) and switched on in one request,
 /// and the optional key field adds the first pool key in the same pass. Nothing
-/// is created until the admin asks for it, so a fresh install still shows four
-/// cards and an empty `provider` table.
+/// is created until the admin asks for it, so a fresh install still shows one card
+/// per preset and an empty `provider` table. The capability columns come from the
+/// preset too (`0005`), so a decision-only preset provisions a decision-only row.
 async fn enable_preset(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
@@ -1930,8 +1946,14 @@ async fn form_error(
             // A rejected submission echoes the capability the admin just ticked
             // (not the preset default), so a validation error never silently
             // changes what the provider will serve.
-            let capabilities = Capabilities::parse(&form.supports_llm, &form.supports_decision)
-                .unwrap_or(seed.capabilities);
+            let capabilities = Capabilities::parse_opt(
+                &form.capabilities_posted,
+                &form.supports_llm,
+                &form.supports_decision,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or(seed.capabilities);
             FormTemplate {
                 base,
                 is_new: true,
@@ -3059,9 +3081,119 @@ mod tests {
             preset: String::new(),
             key_strategy: String::new(),
             key_sticky_limit: String::new(),
+            capabilities_posted: "1".into(),
             supports_llm: "1".into(),
             supports_decision: String::new(),
         }
+    }
+
+    #[test]
+    fn capability_is_at_least_one_plane_and_never_invented() {
+        assert_eq!(
+            Capabilities::parse("1", "").unwrap(),
+            Capabilities::LLM_ONLY
+        );
+        assert_eq!(
+            Capabilities::parse("", "1").unwrap(),
+            Capabilities::DECISION_ONLY
+        );
+        assert_eq!(Capabilities::parse("1", "1").unwrap(), Capabilities::BOTH);
+        // `on`/`true` are accepted because that is what a checkbox posts when it
+        // has no explicit `value`.
+        assert_eq!(
+            Capabilities::parse("on", "true").unwrap(),
+            Capabilities::BOTH
+        );
+        // Neither is refused, with the message the form shows.
+        assert!(Capabilities::parse("", "").is_err());
+        assert!(Capabilities::parse("0", "0").is_err());
+
+        // A body that predates `0005` carries no `capabilities_posted` marker:
+        // that is `None`, so the caller keeps the stored capability instead of
+        // silently narrowing it.
+        assert_eq!(Capabilities::parse_opt("", "", "").unwrap(), None);
+        assert_eq!(
+            Capabilities::parse_opt("", "1", "1").unwrap(),
+            None,
+            "the values alone are not an answer without the marker"
+        );
+        assert_eq!(
+            Capabilities::parse_opt("1", "1", "").unwrap(),
+            Some(Capabilities::LLM_ONLY)
+        );
+        assert!(
+            Capabilities::parse_opt("1", "", "").is_err(),
+            "the marker makes it a real answer, so both-off is the form error"
+        );
+
+        assert_eq!(Capabilities::LLM_ONLY.label(), "LLM");
+        assert_eq!(Capabilities::DECISION_ONLY.label(), "Decision");
+        assert_eq!(Capabilities::BOTH.label(), "LLM + Decision");
+        assert_eq!(Capabilities::LLM_ONLY.slug(), "llm");
+        assert_eq!(Capabilities::DECISION_ONLY.slug(), "decision");
+        assert_eq!(Capabilities::BOTH.slug(), "llm+decision");
+
+        // The plane strings are the same as `model_alias.plane` on purpose.
+        assert!(Capabilities::LLM_ONLY.supports("llm"));
+        assert!(!Capabilities::LLM_ONLY.supports("decision"));
+        assert!(Capabilities::from_row(0, 1).supports("decision"));
+    }
+
+    /// The provider form always posts both capability fields (a hidden `0` plus
+    /// the checkbox), so an old POST body is the only way to reach the fallback —
+    /// and the fallback must come from the caller, never from a hard-coded value.
+    #[test]
+    fn a_body_without_capability_fields_keeps_the_callers_capability() {
+        let mut f = form("verathos", "https://api.verathos.ai");
+        f.capabilities_posted = String::new();
+        f.supports_llm = String::new();
+        f.supports_decision = String::new();
+        let input = validate_provider(&f, false, Capabilities::DECISION_ONLY).unwrap();
+        assert_eq!(input.capabilities, Capabilities::DECISION_ONLY);
+
+        // Anything the body *did* post wins over the fallback.
+        f.capabilities_posted = "1".into();
+        f.supports_llm = "1".into();
+        f.supports_decision = "1".into();
+        let input = validate_provider(&f, false, Capabilities::DECISION_ONLY).unwrap();
+        assert_eq!(input.capabilities, Capabilities::BOTH);
+
+        // And "both off" is still an error rather than a fallback.
+        f.supports_llm = "0".into();
+        f.supports_decision = "0".into();
+        assert!(validate_provider(&f, false, Capabilities::LLM_ONLY).is_err());
+    }
+
+    #[test]
+    fn the_verathos_preset_is_decision_only_and_keeps_a_v1_free_base_url() {
+        let preset = preset_by_slug("verathos");
+        assert_eq!(preset.slug, "verathos");
+        assert_eq!(preset.base_url, "https://api.verathos.ai");
+        assert_eq!(preset.auth_kind, "bearer");
+        assert_eq!(preset.capabilities, Capabilities::DECISION_ONLY);
+        // System One lives at `/v1/systemone`, so the preset does not carry `/v1`;
+        // the model list is still reachable and needs no key.
+        assert_eq!(preset.models_url(), "https://api.verathos.ai/models");
+        assert!(!preset.model_hints.is_empty());
+        for other in PRESETS.iter().filter(|p| p.slug != "verathos") {
+            assert_eq!(
+                other.capabilities,
+                Capabilities::LLM_ONLY,
+                "{} stays LLM-only",
+                other.slug
+            );
+        }
+    }
+
+    #[test]
+    fn the_form_seed_carries_the_preset_capability() {
+        let seed = FormSeed::from_preset(preset_by_slug("verathos"), None);
+        assert_eq!(seed.capabilities, Capabilities::DECISION_ONLY);
+        let seed = FormSeed::from_preset(preset_by_slug("deepseek"), None);
+        assert_eq!(seed.capabilities, Capabilities::LLM_ONLY);
+        // A blank (`custom`) form starts LLM-only, the plane the router serves.
+        let seed = FormSeed::blank();
+        assert_eq!(seed.capabilities, Capabilities::LLM_ONLY);
     }
 
     #[test]

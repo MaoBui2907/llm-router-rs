@@ -91,13 +91,14 @@
   {#- HYP-412: the plane(s) this connection serves. Data, not a code path: the
       router dispatches on these two columns (`0005`), never on the preset slug,
       and the alias form validates its own `plane` against them.
-      Both boxes are `type="hidden"` + a checkbox that posts the same value: the
-      hidden field makes the pair always present in the POST body, so the form
-      contract (field set per form) stays stable while the box is unticked. -#}
+      `capabilities_posted` is the "this client knows about capabilities" marker:
+      an unticked box posts nothing, so without it the handler could not tell
+      "admin unticked both" (a 400 that asks for one) from "a client from before
+      `0005`" (keep what is stored). Adding a hidden twin per checkbox would be
+      simpler to write and wrong to parse — `Form` refuses a repeated field. -#}
   <fieldset class="fieldset">
     <legend>Mặt phẳng phục vụ</legend>
-    <input type="hidden" name="supports_llm" value="0">
-    <input type="hidden" name="supports_decision" value="0">
+    <input type="hidden" name="capabilities_posted" value="1">
     <div class="grid-2">
       <div class="field">
         <label class="check" for="supports_llm_on">
@@ -176,8 +177,6 @@
       <dd class="mono">{{ live_aliases }}</dd>
       <dt>Key</dt>
       <dd>{% if auth_kind == "none" %}<span class="badge neutral">không dùng key</span>{% else %}bearer · <span class="mono">{{ key_hint }}</span>{% endif %}</dd>
-      <dt>Mặt phẳng</dt>
-      <dd>{% if supports_llm && supports_decision %}LLM + Decision{% else if supports_decision %}Decision{% else %}LLM{% endif %}</dd>
       <dt>Mặt phẳng</dt>
       <dd>{% if supports_llm && supports_decision %}LLM + Decision{% else if supports_decision %}Decision{% else %}LLM{% endif %}</dd>
       <dt>Header phụ</dt>

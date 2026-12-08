@@ -864,3 +864,226 @@ async fn http_base_url_is_decided_per_host_and_the_switch_only_opens_public_host
     .await;
     assert_eq!(reply.status, 400, "{}", reply.body);
 }
+
+// ---------------------------------------------------------------------------
+// HYP-412 AC-3 — capability on the provider (llm / decision / both)
+// ---------------------------------------------------------------------------
+
+/// Create a provider with an explicit capability pair and return the reply.
+async fn try_create_with_capability(
+    browser: &mut Browser,
+    name: &str,
+    base_url: &str,
+    supports_llm: &str,
+    supports_decision: &str,
+) -> Reply {
+    let csrf = browser.csrf("/providers/new").await;
+    browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", name),
+                ("display_name", name),
+                ("base_url", base_url),
+                ("api_key", UPSTREAM_KEY),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", supports_llm),
+                ("supports_decision", supports_decision),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await
+}
+
+/// AC-3: the capability is stored, shown on the one card, and can be widened or
+/// narrowed. A provider that serves nothing is a 400, not a DB error page.
+#[tokio::test]
+async fn a_provider_stores_the_planes_it_serves_and_the_card_says_so() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // (a) LLM only (the default shape of every pre-0005 row).
+    let created = try_create_with_capability(
+        &mut browser,
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        "1",
+        "",
+    )
+    .await;
+    assert_eq!(created.status, 302, "{}", created.body);
+
+    // (b) decision only — a System One upstream that does not speak
+    // `/chat/completions`.
+    let created = try_create_with_capability(
+        &mut browser,
+        "verathos-manual",
+        "https://api.verathos.ai",
+        "",
+        "1",
+    )
+    .await;
+    assert_eq!(created.status, 302, "{}", created.body);
+
+    // (c) both.
+    let created =
+        try_create_with_capability(&mut browser, "dual", "https://dual.example/v1", "1", "1").await;
+    assert_eq!(created.status, 302, "{}", created.body);
+
+    // (d) neither is refused with a message, and no row is written.
+    let csrf = browser.csrf("/providers/new").await;
+    let refused = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "nothing"),
+                ("display_name", "Nothing"),
+                ("base_url", "https://nothing.example/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "0"),
+                ("supports_decision", "0"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.body.contains("ít nhất một mặt phẳng"),
+        "the message names the rule: {}",
+        refused.body
+    );
+
+    let stored: Vec<(String, i64, i64)> =
+        sqlx::query_as("SELECT name, supports_llm, supports_decision FROM provider ORDER BY name")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        vec![
+            ("deepseek".to_string(), 1, 0),
+            ("dual".to_string(), 1, 1),
+            ("verathos-manual".to_string(), 0, 1),
+        ],
+        "each row keeps exactly the capability that was posted"
+    );
+
+    // The grid shows the capability per card, and never a second card type.
+    let page = browser.get("/providers").await;
+    // 5 preset cards, one of which owns our `verathos-manual` row (it has the
+    // preset's base_url, so it *is* that preset slot), plus the one genuinely
+    // custom upstream. No card is ever split by capability.
+    let cards = page.body.matches("<li class=\"provider-card").count();
+    assert_eq!(
+        cards, 6,
+        "5 presets + 1 hand-written upstream: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("data-capability=\"decision\""),
+        "a decision-only provider says so on its card: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("data-capability=\"llm+decision\""),
+        "a dual provider says so too: {}",
+        page.body
+    );
+
+    // Widening llm → llm+decision from the edit form.
+    let id: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'deepseek'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let updated = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "deepseek"),
+                ("display_name", "DeepSeek"),
+                ("base_url", "https://api.deepseek.com/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "1"),
+                ("supports_decision", "1"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(updated.status, 302, "{}", updated.body);
+    let row = provider_row(&harness.state, "deepseek").await;
+    assert_eq!(
+        (row.supports_llm, row.supports_decision),
+        (1, 1),
+        "an edit can widen the capability"
+    );
+
+    // Narrowing it back is allowed too.
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let narrowed = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "deepseek"),
+                ("display_name", "DeepSeek"),
+                ("base_url", "https://api.deepseek.com/v1"),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "1"),
+                ("supports_decision", "0"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(narrowed.status, 302, "{}", narrowed.body);
+    let row = provider_row(&harness.state, "deepseek").await;
+    assert_eq!((row.supports_llm, row.supports_decision), (1, 0));
+}
+
+/// Enabling the `verathos` preset through the card's switch provisions a row that
+/// is decision-only — the capability comes from the preset data, not from a branch
+/// on the slug.
+#[tokio::test]
+async fn enabling_the_verathos_card_creates_a_decision_only_row() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/verathos/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+
+    let row = provider_row(&harness.state, "verathos").await;
+    assert_eq!(
+        (row.supports_llm, row.supports_decision),
+        (0, 1),
+        "the row is provisioned from the preset, capability included"
+    );
+    let base_url: String =
+        sqlx::query_scalar("SELECT base_url FROM provider WHERE name = 'verathos'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(base_url, "https://api.verathos.ai");
+    assert_eq!(row.auth_kind, "bearer");
+
+    let page = browser.get("/providers").await;
+    assert_eq!(
+        page.body.matches("<li class=\"provider-card").count(),
+        5,
+        "enabling a preset never adds a card: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("data-capability=\"decision\""),
+        "and the card shows the plane it serves: {}",
+        page.body
+    );
+}
