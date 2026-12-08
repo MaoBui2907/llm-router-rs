@@ -131,6 +131,11 @@ pub struct ProviderRow {
     /// Only meaningful for `round_robin`: how many consecutive uses one key may
     /// take before the pool moves on.
     pub key_sticky_limit: i64,
+    /// `provider.preset_slug` (`0004`): the preset this row *is*, or `NULL` for a
+    /// hand-written upstream. This — not `name` — is the identity of a preset
+    /// card: after the `0004` merge the surviving row can be called anything
+    /// (`openrouter-2`), and matching on the name would make its card vanish.
+    pub preset_slug: Option<String>,
 }
 
 impl ProviderRow {
@@ -194,7 +199,7 @@ fn provider_select(where_clause: &str) -> String {
     // (B2). `ProviderRow` therefore has no ciphertext field to populate (AC-6).
     format!(
         "SELECT p.id, p.uid, p.name, p.display_name, p.base_url, p.auth_kind, \
-                p.extra_headers_json, p.enabled, p.created_at, p.updated_at, \
+                p.extra_headers_json, p.enabled, p.created_at, p.updated_at, p.preset_slug, \
                 (SELECT COUNT(*) FROM model_alias a \
                   WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases, \
                 (SELECT COUNT(*) FROM provider_key k \
@@ -1067,14 +1072,30 @@ pub fn preset_slug_of_name(name: &str) -> Option<&'static str> {
         .map(|preset| preset.slug)
 }
 
+/// Which preset a **stored row** represents.
+///
+/// `preset_slug` is authoritative — it is written by
+/// [`preset_slug_for`] on every create/update and by the `0004` backfill, and it
+/// matches on `base_url`, not on the name. The name check stays as a fallback for
+/// a row written by a binary from before `0004` whose column is still `NULL`
+/// (that binary is the one that allowed `openrouter-2` to exist).
+pub fn row_preset(row: &ProviderRow) -> Option<&str> {
+    match row.preset_slug.as_deref() {
+        Some(slug) => PRESETS
+            .iter()
+            .find(|preset| preset.slug == slug)
+            .map(|preset| preset.slug),
+        None => preset_slug_of_name(&row.name),
+    }
+}
+
 /// The live row that represents a preset, if any.
 ///
-/// `ux_provider_name_live` (`migrations/0001_init.sql:55`) already allows at most
-/// one live row per name, so this is the row or `None`; the sort keeps the choice
-/// deterministic if that index is ever relaxed before HYP-406 lands.
+/// `ux_provider_preset_live` (`0004`) allows at most one live row per preset, so
+/// this is that row or `None`; the sort only makes the choice deterministic.
 pub fn preset_row<'a>(rows: &'a [ProviderRow], slug: &str) -> Option<&'a ProviderRow> {
     rows.iter()
-        .filter(|row| row.name.eq_ignore_ascii_case(slug))
+        .filter(|row| row_preset(row) == Some(slug))
         .min_by_key(|row| row.id)
 }
 
@@ -1087,12 +1108,12 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         let row = preset_row(rows, preset.slug);
         let key_count = rows
             .iter()
-            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .filter(|row| row_preset(row) == Some(preset.slug))
             .map(|row| row.total_keys)
             .sum();
         let live_aliases = rows
             .iter()
-            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .filter(|row| row_preset(row) == Some(preset.slug))
             .map(|row| row.live_aliases)
             .sum();
 
@@ -1131,10 +1152,7 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         });
     }
 
-    for row in rows
-        .iter()
-        .filter(|row| preset_slug_of_name(&row.name).is_none())
-    {
+    for row in rows.iter().filter(|row| row_preset(row).is_none()) {
         cards.push(ProviderCard {
             slug: row.name.clone(),
             display_name: row.display_name.clone(),
@@ -1286,7 +1304,7 @@ async fn dialog_for_row(
     base: Base,
     row: &ProviderRow,
 ) -> Result<DialogTemplate, AdminError> {
-    let back = preset_slug_of_name(&row.name).unwrap_or_default();
+    let back = row_preset(row).unwrap_or_default();
     Ok(DialogTemplate {
         base,
         slug: row.name.clone(),
@@ -1295,7 +1313,7 @@ async fn dialog_for_row(
         auth_kind: row.auth_kind.clone(),
         auth_label: row.auth_label().to_string(),
         extra_header_names: row.header_names(),
-        note: preset_slug_of_name(&row.name)
+        note: row_preset(row)
             .map(|slug| preset_by_slug(slug).note.to_string())
             .unwrap_or_default(),
         live_aliases: row.live_aliases,
@@ -1889,11 +1907,16 @@ async fn toggle(
     Form(form): Form<IdForm>,
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
-    let name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM provider WHERE id = ?1 AND archived_at IS NULL")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    // The card to reopen after a toggle is the preset's, and a preset is
+    // identified by `preset_slug`, not by the row's name (`0004`: the surviving
+    // row of a merge may be named anything).
+    let slug: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(preset_slug, lower(trim(name))) FROM provider \
+          WHERE id = ?1 AND archived_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
     let done = sqlx::query(
         "UPDATE provider SET enabled = 1 - enabled, updated_at = ?2 \
           WHERE id = ?1 AND archived_at IS NULL",
@@ -1910,7 +1933,7 @@ async fn toggle(
     }
     // Redirect to the card, not just the list: the fixed grid is keyed by preset,
     // so the admin's own provider is where they were looking.
-    match name.as_deref().and_then(preset_slug_of_name) {
+    match slug.as_deref().and_then(preset_slug_of_name) {
         Some(slug) => Ok(crate::admin::redirect(
             &format!("/providers?open={slug}&ok=provider_toggled"),
             Vec::new(),
@@ -3095,6 +3118,7 @@ mod tests {
             total_keys: 1,
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
+            preset_slug: preset_slug_of_name(name).map(str::to_string),
         }
     }
 
@@ -3114,6 +3138,44 @@ mod tests {
         ] {
             assert_eq!(preset_slug_of_name(other), None, "{other} is not a preset");
         }
+    }
+
+    /// HYP-406 AC-4 — after `0004` the surviving row of a merge keeps the
+    /// **smallest id**, so it can be the one the admin named `openrouter-2`
+    /// (the name that used to create a second card). `preset_slug` is what the
+    /// card must key off; matching on `name` would make that card disappear and
+    /// a second card appear for the same upstream.
+    #[test]
+    fn a_merged_row_shows_one_card_even_when_its_name_is_not_the_slug() {
+        let mut row = card_row("openrouter-2", 3);
+        row.preset_slug = Some("openrouter".to_string());
+        row.live_keys = 2;
+        row.total_keys = 2;
+
+        // A second, archived row of the same preset never reaches `build_cards`
+        // (the query filters `archived_at IS NULL`), so one live row is the input.
+        let cards = build_cards(&[row]);
+        assert_eq!(
+            cards.len(),
+            PRESETS.len(),
+            "a merged row must not add a fifth card: {:?}",
+            cards.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>()
+        );
+        let openrouter = cards.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert!(
+            openrouter.configured,
+            "the preset card finds the merged row"
+        );
+        assert_eq!(
+            openrouter.provider_id,
+            Some(3),
+            "the card points at the surviving row, not at a name match"
+        );
+        assert_eq!(openrouter.key_count, 2, "both keys are on the one card");
+        assert!(
+            !cards.iter().any(|c| c.slug == "openrouter-2"),
+            "the merged row must not also render as a custom card"
+        );
     }
 
     /// The grid is the preset list, in `PRESETS` order, whatever the rows are —
@@ -3245,6 +3307,7 @@ mod tests {
             total_keys: 1,
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
+            preset_slug: None,
         };
         assert!(row.has_key());
         // The provider list shows the pool *size* after `0003`; the individual

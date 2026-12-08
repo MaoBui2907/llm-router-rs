@@ -976,3 +976,83 @@ async fn a_long_probe_answer_is_contained_by_its_card() {
         "and it is bounded by the card's width: {joined}"
     );
 }
+
+/// HYP-406 AC-4 — a merge keeps the **smallest id**, so after `0004` the row the
+/// OpenRouter card represents may be one the admin named `openrouter-main` (that
+/// name is how a second row came to exist in the first place). Stage 1 decided
+/// which card a row belongs to by `name == preset.slug`, so such a row lost its
+/// card *and* reappeared as a fifth, "custom" card — the same upstream twice.
+/// `preset_slug` is now the identity, and this drives it through the real column.
+#[tokio::test]
+async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Provision from the preset, then rename the row the way a merge can leave it:
+    // the editor allows any live name, and `preset_slug` must follow `base_url`.
+    let csrf = browser.csrf("/providers").await;
+    let enabled = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    let provider_id = provider_id_after(&harness, "openrouter").await;
+
+    let csrf = browser.csrf("/providers").await;
+    let renamed = browser
+        .post_form(
+            &format!("/providers/{provider_id}"),
+            &[
+                ("_csrf", &csrf),
+                ("name", "openrouter-main"),
+                ("display_name", "OpenRouter"),
+                ("base_url", "https://openrouter.ai/api/v1"),
+                ("key_strategy", "fill_first"),
+                ("key_sticky_limit", "3"),
+            ],
+        )
+        .await;
+    assert_eq!(renamed.status, 302, "{}", renamed.body);
+
+    // `preset_slug` follows the base_url, not the name — that is what makes the
+    // card survive a rename (and what the `0004` backfill relies on).
+    let slug: Option<String> = sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
+        .bind(provider_id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("the row is readable");
+    assert_eq!(
+        slug.as_deref(),
+        Some("openrouter"),
+        "a rename within the same upstream must not detach the row from its preset"
+    );
+
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body.matches("<li class=\"provider-card").count(),
+        4,
+        "the renamed row is still the OpenRouter card, not a fifth one: {}",
+        page.body
+    );
+    let card = card_block(&page.body, "openrouter");
+    assert!(
+        card.contains(&format!("/providers/{provider_id}/toggle")),
+        "the preset card drives the renamed row: {card}"
+    );
+    assert!(
+        !page.body.contains(">openrouter-main<"),
+        "and the row does not also render as a hand-written card: {}",
+        page.body
+    );
+
+    // The dialog opens on the same row, so the key pool stays reachable.
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog
+            .body
+            .contains(&format!("/providers/{provider_id}/keys")),
+        "the dialog's key forms point at the surviving row: {}",
+        dialog.body
+    );
+}
