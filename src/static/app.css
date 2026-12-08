@@ -1560,6 +1560,14 @@ input[aria-invalid="true"] {
   min-width: 0;
 }
 
+/* A grid item defaults to `min-width: auto`, i.e. its min-content width. The key
+ * pool's table is ~544px of nowrap cells, so without this the column widened to
+ * 588px inside a 324px dialog at 360px and the dialog scrolled sideways. The
+ * table has its own scroller; it must be allowed to shrink down to it. */
+.dialog-section > * {
+  min-width: 0;
+}
+
 .dialog-section-title {
   margin: 0;
   font-size: var(--fs-13);

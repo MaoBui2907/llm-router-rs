@@ -897,6 +897,32 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
     );
 }
 
+/// HYP-405: the dialog holds the key pool, and the pool is a table of nowrap
+/// cells (~544px minimum). A grid item defaults to `min-width: auto` — its
+/// min-content width — so the column grew to 588px inside a 324px dialog at
+/// 360px and the whole dialog scrolled sideways. Measured on a real browser at
+/// 360/480/767/768/1024/1199/1440px: `dialog.scrollWidth == clientWidth` at all
+/// seven widths once the columns can shrink. Pin the declarations that do it.
+#[tokio::test]
+async fn the_dialog_columns_can_shrink_below_the_key_table() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let css = browser.get("/static/app.css").await;
+    assert_eq!(css.status, 200);
+
+    let grid = rules_for(&css.body, ".dialog-grid").join("\n");
+    assert!(
+        grid.contains("minmax(0, 1fr)"),
+        "the dialog's grid columns start at 0, not at their content size: {grid}"
+    );
+
+    let item = rules_for(&css.body, ".dialog-section > *").join("\n");
+    assert!(
+        item.contains("min-width: 0"),
+        "and each section may shrink, so the key table's scroller can work: {item}"
+    );
+}
+
 /// B1 (CTO review of HYP-399): the probe answer is a `.badge`, and `.badge` is
 /// `white-space: nowrap` above 480px. `upstream từ chối key (401/403) · HTTP 401
 /// (không auth: 401) · 1400 ms` is ~400px wide against a 276–326px card, so it
