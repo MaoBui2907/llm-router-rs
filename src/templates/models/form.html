@@ -38,7 +38,7 @@
     Layout is design-v2 (`docs/ui.md §4-5`): each group is a `.fieldset` with a
     `legend`, never a nested card, and the target rows use `.grid-4` (the 4
     short numeric inputs) so the price block stops being 4 stacked lines. -#}
-<form class="stack card" method="post" action="/models">
+<form class="stack card" method="post" action="/models" data-plane-form>
   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
 
   <fieldset class="fieldset">
@@ -65,8 +65,8 @@
                {% if plane == "decision" %}checked{% endif %}>
         <code>decision</code> — <code>POST /v1/systemone</code> (System One)
       </label>
-      <span class="hint">Provider của target phải phục vụ đúng mặt phẳng này — sai thì form trả lỗi,
-        không tự đổi provider.</span>
+      <span class="hint">Provider của target phải phục vụ đúng mặt phẳng này — danh sách provider bên
+        dưới lọc theo mặt phẳng đang chọn, và form vẫn trả lỗi nếu client gửi lệch.</span>
     </div>
 
     <div class="grid-2">
@@ -101,7 +101,11 @@
         <label for="provider_id">Provider <span class="req" aria-hidden="true">*</span></label>
         <select id="provider_id" name="provider_id" required>
           {% for p in providers %}
+            {#- HYP-414 D1: `data-label` is the option text for the plane it currently
+                serves; the plane radio changes which provider is usable without a
+                submit, so the note suffix is recomputed client-side from it. -#}
             <option value="{{ p.id }}" data-capability="{{ p.capability_slug() }}"
+                    data-label="{{ p.name }} — {{ p.display_name }} · {{ p.capability_slug() }}{% if p.enabled == 0 %} (đang tắt){% endif %}"
                     {% if !p.supports_plane(plane) %}disabled{% endif %}
                     {% if p.id == provider_id %}selected{% endif %}>
               {{ p.name }} — {{ p.display_name }} · {{ p.capability_slug() }}{% if !p.supports_plane(plane) %} (khác mặt phẳng){% endif %}{% if p.enabled == 0 %} (đang tắt){% endif %}
@@ -165,6 +169,50 @@
     <a class="button secondary" href="/models">Huỷ</a>
   </div>
 </form>
+
+{#- HYP-414 D1: the plane radio changes which providers can serve this alias and
+    the browser never submits in between, so the provider select is filtered here
+    from `data-capability`; a selection the newly chosen plane cannot serve moves
+    to the first option that can. Server-rendered `disabled` stays the initial
+    state, and the POST gate (`validate_plane` + capability check) stays the
+    authority — the UI only stops offering a combination the server refuses. -#}
+<script>
+  (function () {
+    var form = document.querySelector('form[data-plane-form]');
+    if (!form) { return; }
+
+    function apply(plane) {
+      var selects = form.querySelectorAll('select[name="provider_id"]');
+      for (var i = 0; i < selects.length; i++) {
+        var select = selects[i];
+        var j;
+        for (j = 0; j < select.options.length; j++) {
+          var option = select.options[j];
+          var capability = option.getAttribute('data-capability') || '';
+          var serves = capability === plane || capability === 'llm+decision';
+          option.disabled = !serves;
+          option.textContent = (option.getAttribute('data-label') || '') +
+            (serves ? '' : ' (khác mặt phẳng)');
+        }
+        if (select.selectedIndex < 0 || select.options[select.selectedIndex].disabled) {
+          for (j = 0; j < select.options.length; j++) {
+            if (!select.options[j].disabled) {
+              select.selectedIndex = j;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    var radios = form.querySelectorAll('input[name="plane"]');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener('change', function () {
+        if (this.checked) { apply(this.value); }
+      });
+    }
+  })();
+</script>
 
 {% else %}
 {#- Edit: settings card, then the target list. Settings and targets are separate
