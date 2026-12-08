@@ -38,20 +38,27 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `llm` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
 | `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
-| `verathos` | Verathos Decide | `https://api.verathos.ai` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
+| `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
 
 Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); bốn preset
 còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
 `0005`): bốn preset LLM là `llm`, `verathos` là `decision` — form tạo provider tick sẵn ô tương ứng, và row
-dựng lười từ switch trên card ghi đúng capability của preset đó. Base URL Command Code **phải** gồm `/provider/v1` —
-thiếu đoạn đó thì mọi request trả 404.
+dựng lười từ switch trên card ghi đúng capability của preset đó. **Mọi** `base_url` của preset phải gồm đoạn
+version của nó (`/v1`, `/api/v1`, `/provider/v1`): không chỗ nào trong code ghép `/v1` hộ, mọi consumer
+(`Preset::models_url()`, probe "Test kết nối", panel gợi ý model, probe từng key, và stage 2 với `/systemone`)
+nối thẳng vào `base_url`. Thiếu đoạn đó thì mọi request trả 404 — Command Code cần `/provider/v1`, Verathos
+cần `/v1`.
 
 **Verathos (`0005`, HYP-412).** Provider **chỉ decision**: nó phục vụ System One
 (`POST /v1/systemone`) và **không** nói `/chat/completions`, nên `supports_llm = 0`,
 `supports_decision = 1` — bật ô LLM cho nó chỉ tạo ra alias LLM mà upstream chắc chắn 404. Base URL
-**không** có `/v1`: System One dùng `https://api.verathos.ai/v1/systemone`, `Preset::models_url()`
-ghép `/models` vào chính `base_url`. `GET /v1/models` của Verathos **không cần key**, nên model hint ở
-đây là dữ liệu thật, không phải phỏng đoán (`https://verathos.ai/docs/api.md`). Auth: `Authorization:
+**gồm** `/v1` — theo đúng quy ước chung ở trên: System One là `https://api.verathos.ai/v1/systemone`,
+catalogue là `https://api.verathos.ai/v1/models` (`Preset::models_url()` ghép `/models` vào `base_url`).
+Đo trên dịch vụ thật (02/12/2026, không cần key): `/v1/models` → 200, `/models` → 404, `POST /v1/systemone`
+→ 401 (endpoint tồn tại, cần auth), `POST /systemone` → 404 — nên `base_url` thiếu `/v1` sẽ khiến card của
+một provider khoẻ mạnh hiện "không tới được upstream" và biến probe/model panel thành 404.
+`GET /v1/models` của Verathos **không cần key**, nên model hint ở đây là dữ liệu thật, không phải phỏng
+đoán (`https://verathos.ai/docs/api.md`). Auth: `Authorization:
 Bearer <key>` như các provider khác. Nó vẫn là **một card** trong grid, toggle/key pool y như preset
 khác — capability là badge, không phải loại card hay luồng "thêm provider" thứ hai.
 

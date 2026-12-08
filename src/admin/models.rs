@@ -1374,7 +1374,9 @@ async fn update(
                 &session,
                 id,
                 seed,
-                "Alias này đã tồn tại ở một hàng đang hoạt động.".to_string(),
+                "Alias này đã tồn tại ở một hàng đang hoạt động **cùng mặt phẳng** — \
+                 cùng tên khác mặt phẳng thì hợp lệ."
+                    .to_string(),
             )
             .await;
         }

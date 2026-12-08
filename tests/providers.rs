@@ -334,6 +334,108 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
     assert_eq!(total, 1, "archive must not hard-delete");
 }
 
+/// HYP-412 D1 — the `base_url` of a **decision** preset must be the URL the router
+/// actually calls.
+///
+/// The blocking defect this guards: `verathos` shipped as `https://api.verathos.ai`
+/// (no `/v1`), while every consumer concatenates straight onto `base_url`. Nothing
+/// asserted the *derived* URL, so the suite stayed green while a healthy upstream
+/// rendered `unreachable` on its card and the model panel 404'd. Measured live:
+/// `/v1/models` → 200, `/models` → 404.
+///
+/// So this test mounts the **real** path (`/v1/models`) on a mock and drives the two
+/// user-visible consumers — the connectivity probe and the model-suggestion panel —
+/// against the preset's own `base_url`. Mounting only `/v1/models` means a wrong
+/// prefix cannot pass: the mock would answer 404 and the badges would say so.
+#[tokio::test]
+async fn a_decision_preset_probes_and_lists_models_on_its_versioned_path() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"object":"list","data":[{"id":"d3-mini"},{"id":"kev-4b"}]}"#),
+        )
+        .mount(&server)
+        .await;
+
+    // The preset's own base_url, with only the host swapped for the mock: the path
+    // part is exactly what the shipped preset carries.
+    let preset = llm_router::admin::providers::preset_by_slug("verathos");
+    let preset_path = preset
+        .base_url
+        .trim_start_matches("https://api.verathos.ai");
+    assert!(
+        preset_path.starts_with("/v1"),
+        "the decision preset must carry its version prefix, got {:?}",
+        preset.base_url
+    );
+    let base_url = format!("{}{preset_path}", server.uri());
+
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "verathos"),
+                ("display_name", "Verathos Decide"),
+                ("base_url", &base_url),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "0"),
+                ("supports_decision", "1"),
+                ("extra_headers", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let id = provider_row(&harness.state, "verathos").await.id;
+
+    // Consumer 1 — the "Test kết nối" probe on the card.
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form(&format!("/providers/{id}/test"), &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.header("x-provider-test-result"),
+        Some("ok"),
+        "the probe must reach {base_url}/models: {}",
+        reply.body
+    );
+
+    // Consumer 2 — the model-suggestion panel, i.e. the scope-§2 requirement that
+    // the hints come from a real `GET /v1/models`.
+    let reply = browser.get(&format!("/providers/{id}/models")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.header("x-provider-models-result"),
+        Some("ok"),
+        "the model panel must reach {base_url}/models: {}",
+        reply.body
+    );
+    assert!(reply.body.contains("d3-mini"), "{}", reply.body);
+    assert!(reply.body.contains("kev-4b"), "{}", reply.body);
+
+    // Both consumers, one request path: the mock saw only `/v1/models`, never a bare
+    // `/models`, so a missing prefix could not have been served by luck.
+    let seen: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.url.path().to_string())
+        .collect();
+    assert!(!seen.is_empty(), "the preset's URL was actually called");
+    assert!(
+        seen.iter().all(|p| p == "/v1/models"),
+        "every call went to the versioned path, saw {seen:?}"
+    );
+}
+
 /// T2 AC-6: the probe returns `ok|unauthorized|unreachable`, and never the key.
 #[tokio::test]
 async fn connectivity_probe_reports_ok_unauthorized_and_unreachable() {
@@ -919,7 +1021,7 @@ async fn a_provider_stores_the_planes_it_serves_and_the_card_says_so() {
     let created = try_create_with_capability(
         &mut browser,
         "verathos-manual",
-        "https://api.verathos.ai",
+        "https://api.verathos.ai/v1",
         "",
         "1",
     )
@@ -1071,7 +1173,10 @@ async fn enabling_the_verathos_card_creates_a_decision_only_row() {
             .fetch_one(&harness.state.pool)
             .await
             .unwrap();
-    assert_eq!(base_url, "https://api.verathos.ai");
+    assert_eq!(
+        base_url, "https://api.verathos.ai/v1",
+        "the preset carries its version prefix: every consumer appends onto it"
+    );
     assert_eq!(row.auth_kind, "bearer");
 
     let page = browser.get("/providers").await;

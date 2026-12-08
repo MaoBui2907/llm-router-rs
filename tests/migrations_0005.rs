@@ -158,7 +158,7 @@ async fn old_rows_become_llm_and_the_verathos_row_becomes_decision() {
     let _custom = insert_provider(&pool, "internal", "http://vllm.internal:8000/v1", NOW).await;
     // A row a trial build created for the decision plane; `0004` has no notion of
     // capability, so all it leaves behind is the slug.
-    let verathos = insert_provider(&pool, "verathos", "https://api.verathos.ai", NOW).await;
+    let verathos = insert_provider(&pool, "verathos", "https://api.verathos.ai/v1", NOW).await;
     stamp_preset(&pool, verathos, "verathos").await;
 
     let alias = insert_alias(&pool, "ds-flash", deepseek).await;
@@ -249,7 +249,7 @@ async fn two_aliases_may_share_a_name_on_different_planes() {
     let pool = pool_at_0004(&dir.path().join("router.db")).await;
     let llm_provider = insert_provider(&pool, "deepseek", "https://api.deepseek.com/v1", NOW).await;
     let decision_provider =
-        insert_provider(&pool, "verathos", "https://api.verathos.ai", NOW).await;
+        insert_provider(&pool, "verathos", "https://api.verathos.ai/v1", NOW).await;
     apply_0005(&pool).await;
 
     let llm_alias = insert_alias_on(&pool, "flash", "llm", llm_provider).await;

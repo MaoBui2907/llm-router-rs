@@ -534,7 +534,7 @@ async fn the_same_alias_name_is_legal_on_two_planes_but_not_twice_on_one() {
             &[
                 ("name", "verathos"),
                 ("display_name", "Verathos Decide"),
-                ("base_url", "https://api.verathos.ai"),
+                ("base_url", "https://api.verathos.ai/v1"),
                 ("api_key", UPSTREAM_KEY),
                 ("extra_headers", ""),
                 ("capabilities_posted", "1"),
@@ -613,7 +613,7 @@ async fn an_alias_plane_must_match_what_the_provider_serves() {
             &[
                 ("name", "verathos"),
                 ("display_name", "Verathos Decide"),
-                ("base_url", "https://api.verathos.ai"),
+                ("base_url", "https://api.verathos.ai/v1"),
                 ("api_key", UPSTREAM_KEY),
                 ("extra_headers", ""),
                 ("capabilities_posted", "1"),

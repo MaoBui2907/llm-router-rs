@@ -194,9 +194,11 @@ impl Capabilities {
 
     /// Parse what the provider form posts (`supports_llm` / `supports_decision`).
     ///
-    /// The form sends each box twice: a hidden `0` and, when ticked, a checkbox
-    /// `1` — so the last value decides and a missing value means "off". Both off
-    /// is refused, because a provider that serves nothing can never be a valid
+    /// Each box posts nothing when unticked and `1` when ticked — there is **no**
+    /// hidden `0` twin next to it. A twin would send the same field twice and axum's
+    /// `Form` answers `422 duplicate field`; that is exactly why
+    /// `capabilities_posted` exists (`src/templates/providers/form.html`). Both off
+    /// is refused here, because a provider that serves nothing can never be a valid
     /// alias target and `0005`'s `CHECK` would abort the write with a raw SQLite
     /// message instead of a form error.
     pub fn parse(raw_llm: &str, raw_decision: &str) -> Result<Self, String> {
@@ -370,13 +372,25 @@ pub struct Preset {
     pub note: &'static str,
 }
 
+/// Where a provider's model catalogue lives: `{base_url}/models`.
+///
+/// The **only** place that builds this URL. Every consumer goes through it — the
+/// preset helper, the connectivity probe, the model-suggestion panel and the
+/// per-key probe — so a `base_url` without its version prefix can be caught by one
+/// assertion instead of four that each silently 404 (`HYP-412` D1: the Verathos
+/// preset shipped as `https://api.verathos.ai`, and every one of these paths got a
+/// 404 from a healthy upstream).
+pub fn models_url(base_url: &str) -> String {
+    format!("{}/models", base_url.trim_end_matches('/'))
+}
+
 impl Preset {
-    /// The upstream model catalogue endpoint. Every supported upstream answers
+    /// The preset's own model catalogue endpoint. Every supported upstream answers
     /// `GET {base_url}/models`; Verathos publishes the decision models there too
     /// (**without** a key), which is what makes the model hints real instead of
     /// guessed (`https://verathos.ai/docs/api.md`).
     pub fn models_url(&self) -> String {
-        format!("{}/models", self.base_url.trim_end_matches('/'))
+        models_url(self.base_url)
     }
 }
 
@@ -426,7 +440,16 @@ pub const PRESETS: [Preset; 5] = [
     Preset {
         slug: "verathos",
         display_name: "Verathos Decide",
-        base_url: "https://api.verathos.ai",
+        // `base_url` **carries** the version prefix, like every other preset here
+        // (`deepseek` `/v1`, `openrouter` `/api/v1`, `commandcode` `/provider/v1`).
+        // Nothing in this codebase injects `/v1`: `models_url()`, the connectivity
+        // probe, the model-suggestion panel and the per-key probe all concatenate
+        // straight onto `base_url`, and
+        // stage 2 does the same with `/systemone` (HYP-413). Measured against the
+        // live service: `/v1/models` → 200, `/models` → 404; `/v1/systemone` → 401
+        // (exists), `/systemone` → 404. A bare host here makes a healthy provider
+        // render "unreachable" and hands stage 2 an endpoint that does not exist.
+        base_url: "https://api.verathos.ai/v1",
         auth_kind: "bearer",
         extra_headers_hint: "",
         // Từ `GET https://api.verathos.ai/v1/models` (endpoint **không** cần key).
@@ -2386,7 +2409,7 @@ impl ModelFetch {
 async fn fetch_models(state: &AppState, row: &ProviderRow, free_filter: bool) -> ModelFetch {
     let mut request = state
         .http
-        .get(format!("{}/models", row.base_url))
+        .get(models_url(&row.base_url))
         .timeout(PROBE_TIMEOUT);
 
     if row.has_key() {
@@ -2612,7 +2635,7 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = format!("{}/models", row.base_url);
+        let url = models_url(&row.base_url);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
@@ -3024,7 +3047,7 @@ async fn probe_one_key(
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = format!("{}/models", row.base_url);
+        let url = models_url(&row.base_url);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
@@ -3164,16 +3187,51 @@ mod tests {
         assert!(validate_provider(&f, false, Capabilities::LLM_ONLY).is_err());
     }
 
+    /// The `base_url` of a preset must be the URL the router actually *calls*, not a
+    /// host. Asserting the literal string is not enough — that is what let a bare
+    /// `https://api.verathos.ai` through while every consumer appended `/models` onto
+    /// it and got a 404. So assert the derived URL too, and assert it for **every**
+    /// preset: the rule is the repo convention, not one provider's quirk.
     #[test]
-    fn the_verathos_preset_is_decision_only_and_keeps_a_v1_free_base_url() {
+    fn a_presets_base_url_carries_its_version_prefix_so_derived_urls_are_real() {
+        let verathos = preset_by_slug("verathos");
+        assert_eq!(verathos.base_url, "https://api.verathos.ai/v1");
+        assert_eq!(
+            verathos.models_url(),
+            "https://api.verathos.ai/v1/models",
+            "the model-suggestion panel and the probe both GET exactly this"
+        );
+
+        // Every preset's catalogue URL ends in `/models` on a versioned path, and no
+        // preset leaves a bare host there. `ollama` is the one local exception in
+        // scheme only: it still carries `/v1`.
+        for preset in PRESETS.iter() {
+            let url = preset.models_url();
+            assert!(
+                url.ends_with("/models"),
+                "{}: catalogue URL must end in /models, got {url}",
+                preset.slug
+            );
+            let path = url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            let path = path.split_once('/').map(|(_, rest)| rest).unwrap_or("");
+            assert!(
+                path.starts_with("v1/")
+                    || path.starts_with("api/v1/")
+                    || path.starts_with("provider/v1/"),
+                "{}: base_url must carry its version prefix, got {url}",
+                preset.slug
+            );
+        }
+    }
+
+    #[test]
+    fn the_verathos_preset_is_decision_only() {
         let preset = preset_by_slug("verathos");
         assert_eq!(preset.slug, "verathos");
-        assert_eq!(preset.base_url, "https://api.verathos.ai");
         assert_eq!(preset.auth_kind, "bearer");
         assert_eq!(preset.capabilities, Capabilities::DECISION_ONLY);
-        // System One lives at `/v1/systemone`, so the preset does not carry `/v1`;
-        // the model list is still reachable and needs no key.
-        assert_eq!(preset.models_url(), "https://api.verathos.ai/models");
         assert!(!preset.model_hints.is_empty());
         for other in PRESETS.iter().filter(|p| p.slug != "verathos") {
             assert_eq!(
