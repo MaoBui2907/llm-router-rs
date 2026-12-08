@@ -50,7 +50,7 @@ job-min +26% — số đo ở mục "HYP-401" bên dưới). Hai lý do:
    CTO đã chốt **giữ `--all-targets`**: sau khi bỏ job `compose` và `smoke`, nó là lưới an toàn
    duy nhất còn lại. `cargo test --lib` chỉ mất ~11 s nhưng bỏ hẳn 190 test đó.
 2. Run đầu tiên của một PR có cache lạnh (attempt 1 = 10m15s); attempt sau ấm hơn (8m29s).
-   Con số ổn định của đường PR là **~6–9 phút, 6,4–9,0 job-min**, phần lớn là `cargo test`
+   Con số ổn định của đường PR là **8,4–10,3 phút, 8,8–10,6 job-min**, phần lớn là `cargo test`
    (biến thiên của riêng bước này đã là 4m26s–8m26s, xem mục HYP-401).
 
 ### Một lần merge vào `main`
@@ -99,10 +99,14 @@ full-match ở cả hai job — key `v0-rust-lint-…` và `v0-rust-test-…`):
 | `cargo clippy` | 1m20s · 1m49s | 1m46s · 2m09s · 2m04s |
 | `cargo test --all-targets` | 4m26s · 6m28s | 5m09s · 6m46s · 8m26s |
 
-Run cuối cùng của PR (head được bàn giao, cấu hình **đã revert** về 1 job):
-[47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205) `04b4cda8` —
-wall **8m22s**, **8,75 job-min**, 4 job, tất cả xanh. Đúng dải của cấu hình cũ, xác nhận việc revert
-không làm mất gate nào.
+Hai run cuối của PR, **cấu hình đã revert về 1 job** — đây mới là cấu hình được ship, nên đây là
+bằng chứng của AC-3 (không phải 3 run phía trên): [47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205)
+`04b4cda8` — wall **8m22s**, **8,75 job-min**, 4 job; [47982133017](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47982133017)
+`1c366993` (head bàn giao) — wall **10m17s**, **10,58 job-min**, 4 job. Cả hai đều xanh, và cả hai
+đều **dưới ngưỡng 13 phút**, nhưng run cuối cho thấy biến thiên thật của `cargo test` trên cấu hình
+1 job là **rộng hơn** dải 6–9 phút mà bảng trên tóm tắt: 10,58 job-min là cao hơn mọi run 1-job
+trước đó. Xác nhận việc revert không làm mất gate nào; đồng thời là lý do **không** nên hứa một con
+số wall time cố định cho run PR — chỉ nên hứa "< 13 phút" và job-min trong khoảng đo được.
 
 **Kết luận: wall time không cải thiện (7m10s vs 7m21s — chênh lệch nhỏ hơn dao động giữa hai run
 cùng cấu hình), job-min tăng ~26%.** Nguyên nhân đúng như issue dự đoán: `Swatinem/rust-cache` key
@@ -123,8 +127,8 @@ Repo private, mỗi phút job là quota của plan. Một vòng làm việc đi�
 | | Trước HYP-401 | Sau HYP-401 (giữ 1 job + concurrency) |
 |---|---|---|
 | Run/commit trên nhánh có PR | 1 (`pull_request`), nhưng 7/20 run gần nhất chạy lại SHA đã kiểm | 1; commit mới **cancel** run cũ |
-| job-min/run | 6,4–9,0 | không đổi (cấu hình job giữ nguyên) |
-| job-min/tháng (15 commit) | **≈96–135** + ~70 phút/tháng chạy trùng | **≈96–135**, không còn phần chạy trùng |
+| job-min/run | 8,8–10,6 | không đổi (cấu hình job giữ nguyên) |
+| job-min/tháng (15 commit) | **≈132–159** + ~70 phút/tháng chạy trùng | **≈132–159**, không còn phần chạy trùng |
 
 Phần tiết kiệm thật của HYP-401 nằm ở **việc bỏ run trùng** (dedupe + cancel), không phải ở việc
 tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
@@ -199,7 +203,7 @@ Ghi lại đây để reviewer không đi tìm thứ đã bị bỏ có chủ ý
 | AC của HYP-401 | Trạng thái thực tế |
 |---|---|
 | AC-1 "thu `push` về `main` + `tags: [v*]`" | **Đã vượt yêu cầu**: HYP-402 bỏ **hẳn** trigger `push` khỏi `ci.yml` (quyết định CEO: merge vào `main` chỉ build + push). Trạng thái hiện tại chặt hơn AC-1 đòi. Phần còn thiếu của AC-1 là `concurrency` — đã thêm ở HYP-401. |
-| AC-3 "wall < 13 min" | Đạt ở cả trước và sau: 8m38s → **5m28s / 7m02s**. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. |
+| AC-3 "wall < 13 min" | **Đạt**, đo trên chính cấu hình được bàn giao (1 job `check`, đã revert việc tách): [47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205) `04b4cda8` = 8m22s / 8,75 job-min; head bàn giao [47982133017](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47982133017) `1c366993` = 10m17s / 10,58 job-min. Mục tiêu 13 phút lấy từ head `3518474` của HYP-398, đã lạc hậu. **Không** dùng số của 3 run cấu hình đã-revert (5m28s / 7m02s / 9m01s) làm bằng chứng AC-3 — đó là số của cấu hình không ship. |
 | AC-4 "`docker compose up` (AC-4) … vẫn xanh" | Job `compose` **đã bị xoá** ở HYP-402 ("ưu tiên thời gian/credit CI > độ phủ gate"). HYP-401 **không** dựng lại; AC-4 được hiểu lại thành **các gate còn tồn tại** (`lint`, `test`, `workflows`, `issue-gate`, `secret-scan`) vẫn xanh và **không** bị nới (`|| true`, bỏ `-D warnings`, bỏ `--all-targets`). Muốn khôi phục lớp kiểm image thì đó là issue riêng. |
 
 ## Rủi ro đã biết
