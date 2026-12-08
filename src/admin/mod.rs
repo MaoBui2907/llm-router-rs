@@ -19,6 +19,7 @@ pub mod dashboard;
 pub mod keys;
 pub mod models;
 pub mod provider_keys;
+pub mod provider_models;
 pub mod providers;
 pub mod sessions;
 pub mod settings;

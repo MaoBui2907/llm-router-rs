@@ -298,17 +298,9 @@ pub fn suggestable_models(payload: &serde_json::Value) -> Vec<String> {
         return Vec::new();
     };
     data.iter()
-        .filter(|model| {
-            let endpoints = model.get("supported_endpoints").and_then(|e| e.as_array());
-            match endpoints {
-                // No list published → the router cannot know, so keep it.
-                None => true,
-                Some(list) => list
-                    .iter()
-                    .filter_map(|endpoint| endpoint.as_str())
-                    .any(|endpoint| endpoint == "/chat/completions"),
-            }
-        })
+        // Same gate as `provider_models::parse_models`, so the id list and the
+        // model panel can never disagree about what is callable.
+        .filter(|model| crate::admin::provider_models::supports_chat(model))
         .filter_map(|model| model.get("id").and_then(|id| id.as_str()))
         .map(str::to_string)
         .collect()
@@ -2070,11 +2062,39 @@ async fn model_suggestions(
     State(state): State<AppState>,
     Extension(_session): Extension<AdminSession>,
     Path(id): Path<i64>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
     let row = load_provider(&state, id).await?;
-    let report = fetch_models(&state, &row).await;
+    // Server-side filters, so the fragment works with htmx/JS off (the links in
+    // `providers/models.html` are real hrefs).
+    let free_filter = query
+        .get("free")
+        .map(|value| matches!(value.trim(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+    let page = query
+        .get("page")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(1);
+    // The same fragment feeds two mounts. Only the alias form has an
+    // `#upstream_model` field to fill, so only there may a model id render as a
+    // button; the provider panel asks for `?pick=1` never (CTO D2 of HYP-400).
+    let pickable = query
+        .get("pick")
+        .map(|value| matches!(value.trim(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+    let report = fetch_models(&state, &row, free_filter).await;
 
-    let mut response = Html(render_model_suggestions(&row, &report)).into_response();
+    let html = crate::admin::provider_models::render(
+        row.id,
+        report.outcome.as_str(),
+        &report.detail,
+        &report.catalogue,
+        page,
+        pickable,
+    )
+    .map_err(AdminError::from)?;
+
+    let mut response = Html(html).into_response();
     if let Ok(value) = axum::http::HeaderValue::from_str(report.outcome.as_str()) {
         response
             .headers_mut()
@@ -2086,11 +2106,25 @@ async fn model_suggestions(
 /// What `GET {base_url}/models` produced, already filtered.
 struct ModelFetch {
     outcome: ProbeOutcome,
-    models: Vec<String>,
+    catalogue: crate::admin::provider_models::ModelCatalogue,
     detail: String,
 }
 
-async fn fetch_models(state: &AppState, row: &ProviderRow) -> ModelFetch {
+impl ModelFetch {
+    /// A failed fetch: the outcome and the reason, no rows to print.
+    fn failed(outcome: ProbeOutcome, detail: impl Into<String>, free_filter: bool) -> Self {
+        Self {
+            outcome,
+            catalogue: crate::admin::provider_models::ModelCatalogue {
+                free_filter,
+                ..Default::default()
+            },
+            detail: detail.into(),
+        }
+    }
+}
+
+async fn fetch_models(state: &AppState, row: &ProviderRow, free_filter: bool) -> ModelFetch {
     let mut request = state
         .http
         .get(format!("{}/models", row.base_url))
@@ -2099,13 +2133,7 @@ async fn fetch_models(state: &AppState, row: &ProviderRow) -> ModelFetch {
     if row.has_key() {
         match decrypt_key(state, row).await {
             Ok(key) => request = request.bearer_auth(key),
-            Err(report) => {
-                return ModelFetch {
-                    outcome: report.outcome,
-                    models: Vec::new(),
-                    detail: report.detail,
-                }
-            }
+            Err(report) => return ModelFetch::failed(report.outcome, report.detail, free_filter),
         }
     }
     match decrypt_headers(state, row) {
@@ -2120,11 +2148,7 @@ async fn fetch_models(state: &AppState, row: &ProviderRow) -> ModelFetch {
             }
         }
         Err(detail) => {
-            return ModelFetch {
-                outcome: ProbeOutcome::Unreachable,
-                models: Vec::new(),
-                detail,
-            }
+            return ModelFetch::failed(ProbeOutcome::Unreachable, detail, free_filter);
         }
     }
 
@@ -2133,69 +2157,27 @@ async fn fetch_models(state: &AppState, row: &ProviderRow) -> ModelFetch {
             let status = response.status().as_u16();
             let outcome = classify_probe(status);
             if outcome != ProbeOutcome::Ok {
-                return ModelFetch {
-                    outcome,
-                    models: Vec::new(),
-                    detail: format!("HTTP {status}"),
-                };
+                return ModelFetch::failed(outcome, format!("HTTP {status}"), free_filter);
             }
             // A malformed body is not a failure of the provider link: report it
             // as "no suggestions" rather than claiming the upstream is down.
             let payload: serde_json::Value = response.json().await.unwrap_or_default();
-            let models = suggestable_models(&payload);
+            let catalogue = crate::admin::provider_models::parse_models(&payload, free_filter);
             ModelFetch {
                 outcome,
-                detail: format!("{} model", models.len()),
-                models,
+                detail: format!("{} model", catalogue.total()),
+                catalogue,
             }
         }
         Err(err) => {
             tracing::warn!(provider_id = row.id, error = %err, "model suggestion fetch failed");
-            ModelFetch {
-                outcome: transport_outcome(&err),
-                models: Vec::new(),
-                detail: describe_transport_error(&err),
-            }
+            ModelFetch::failed(
+                transport_outcome(&err),
+                describe_transport_error(&err),
+                free_filter,
+            )
         }
     }
-}
-
-/// Small HTML fragment, swapped in by htmx — no full page, no template file.
-fn render_model_suggestions(row: &ProviderRow, fetch: &ModelFetch) -> String {
-    if fetch.outcome != ProbeOutcome::Ok {
-        return format!(
-            "<span class=\"badge danger\" data-result=\"{result}\">không lấy được danh sách model · {detail}</span>",
-            result = fetch.outcome.as_str(),
-            detail = html_escape(&fetch.detail),
-        );
-    }
-    if fetch.models.is_empty() {
-        return "<span class=\"badge warn\">upstream không trả model nào dùng được qua /chat/completions</span>"
-            .to_string();
-    }
-    let mut html = format!(
-        "<div class=\"footnote\" data-model-count=\"{}\">{} model dùng được qua /chat/completions — bấm để điền vào ô Model upstream:</div>",
-        fetch.models.len(),
-        fetch.models.len()
-    );
-    html.push_str("<div class=\"model-hints\">");
-    for model in &fetch.models {
-        let escaped = html_escape(model);
-        html.push_str(&format!(
-            "<button type=\"button\" class=\"tiny secondary\" data-model=\"{escaped}\" \
-             onclick=\"document.getElementById('upstream_model').value=this.dataset.model\">{escaped}</button>"
-        ));
-    }
-    html.push_str("</div>");
-    let _ = row;
-    html
-}
-
-fn html_escape(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 // ---------------------------------------------------------------------------

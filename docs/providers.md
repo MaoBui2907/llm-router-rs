@@ -89,7 +89,7 @@ Hệ quả cho vận hành: muốn dùng 2 tài khoản OpenRouter, **không** t
 OpenRouter và thêm key thứ hai vào pool (`/providers` → card → dialog → "Thêm key"). Hai key đó chia sẻ
 `key_strategy` của provider (`docs/routing.md §4`), đúng ý "nhiều key, một kết nối".
 
-## 3. Model gợi ý
+## 3. Model gợi ý và bảng model của provider
 
 Preset điền sẵn danh sách **tên model** cho ô "upstream model" khi tạo alias; admin luôn nhập được tên
 khác (gợi ý, không phải giới hạn).
@@ -97,18 +97,53 @@ khác (gợi ý, không phải giới hạn).
 | preset | gợi ý | nguồn |
 |---|---|---|
 | `deepseek` | `deepseek-flash`, `deepseek-v4-pro` | trang pricing DeepSeek: chỉ 2 tên này là hiện hành (`deepseek-v4-flash`, `deepseek-v4-flash-vision-exp` là tên cũ đã retired) |
-| `openrouter` | không gợi ý | 465 model, đổi liên tục; admin dán ID từ `GET /models` hoặc trang OpenRouter |
+| `openrouter` | **bảng model live** (không hard-code tên) | `GET {base_url}/models` khi bấm nút trong UI — 471 model ngày 08/12/2026, đổi liên tục nên chỉ đọc từ upstream |
 | `commandcode` | **lọc theo `supported_endpoints`** | 95/107 model có `/chat/completions`; 12 model `claude-*` chỉ có `/messages` → **phải loại** (router không làm format translation Anthropic — ngoài phạm vi MVP) |
-| `ollama` | không gợi ý | model do `ollama pull` trên máy local quyết định |
+| `ollama` | **bảng model live** | `GET {base_url}/models` liệt kê model đã `ollama pull` trên máy local |
 
-Quy tắc lọc (preset `commandcode`): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
+Quy tắc lọc (mọi preset): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
 `"/chat/completions"`. Upstream **không** trả field này (OpenRouter, DeepSeek) ⇒ giữ tất cả, không lọc mò
-theo tên.
+theo tên. Cùng một hàm (`provider_models::supports_chat`) dùng cho cả danh sách id lẫn bảng model, nên hai
+đường không thể lệch nhau.
 
 Bằng chứng (02/12/2026, `GET .../provider/v1/models`): 107 model, 95 có `/chat/completions`; 12 model
 chỉ có `/messages` là `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-fable-5-2`,
 `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`,
 `claude-opus-4-7`, `claude-haiku-5-5`, `claude-haiku-4-5-20251001`.
+
+### 3.1 Bảng model (`GET /providers/:id/models`)
+
+Hai chỗ in **cùng một fragment** (`src/templates/providers/models.html`), nên không có bản render thứ hai
+để lệch:
+
+- panel **Model của upstream** trên `/providers/{id}` — đây là màn admin nhìn khi nói "giao diện
+  OpenRouter"; bấm nút mới gọi upstream (không tự fetch khi mở trang);
+- vùng `#model-suggestions` trên form alias (`/models/new`, `/models/{id}`), cạnh nút *Lấy model gợi ý
+  từ provider*.
+
+Mỗi dòng in 7 trường, thiếu field thì `—` (**không** bịa `0`):
+
+| Cột | Nguồn trong payload | Quy ước |
+|---|---|---|
+| Model | `id` + `name` | `id` là **nút** điền vào ô `upstream_model` khi trang có ô đó (form alias, `?pick=1`); ở panel `/providers/{id}` — nơi **không** có `#upstream_model` — `id` in bằng `<span class="model-pick is-static">`, không cursor pointer, không tooltip, không `onclick` chết (CTO D2) |
+| Context | `context_length` | nhóm nghìn bằng thin space |
+| Output tối đa | `top_provider.max_completion_tokens` | 7/471 model hôm nay để `null` → `—` |
+| Giá in / out / cached | `pricing.prompt` / `.completion` / `.input_cache_read` (USD/token) | `× 1e12` → micro-USD/1M, in `2 500 000 (2.5)` = micro-USD + USD/1M |
+| Modality | `architecture.input_modalities → output_modalities` | `text+image→text` |
+| Badge `free` | `pricing.prompt == 0 && pricing.completion == 0` | **không** suy từ hậu tố `:free`: 4/15 model free hôm nay không có hậu tố (`stealth/tinsel-alpha`, `google/lyria-3-pro-preview`, `google/lyria-3-clip-preview`, `openrouter/free`) |
+| Badge `biến động` | `pricing.* == "-1"` | auto-router/Pareto: **không** quy đổi thành số, **không** phải free (9 model hôm nay) |
+
+`scaledown/summarize` có `completion == 0` nhưng `prompt > 0` ⇒ **không** free (có test riêng).
+
+Toggle **Chỉ model free** là query param `?free=1` (server-side), hoạt động cả khi tắt JS/htmx; dòng đếm
+luôn ghi `hiển thị N/M` (M = số model gọi được). `free` và `pick` là hai trục độc lập: mọi link trong
+fragment (toggle, `‹ Trang trước`, `Trang sau ›`, "bỏ lọc để xem tất cả") đều giữ `pick=1` — nếu một link
+đánh rơi nó, cú bấm đầu tiên trên form alias sẽ biến toàn bộ nút thành chữ. 471 model không render một lượt: **50 dòng/trang**,
+`?page=N`, quá trang cuối thì kẹp về trang cuối — không cắt âm thầm. Mỗi lần bấm = **một** request tới
+upstream (`PROBE_TIMEOUT` 10 s); **không** cache ở lượt này.
+
+Giá trong bảng là **tham khảo**, không phải nguồn sự thật của `model_alias`: không tự ghi vào DB, không
+điền sẵn ô giá (luật §5).
 
 ## 4. `base_url`, auth và `test connectivity`
 
@@ -227,6 +262,12 @@ chỉ gợi ý **model**, không điền giá — giá đổi liên tục, đi�
 
 Ví dụ đã kiểm: `z-ai/glm-5.4` có `pricing.prompt = "0.0000014"` ⇒ `0.0000014 × 1e12 = 1_400_000`
 micro-USD/1M token = **$1.40/1M**.
+
+Bảng model ở §3.1 in **cùng phép quy đổi** này (`× 1e12`, làm tròn về số nguyên) để admin đọc được giá
+thật trước khi nhập tay — nhưng bảng **không điền giá** và **không** ghi DB: giá của alias vẫn là giá
+admin gõ. Hai trường hợp bảng không quy đổi, in nguyên trạng: `-1` → `biến động` (auto-router: không có
+giá theo token để nhân), giá vượt `MAX_PRICE_MICRO_PER_MTOK` (1e9 = 1000 USD/1M) thì **chỉ hiển thị**,
+không bao giờ tự ghi vào alias.
 
 **Giới hạn đã biết (ghi rõ, không giấu):** DeepSeek công bố giá **peak/off-peak** (off-peak = nửa peak;
 peak là 01:00–04:00 và 06:00–10:00 UTC, T2–T6 trừ ngày lễ TQ). `model_alias` chỉ có một bộ giá ⇒ nhập giá

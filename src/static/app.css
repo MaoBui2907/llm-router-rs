@@ -2169,14 +2169,19 @@ progress.quota-bar.danger::-moz-progress-bar {
   color: var(--ink);
 }
 
-/* Both `.probe-result` and `.model-hints` are htmx targets: they exist in the
-   markup before the first request fills them. An empty one must occupy no space
-   — otherwise every provider row paints an empty bordered box and the alias
-   form shows a blank panel above the save button. */
+/* Both `.probe-result` and `.model-suggestions` are htmx targets: they exist in
+   the markup before the first request fills them. An empty one must occupy no
+   space — otherwise every provider row paints an empty bordered box and the
+   alias form shows a blank panel above the save button. */
 .probe-result:empty,
-.model-hints:empty {
+#model-suggestions:empty,
+#provider-models:empty {
   display: none;
 }
+
+/* The old chip list (`render_model_suggestions`) is gone — `providers.rs` no
+   longer emits `.model-hints`. The rules below stay only because a browser with
+   a cached page can still post the old markup; they cost nothing. */
 
 .hint {
   color: var(--ink-3);
@@ -2217,6 +2222,252 @@ progress.quota-bar.danger::-moz-progress-bar {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
+}
+
+/* The panel head carries a full `base_url` + `/models` in `.section-note`.
+   `.card-head` is `display:flex` with no wrap, so at 360px the note kept the
+   width and squeezed the title into `Model / của / upstream` (seen on the
+   360px screenshot, HYP-400). Let the note fall to its own line and wrap. */
+#provider-models-panel .card-head {
+  flex-wrap: wrap;
+  row-gap: var(--sp-1);
+}
+
+#provider-models-panel .card-head .section-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Under 480px even wrapping does not help: the note (`http://host:port/v1/models`)
+   keeps the line and the title breaks mid-phrase into `Model / của / upstream`.
+   Stack them instead. */
+@media (max-width: 480px) {
+  #provider-models-panel .card-head {
+    display: block;
+  }
+
+  #provider-models-panel .card-head .section-note {
+    display: block;
+    margin-top: var(--sp-1);
+  }
+}
+
+/* ------------------------------------------------- HYP-400 model catalogue
+   The fragment in `src/templates/providers/models.html`, swapped into
+   `#model-suggestions` (alias form) and `#provider-models` (provider panel).
+   Two layouts out of one markup: a 7-column grid from 768px up, and a 2-line
+   card below that — a 7-column table at 360px scrolls sideways, which is
+   exactly the HYP-399 B1 defect. No fixed width anywhere: every cell wraps. */
+.model-catalogue {
+  margin-top: var(--sp-3);
+  border: var(--hair) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.model-catalogue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--paper-2);
+  border-bottom: var(--hair) solid var(--rule);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+/* The count line is the honest "hiển thị N/M" — it must never be clipped. */
+.model-catalogue-head .footnote {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-table {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.model-table-head,
+.model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1fr)
+    minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.4fr);
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  align-items: start;
+}
+
+/* Grid and flex items default to `min-width: auto`, so a long `vendor/model`
+   id pushes its track wider than the container and `overflow-x: hidden` above
+   then CLIPS the last column (caught on a 1440/768 screenshot, HYP-400). Every
+   child gets `min-width: 0` so the track keeps its share and the text wraps. */
+.model-table-head > span,
+.model-row > * {
+  min-width: 0;
+}
+
+.model-table-head {
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  border-bottom: var(--hair) solid var(--rule);
+}
+
+/* Bounded scroll area, like the key pool: 50 rows must not push the Save
+   button off the alias form. */
+.model-rows {
+  max-height: 420px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.model-row + .model-row {
+  border-top: var(--hair) solid var(--rule);
+}
+
+.model-row:hover {
+  background: var(--paper-2);
+}
+
+.model-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+/* The id is the button that fills `#upstream_model`: monospace, no chrome.
+   `white-space: normal` is load-bearing: the global `button { white-space:
+   nowrap }` (app.css:1643) made a long `vendor/model:free` id one unbreakable
+   line, so it overflowed its grid track by up to 70px and `overflow-x: hidden`
+   on `.model-rows` clipped it (measured on 1440/768 screenshots, HYP-400). */
+.model-pick {
+  min-width: 0;
+  min-height: 0;
+  white-space: normal;
+  padding: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.model-pick:hover,
+.model-pick:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* On the provider panel the id is not a button — no `#upstream_model` exists
+   there to fill (CTO D2 of HYP-400). Keep the mono/weight so the two mounts read
+   the same, but drop every affordance that suggested a click: pointer cursor,
+   hover colour, underline. */
+.model-pick.is-static {
+  cursor: text;
+  color: var(--ink);
+}
+
+.model-pick.is-static:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.model-name {
+  min-width: 0;
+  white-space: normal;
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.model-badge {
+  font-size: var(--fs-11);
+  padding: 0 4px;
+}
+
+.model-cell {
+  min-width: 0;
+  white-space: normal;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.model-cell.num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.model-cell.mono {
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+}
+
+.model-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+}
+
+.model-catalogue > .footnote {
+  padding: var(--sp-2) var(--sp-3);
+  border-top: var(--hair) solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+/* < 768px: one card per model, two lines. Line 1 = id + name + badges,
+   line 2 = context · out · in/out/cached · modality, each labelled because a
+   bare number in a stacked list has no column header above it.
+   The 768px cut-off is the CTO's ruling (`multica` thread "Đo đơn vị"): a table
+   from 768px up. It only became true once the cells could shrink — forced at a
+   768px viewport with `min-width: 0` in place, the 7 tracks draw 0 clipped
+   cells and rows grow to at most 67px, so nothing needed a wider breakpoint. */
+@media (max-width: 767px) {
+  .model-table-head {
+    display: none;
+  }
+
+  .model-rows {
+    max-height: none;
+  }
+
+  .model-row {
+    display: block;
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  /* Line 2: `Context: 1 050 000 · Output tối đa: 128 000 · …`. The label comes
+     from the cell itself — a stacked list has no column header to borrow. */
+  .model-cell {
+    display: inline;
+    font-size: var(--fs-11);
+  }
+
+  .model-cell::before {
+    content: attr(data-label) ": ";
+    color: var(--ink-3);
+  }
+
+  .model-cell + .model-cell::before {
+    content: " · " attr(data-label) ": ";
+  }
+
+  .model-row .model-id {
+    margin-bottom: 2px;
+  }
 }
 
 /* <dialog> confirm — the proposed replacement for onsubmit="confirm()".

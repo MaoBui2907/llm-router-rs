@@ -72,6 +72,7 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | POST | `/providers/:id` | cập nhật |
 | POST | `/providers/:id/toggle` | bật/tắt |
 | POST | `/providers/:id/test` | gọi `GET {base_url}/models`; `auth_kind='bearer'` thì gửi `Authorization: Bearer`, **`'none'` thì gọi không auth** → `ok/unauthorized/unreachable/timeout` (không trả key, **không** gọi `POST /chat/completions`). Vì OpenRouter/Command Code trả `/models` 200 **không cần key**, `bearer` cần **hai** request (không auth rồi có auth) để phân biệt — ma trận ở `docs/providers.md` §4.4 |
+| GET | `/providers/:id/models` | fragment HTML (htmx target) liệt kê model gọi được qua `/chat/completions`, kèm context · output tối đa · giá in/out/cached (micro-USD/1M) · modality · badge `free`/`biến động`. Query: `?free=1` lọc **server-side** chỉ model có `pricing.prompt == 0 && pricing.completion == 0`; `?page=N` phân trang 50 dòng/trang (dòng đếm luôn ghi `hiển thị N/M`, không cắt âm thầm). Header `x-provider-models-result` = `ok/unauthorized/unreachable/timeout` như `/test`; response không bao giờ chứa key. Dùng chung cho panel ở `/providers/:id` và vùng gợi ý ở form alias — xem `docs/providers.md` §3 |
 | POST | `/providers/:id/archive` | archive (không xoá) |
 | GET | `/models` | danh sách alias + giá + provider |
 | GET | `/models/new`, `POST /models` | tạo alias (alias, provider, upstream model, 3 giá micro-USD/1M) |
