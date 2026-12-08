@@ -1,7 +1,7 @@
 # Schema dữ liệu — SQLite (WAL)
 
 Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`,
-`0003_provider_keys.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
+`0003_provider_keys.sql`, `0004_provider_preset_merge.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
 cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
 > **Đã migrate ở `0003` (T8/HYP-354).** Provider sở hữu **nhiều** upstream key (`provider_key`) và alias
@@ -75,12 +75,44 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `key_strategy` | TEXT NOT NULL DEFAULT `'fill_first'` | `'fill_first'` (key live nhỏ nhất `(priority, id)`) hoặc `'round_robin'` (key `last_used_at` cũ nhất). `docs/routing.md §4` |
 | `key_sticky_limit` | INTEGER NOT NULL DEFAULT `3` | `round_robin` giữ key vừa dùng bao nhiêu lần liên tiếp; `CHECK BETWEEN 1 AND 100` |
 | `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
+| `preset_slug` | TEXT NULL | **`0004`**. Slug preset mà row này đại diện (`deepseek`, `openrouter`, `commandcode`, `ollama`) — khớp theo `name` **hoặc** `base_url`. `NULL` = upstream tự nhập ngoài preset (đường `/providers/new` vẫn dùng, nhiều row cùng lúc được). Ghi lúc create/update bằng `providers::preset_slug_for`, nên cột không bao giờ lệch với `base_url` |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
 | `created_at`, `updated_at` | INTEGER | |
 
-Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`.
+Index: `ux_provider_name_live(name) WHERE archived_at IS NULL`; `ix_provider_live_enabled(enabled) WHERE archived_at IS NULL`;
+`ux_provider_preset_live(preset_slug) WHERE preset_slug IS NOT NULL AND archived_at IS NULL` (**`0004`**).
 Vì sao partial unique: cho phép tạo lại provider trùng tên sau khi archive, nhưng không cho 2 bản live trùng tên.
+`ux_provider_preset_live` chặn đúng lỗi mà stage 1 (HYP-405) chỉ sửa được ở tầng UI: trước đây "Thêm provider"
+hai lần cho cùng một upstream tạo **2 row** (tên khác nhau nên `ux_provider_name_live` không bắt), và grid
+chỉ hiện row id nhỏ nhất — row còn lại mồ côi dù alias/usage vẫn trỏ vào. Từ `0004` mỗi preset có tối đa
+**một** row live ở tầng DB.
+
+### 3.1 Gộp row trùng preset (`0004`)
+
+Migration `0004_provider_preset_merge.sql` chạy một lần (forward-only, như `0001`–`0003`) và làm:
+
+1. Thêm `preset_slug`, backfill cho row **live** khớp `name` hoặc `base_url` của 4 preset.
+2. Row giữ = `MIN(id)` của preset; các row còn lại bị **archive**, `name` đổi thành
+   `merged-<drop id>-to-<keep id>` (nhường `ux_provider_name_live`, và là dấu để bước reconcile tìm lại).
+3. Re-point `provider_key`, `model_alias_target`, `model_alias.provider_id`, `usage_log.provider_id` sang
+   row giữ. **Không** hard delete bảng nào; `usage_log` giữ nguyên số dòng, `provider_key_id`, cost và
+   snapshot `provider_name`.
+4. Dedupe trước khi re-point để không đụng `ux_provider_key_fingerprint` / `ux_mat_triple`: key trùng
+   credential và target trùng `(alias, provider, model)` bị **archive**, giữ id nhỏ nhất.
+5. Đặt lại `auth_kind` của row giữ theo pool key còn live (B1), và của row bị gộp sau khi archive.
+
+`0004` **không** re-seal được ciphertext (migration SQL thuần, không có master key). Việc đó nằm ở
+`src/db/reconcile.rs`, chạy trong `AppState::bootstrap_with` **sau** migrate và **trước** khi nhận request:
+
+| Kiểu ciphertext | Trước | Sau reconcile |
+|---|---|---|
+| `provider_key.aad_kind='provider_uid'` (hàng backfill `0003`, key tạo qua `promote_none_to_bearer`) | bind vào uid provider cũ | re-seal sang `aad_kind='provider_key_uid'`, bind chính `provider_key.uid` — uid riêng của hàng, **không bao giờ** biến mất, nên lần gộp sau không phá lại |
+| `provider.extra_headers_json` của row bị gộp | AAD `<uid row bị gộp>\|header:<tên>` | chép sang row giữ, seal bằng uid row giữ; **tên trùng** thì giữ của row giữ, chỉ log **tên** header bị bỏ (không log giá trị); bộ cũ của row archive đặt `{}` để boot 2 không chép lại |
+
+Không mở được key nào ⇒ **boot fail-fast** (`ReconcileError::UndecryptableKey`, nêu `key_id` + `provider_id`,
+không có plaintext/ciphertext), thay vì chạy với ciphertext chết rồi 401 mọi request. Boot lần 2 là no-op
+(không còn key `provider_uid`, không còn row `merged-…`).
 
 **Provider không cần auth (Ollama, LM Studio, vLLM local):** `auth_kind='none'` và **không có hàng
 `provider_key`** nào. Proxy chỉ thêm `Authorization` khi `auth_kind='bearer'`; `test connectivity` cũng vậy.
@@ -352,28 +384,38 @@ Vì sao 9 chứ không phải 8 như spec §7.3: SQLite không có trigger `FOR 
 `provider_key_keep_one_live` phải tách thành `_upd` + `_del` mới chặn được cả hai đường. Nội dung
 bảo vệ không đổi.
 
-### 10.2 Snapshot trước `0003` — đường lùi bắt buộc
+### 10.2 Snapshot trước `0003` và `0004` — đường lùi bắt buộc
 
 `0003` **di chuyển dữ liệu** (key rời `provider` sang `provider_key`, rồi `provider.api_key_*` bị xoá
 về rỗng) nên nó là migration đầu tiên mà **rollback không thể chỉ là đổi image**: binary cũ đọc
 `api_key_cipher = ''` và boot fail bằng `migration 3 was previously applied but is missing in the
 resolved migrations`.
 
-Vì vậy trước khi áp `0003` app tự chạy `VACUUM INTO` (`src/db/mod.rs`,
-`SNAPSHOT_MIGRATIONS = [3]`) tạo:
+`0004` cùng loại: nó gộp row `provider` và re-point mọi bảng con, nên cũng không có đường "chỉ đổi image".
+
+Vì vậy trước khi áp một migration đang chờ trong `SNAPSHOT_MIGRATIONS` (`src/db/mod.rs`,
+hiện là `[3, 4]`) app tự chạy `VACUUM INTO` tạo:
 
 ```
 <db_dir>/backup/pre-migrate-0003-<YYYYMMDDTHHMMSS>.db      # container: /data/backup/…
+<db_dir>/backup/pre-migrate-0004-<YYYYMMDDTHHMMSS>.db      # cùng lần boot đó, nếu cả hai đang chờ
 ```
 
-- Chỉ tạo khi `0003` **đang chờ** áp: volume mới tinh (chưa có `_sqlx_migrations`) bỏ qua, DB đã
+- Chỉ tạo khi migration đó **đang chờ** áp: volume mới tinh (chưa có `_sqlx_migrations`) bỏ qua, DB đã
   migrate boot lại cũng bỏ qua. Một lần migrate = một file.
-- Giữ **2** bản gần nhất của `0003` (`SNAPSHOTS_KEPT`); bản cũ hơn bị xoá khi tạo bản mới.
+- Giữ **2** bản gần nhất của **mỗi** version (`SNAPSHOTS_KEPT`); bản cũ hơn bị xoá khi tạo bản mới.
 - Ghi snapshot fail ⇒ **dừng boot**, không migrate: thà không chạy còn hơn chạy mà không có đường lùi.
 - `VACUUM INTO` là cách copy nhất quán duy nhất khi DB đang chạy WAL (copy file thường mất WAL).
 
-Đường lùi: `docker compose down` → chép `pre-migrate-0003-<ts>.db` đè `data/router.db` (xoá kèm
-`router.db-wal` / `router.db-shm`) → chạy image `sha-*` cũ. Bản snapshot là dữ liệu **trước** `0003`,
-nên key cũ giải mã được bằng binary cũ; mọi thay đổi phát sinh sau lần migrate đó mất. Không có
+Đường lùi: `docker compose down` → chép `pre-migrate-<version>-<ts>.db` đè `data/router.db` (xoá kèm
+`router.db-wal` / `router.db-shm`) → chạy image `sha-*` cũ. Bản snapshot là dữ liệu **trước** migration
+đó, nên key cũ giải mã được bằng binary cũ; mọi thay đổi phát sinh sau lần migrate đó mất. Không có
 down-migration (`docs/routing.md §7.4`). Lệnh cụ thể: `README.md` → *Rollback*.
+
+Với `0004` cụ thể: snapshot `pre-migrate-0004-*` là DB **trước** khi gộp, tức còn đủ 2 row `openrouter`
+với tên cũ và mọi key/alias/usage nguyên trạng (đã kiểm: `tests/migrations_0004.rs`,
+`a_pre_migration_snapshot_restores_the_exact_previous_state`). Restore xong phải chạy image cũ, **không**
+phải image mới — image mới sẽ áp lại `0004` ngay khi boot. Giới hạn: request phục vụ trong khoảng
+từ lúc snapshot tới lúc restore **mất** (kể cả `usage_log` và quota đã settle của chúng); muốn giữ thì
+export `/usage` CSV trước khi restore, cách đó chỉ cứu được log, không cứu quota.
 

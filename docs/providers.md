@@ -21,6 +21,10 @@ Preset = **giá trị điền sẵn cho form tạo provider**, không phải pro
 - Admin sửa được mọi trường sau khi chọn preset; tạo provider **không** có trong danh sách này vẫn
   phải chạy (test bắt buộc — T2.12).
 - Preset **không chứa key** và không chứa giá hard-code (xem §5).
+- Từ `0004`, mỗi preset cũng là **một ô trong grid cố định** và **một slot duy nhất trong DB**
+  (`provider.preset_slug` unique khi live — §2a). Vẫn **không** có nhánh code nào rẽ theo tên preset ở
+  tầng proxy/routing: preset quyết định *cột dữ liệu nào được điền sẵn*, không quyết định upstream nào
+  phục vụ request (guard `tests/presets.rs::no_preset_awareness_outside_the_admin_form`).
 
 Preset **không** quyết định provider có auth hay không — điều đó do `provider.auth_kind` quyết định
 (§4.1). Preset `ollama` điền sẵn `auth_kind='none'`; nếu admin đổi sang `bearer` và nhập key thì
@@ -50,6 +54,30 @@ thiếu đoạn đó thì mọi request trả 404.
 | `GET https://api.commandcode.ai/provider/v1/models` | `200`, 107 model | `/models` công khai; base_url **phải** gồm `/provider/v1` |
 | `POST https://api.commandcode.ai/provider/v1/chat/completions` | `401` | Chat cần `Bearer` (Provider plan) |
 | `GET https://ollama.com/v1/models` | `200` | Ollama Cloud (có key) dùng `https://ollama.com/v1` |
+
+## 2a. Một preset = **một** provider; key nằm bên trong (`0004`)
+
+Mô hình đúng: **provider là tầng kết nối, key là nhiều hàng bên trong nó**. Trước đây form "Thêm
+provider" tạo một row mỗi lần bấm lưu, nên 2 key OpenRouter thành 2 row ⇒ 2 card (grid stage 1, HYP-405),
+và `ux_provider_name_live` không chặn được vì hai row có tên khác nhau (`openrouter`, `openrouter-2`).
+
+Từ migration `0004` (`docs/schema.md §3, §3.1`):
+
+- `provider.preset_slug` nhận diện row thuộc preset nào — khớp theo `name` **hoặc** `base_url`, vì
+  "cùng một upstream" nghĩa là cùng `base_url` chứ không phải cùng tên. Ghi lúc create/update nên không
+  lệch được (`providers::preset_slug_for`).
+- `ux_provider_preset_live` bảo đảm **tối đa một row live cho mỗi preset**. Thêm key thứ 2, thứ 3…
+  cho OpenRouter là thêm hàng vào `provider_key` của **cùng** row đó — không tạo row mới.
+- Dữ liệu cũ có 2 row cùng upstream được **gộp tự động** khi boot: row id nhỏ nhất giữ lại, row kia
+  archive (không xoá) và mọi `provider_key` / alias / `usage_log` được re-point, key được re-seal
+  (`src/db/reconcile.rs`). Không mất key, không mất dòng usage, không đứt `usage_log.provider_key_id`.
+- `preset_slug = NULL` = **upstream tự nhập ngoài preset** (vLLM, LM Studio, gateway nội bộ…). Đường
+  `/providers/new` vẫn tồn tại cho việc này và nhiều row NULL cùng lúc là hợp lệ — ràng buộc unique chỉ
+  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; bốn preset đã có card cố định.
+
+Hệ quả cho vận hành: muốn dùng 2 tài khoản OpenRouter, **không** tạo provider thứ hai — mở card
+OpenRouter và thêm key thứ hai vào pool (`/providers` → card → dialog → "Thêm key"). Hai key đó chia sẻ
+`key_strategy` của provider (`docs/routing.md §4`), đúng ý "nhiều key, một kết nối".
 
 ## 3. Model gợi ý
 
