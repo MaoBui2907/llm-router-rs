@@ -224,3 +224,61 @@ Engineer.
 Gom bằng chứng T8–T11, mở PR (title chứa `HYP-352`), mô tả: phạm vi, file chính, bảng AC ↔ bằng chứng,
 kế hoạch rollback (`docs/routing.md §7.4`), rủi ro (§12), hướng dẫn reviewer thử failover bằng wiremock,
 đề nghị CEO merge.
+
+---
+
+# Luật bằng chứng: local vs CI (HYP-401)
+
+Đo được: run Engineer HYP-398 mất **115 phút**, trong đó **83 phút là chờ** (3 vòng
+`for i in $(seq 1 60); sleep 20` = 50 phút, 2 vòng `gh pr checks --watch` = 28 phút) và ~36 phút
+cargo thật. Phần lớn thời gian đó không tạo ra bằng chứng nào mới — nó chỉ lặp lại việc CI đã làm,
+trên một máy chậm hơn, không có cache ấm, và **không** phải thứ reviewer tin.
+
+Luật dưới đây chia việc kiểm thành hai tầng và nói rõ tầng nào là bằng chứng.
+
+## 1. Local — chỉ những gì nhanh và bắt lỗi ngay
+
+Bắt buộc trước khi push:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --test <file-bị-ảnh-hưởng>     # đúng file integration test liên quan
+```
+
+- **`fmt` + `clippy` luôn chạy đủ** — hai lệnh này tính bằng giây tới ~2 phút và là gate thật
+  (`-D warnings`). Không có lý do gì để CI phát hiện một warning mà local đã thấy.
+- **Test local chạy đúng file bị ảnh hưởng**, không chạy cả bộ: sửa `src/admin/providers.rs` thì
+  `cargo test --test providers --test provider_keys`; sửa proxy thì `--test proxy --test streaming`.
+- **Không build `--release` local để "verify"**: profile đó không phải thứ PR ship. `cd.yml` build
+  đúng Dockerfile, đó mới là phép kiểm compile release.
+- **Không `docker compose up` để tự verify** trước khi bàn giao: image được build sau merge, bước
+  kiểm tay nằm trong [`docs/ci.md § Lớp kiểm đã bỏ`](ci.md) và chạy sau deploy.
+
+## 2. CI — toàn bộ bộ test, và là bằng chứng duy nhất được tính
+
+- `cargo test --all-targets` (369 test / 25 file integration + unit) chạy **chỉ trên CI**. Máy
+  runner ấm cache làm việc này nhanh hơn và song song với các job khác; chạy lại local chỉ tốn
+  thời gian run mà không thêm thông tin.
+- **Bằng chứng bàn giao = URL CI xanh cho đúng head SHA**, không phải log local. Một comment
+  "test local pass" không được tính là AC đạt, vì nó không chứng minh được commit nào đã được kiểm.
+- Nếu CI đỏ: đọc log job, sửa, push — **không** chạy lại toàn bộ suite local để đoán.
+
+## 3. Chờ CI bằng wakeup, không bằng `sleep`
+
+**Cấm** trong foreground: `gh pr checks --watch`, `gh run watch`, `for … sleep`, `until … sleep`.
+Đó chính là 78 phút trong run HYP-398, và mọi tool call kiểu này đều có nguy cơ treo tới khi
+watchdog cắt run (xem mục chống treo run trong `AGENTS.md`).
+
+Đúng: push xong thì **kết thúc turn**, để platform đánh thức lại khi CI xong:
+
+```bash
+multica issue wakeup create <issue-id> --until-pr checks --expires-in 6h
+```
+
+Điều kiện `--until-pr checks` cần PR đã được **link vào issue** (title/body chứa mã issue, hoặc
+`multica issue pull-requests link <issue-id> <pr-url>`). Run sau đọc kết quả CI và báo PASS/FAIL —
+đó là run có bằng chứng, không phải run push.
+
+Ngoại lệ duy nhất: khi comment/AC **yêu cầu rõ** kết quả CI trong cùng turn, gom thành **một**
+lệnh blocking (`gh pr checks <pr> --watch`) thay vì nhiều vòng poll.
