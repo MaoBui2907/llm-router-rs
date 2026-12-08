@@ -1,4 +1,4 @@
-# Provider presets — OpenRouter, DeepSeek, Command Code, Ollama
+# Provider presets — OpenRouter, DeepSeek, Command Code, Ollama, Verathos
 
 Nguồn chuẩn cho preset provider ở T2 (`docs/tasks.md` §T2, AC T2.12–T2.16). Mọi con số dưới đây được
 kiểm bằng request thật ngày **02/12/2026**; phần giá là dữ liệu của nhà cung cấp, **không** phải hằng
@@ -11,7 +11,7 @@ Preset = **giá trị điền sẵn cho form tạo provider**, không phải pro
 - Chỉ là dữ liệu UI (`base_url` mặc định, tên hiển thị, gợi ý model, header gợi ý).
 - **Không** tạo row nào cho tới khi admin bấm lưu **hoặc bật switch trên card của preset đó**
   (`POST /providers/preset/{slug}/enable`, HYP-405 — row được dựng lười từ đúng dữ liệu preset ở
-  trên, không phải một preset ẩn thứ hai). Một install mới có 0 row nhưng vẫn có đủ 4 card.
+  trên, không phải một preset ẩn thứ hai). Một install mới có 0 row nhưng vẫn có đủ 5 card.
 - **Không** có nhánh code nào rẽ theo tên preset ở tầng proxy/routing
   (`if preset == "ollama"` ở tầng proxy/routing là lỗi review). Ánh xạ row ↔ preset chỉ để dựng
   card: `provider.name == Preset.slug`, chấm hết (`preset_slug_of_name()` trong
@@ -30,18 +30,37 @@ Preset **không** quyết định provider có auth hay không — điều đó 
 (§4.1). Preset `ollama` điền sẵn `auth_kind='none'`; nếu admin đổi sang `bearer` và nhập key thì
 provider đó **có** auth như mọi provider khác — đúng ý người dùng, không phải lỗi.
 
-## 2. Bốn preset
+## 2. Năm preset
 
-| preset | display_name | `base_url` | `auth_kind` mặc định | header phụ | model gợi ý (§3) | nguồn giá |
-|---|---|---|---|---|---|---|
-| `deepseek` *(mặc định)* | DeepSeek API | `https://api.deepseek.com/v1` | `bearer` | — | `deepseek-flash`, `deepseek-v4-pro` | docs DeepSeek (peak/off-peak) |
-| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
-| `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
-| `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | — | admin tự nhập | tự host → giá 0 |
+| preset | display_name | `base_url` | `auth_kind` mặc định | capability (`0005`) | header phụ | model gợi ý (§3) | nguồn giá |
+|---|---|---|---|---|---|---|---|
+| `deepseek` *(mặc định)* | DeepSeek API | `https://api.deepseek.com/v1` | `bearer` | `llm` | — | `deepseek-flash`, `deepseek-v4-pro` | docs DeepSeek (peak/off-peak) |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `llm` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
+| `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
+| `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
+| `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
 
-Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); ba preset
-còn lại nằm trong cùng dropdown, không tự tạo gì. Base URL Command Code **phải** gồm `/provider/v1` —
-thiếu đoạn đó thì mọi request trả 404.
+Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); bốn preset
+còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
+`0005`): bốn preset LLM là `llm`, `verathos` là `decision` — form tạo provider tick sẵn ô tương ứng, và row
+dựng lười từ switch trên card ghi đúng capability của preset đó. **Mọi** `base_url` của preset phải gồm đoạn
+version của nó (`/v1`, `/api/v1`, `/provider/v1`): không chỗ nào trong code ghép `/v1` hộ, mọi consumer
+(`Preset::models_url()`, probe "Test kết nối", panel gợi ý model, probe từng key, và stage 2 với `/systemone`)
+nối thẳng vào `base_url`. Thiếu đoạn đó thì mọi request trả 404 — Command Code cần `/provider/v1`, Verathos
+cần `/v1`.
+
+**Verathos (`0005`, HYP-412).** Provider **chỉ decision**: nó phục vụ System One
+(`POST /v1/systemone`) và **không** nói `/chat/completions`, nên `supports_llm = 0`,
+`supports_decision = 1` — bật ô LLM cho nó chỉ tạo ra alias LLM mà upstream chắc chắn 404. Base URL
+**gồm** `/v1` — theo đúng quy ước chung ở trên: System One là `https://api.verathos.ai/v1/systemone`,
+catalogue là `https://api.verathos.ai/v1/models` (`Preset::models_url()` ghép `/models` vào `base_url`).
+Đo trên dịch vụ thật (02/12/2026, không cần key): `/v1/models` → 200, `/models` → 404, `POST /v1/systemone`
+→ 401 (endpoint tồn tại, cần auth), `POST /systemone` → 404 — nên `base_url` thiếu `/v1` sẽ khiến card của
+một provider khoẻ mạnh hiện "không tới được upstream" và biến probe/model panel thành 404.
+`GET /v1/models` của Verathos **không cần key**, nên model hint ở đây là dữ liệu thật, không phải phỏng
+đoán (`https://verathos.ai/docs/api.md`). Auth: `Authorization:
+Bearer <key>` như các provider khác. Nó vẫn là **một card** trong grid, toggle/key pool y như preset
+khác — capability là badge, không phải loại card hay luồng "thêm provider" thứ hai.
 
 ### Bằng chứng (02/12/2026, không dùng key thật)
 
@@ -82,7 +101,7 @@ Từ migration `0004` (`docs/schema.md §3, §3.1`):
   (`src/db/reconcile.rs`). Không mất key, không mất dòng usage, không đứt `usage_log.provider_key_id`.
 - `preset_slug = NULL` = **upstream tự nhập ngoài preset** (vLLM, LM Studio, gateway nội bộ…). Đường
   `/providers/new` vẫn tồn tại cho việc này và nhiều row NULL cùng lúc là hợp lệ — ràng buộc unique chỉ
-  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; bốn preset đã có card cố định, nên
+  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; năm preset đã có card cố định, nên
   dùng nó cho một preset đã cấu hình là 400 (`create`), không phải một row thứ hai.
 
 Hệ quả cho vận hành: muốn dùng 2 tài khoản OpenRouter, **không** tạo provider thứ hai — mở card
@@ -276,7 +295,7 @@ off-peak. Không thêm bảng giá theo giờ trong MVP.
 
 ## 6. Ánh xạ sang AC
 
-- **T2.12** — preset chỉ là giá trị điền sẵn: 4 preset điền `base_url` + `auth_kind` + model gợi ý
+- **T2.12** — preset chỉ là giá trị điền sẵn: 5 preset điền `base_url` + `auth_kind` + capability + model gợi ý
   (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.
 - **T2.13** — bảng validate `base_url` §4.2 (11 dòng assert, gồm `400`, cờ env, `*.localhost` theo RFC 6761, `host.docker.internal` đúng tên).
 - **T2.14** — `test connectivity` theo ma trận §4.4 (phân biệt `ok` thật vs `/models` công khai).

@@ -430,7 +430,7 @@ fn encode(value: &str) -> String {
 pub async fn provider_row(state: &AppState, name: &str) -> ProviderSnapshot {
     sqlx::query_as::<_, ProviderSnapshot>(
         "SELECT id, uid, auth_kind, api_key_cipher, api_key_last4, api_key_fingerprint, \
-                extra_headers_json, enabled, archived_at \
+                extra_headers_json, enabled, archived_at, supports_llm, supports_decision \
            FROM provider WHERE name = ?1 ORDER BY id DESC LIMIT 1",
     )
     .bind(name)
@@ -455,6 +455,10 @@ pub struct ProviderSnapshot {
     pub extra_headers_json: String,
     pub enabled: i64,
     pub archived_at: Option<i64>,
+    /// `0005`: which plane(s) this provider serves. `(1,0)` = LLM only,
+    /// `(0,1)` = decision only, `(1,1)` = both.
+    pub supports_llm: i64,
+    pub supports_decision: i64,
 }
 
 /// One row of a provider's key pool, with the ciphertext, for the at-rest
@@ -686,6 +690,7 @@ impl Harness {
                 "/models",
                 &[
                     ("alias", alias),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id),
                     ("upstream_model", upstream_model),
                     ("price_in", &price_in),

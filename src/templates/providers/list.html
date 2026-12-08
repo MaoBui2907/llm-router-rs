@@ -78,6 +78,12 @@
         <dd class="mono">{{ card.key_summary() }} <span class="provider-card-note">{{ card.auth_label }}</span></dd>
       </div>
       <div>
+        <dt>Mặt phẳng</dt>
+        {#- HYP-412: capability is a badge on the one card, never a second card.
+            `data-capability` is the machine-readable twin of the label. -#}
+        <dd class="mono" data-capability="{{ card.capability_slug() }}">{{ card.capability_label() }}</dd>
+      </div>
+      <div>
         <dt>Alias đang bật</dt>
         <dd class="mono">{{ card.live_aliases }}</dd>
       </div>

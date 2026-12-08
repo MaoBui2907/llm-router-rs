@@ -57,11 +57,18 @@ pub(crate) struct Alias {
     pub(crate) sticky_limit: i64,
 }
 
-/// Resolve `body.model` to a live alias row.
+/// Resolve `body.model` to a live alias row on the **LLM** plane.
 ///
 /// An archived alias is invisible (404, as before). A disabled one is resolved so
 /// the caller can answer `403 provider_disabled` — same status the pre-routing
 /// code gave when the single provider was disabled.
+///
+/// `plane = 'llm'` is not decoration: since `0005` the same name may exist on both
+/// planes (`ux_model_alias_live` is `(alias, plane)`), and `/v1/chat/completions`
+/// must never answer with the decision row. Without the filter, `fetch_optional`
+/// returns whichever row SQLite reaches first — so creating a decision alias named
+/// `flash` would break the LLM alias `flash` that was working a minute earlier.
+/// The decision plane gets its own resolver in HYP-413; this one stays one plane.
 pub(crate) async fn resolve_alias(
     state: &AppState,
     alias: &str,
@@ -71,7 +78,7 @@ pub(crate) async fn resolve_alias(
                 (a.archived_at IS NOT NULL) AS archived, \
                 a.target_strategy, a.sticky_limit \
            FROM model_alias a \
-          WHERE a.alias = ?1 AND a.archived_at IS NULL",
+          WHERE a.alias = ?1 AND a.plane = 'llm' AND a.archived_at IS NULL",
     )
     .bind(alias)
     .fetch_optional(&state.pool)

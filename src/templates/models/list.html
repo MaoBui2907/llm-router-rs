@@ -34,6 +34,7 @@
     <thead>
       <tr>
         <th scope="col">Alias</th>
+        <th scope="col">Mặt phẳng</th>
         <th scope="col">Target đầu tiên</th>
         <th scope="col" class="num">Target<span class="th-unit">số lượng</span></th>
         <th scope="col">Chọn target</th>
@@ -49,6 +50,9 @@
       {% for a in aliases %}
       <tr>
         <td><a class="cell-primary" href="/models/{{ a.id }}">{{ a.alias }}</a></td>
+        {#- Two aliases may share a name on different planes, so the plane is a
+            column, not a tooltip: without it the list is ambiguous. -#}
+        <td><span class="badge neutral" data-plane="{{ a.plane }}">{{ a.plane_display() }}</span></td>
         <td class="mono">{{ a.provider_name }} · {{ a.upstream_model }}</td>
         <td class="num mono">
           {{ a.target_count }}

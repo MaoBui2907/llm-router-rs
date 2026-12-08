@@ -60,7 +60,7 @@ fn select_options(html: &str, name: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_new_form_offers_the_four_presets_with_deepseek_as_default() {
+async fn the_new_form_offers_every_preset_with_deepseek_as_default() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
@@ -69,8 +69,15 @@ async fn the_new_form_offers_the_four_presets_with_deepseek_as_default() {
     let options = select_options(&reply.body, "preset");
     assert_eq!(
         options,
-        vec!["deepseek", "openrouter", "commandcode", "ollama", "custom"],
-        "the dropdown lists the four presets plus an escape hatch"
+        vec![
+            "deepseek",
+            "openrouter",
+            "commandcode",
+            "ollama",
+            "verathos",
+            "custom"
+        ],
+        "the dropdown lists every preset plus an escape hatch"
     );
 
     // Default = DeepSeek, pre-filled, because the project's default is DeepSeek.

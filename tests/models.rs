@@ -55,6 +55,7 @@ async fn create_alias(browser: &mut Browser, csrf: &str, provider_id: i64, alias
             "/models",
             &[
                 ("alias", alias),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -90,6 +91,7 @@ async fn creating_an_alias_stores_the_three_prices_and_renders_them() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -145,6 +147,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
                 "/models",
                 &[
                     ("alias", alias),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id.to_string()),
                     ("upstream_model", "deepseek-chat"),
                     ("price_in", "200000"),
@@ -179,6 +182,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
             &format!("/models/{}", null_alias.id),
             &[
                 ("alias", "ds-null"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "300000"),
@@ -241,6 +245,7 @@ async fn toggle_flips_the_alias_and_the_list_reflects_provider_state() {
             "/models",
             &[
                 ("alias", "ds-pro"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-reasoner"),
                 ("price_in", "550000"),
@@ -295,6 +300,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &deepseek.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -313,6 +319,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &other.to_string()),
                 ("upstream_model", "deepseek/deepseek-chat"),
                 ("price_in", "200000"),
@@ -335,6 +342,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &other.to_string()),
                 ("upstream_model", "deepseek/deepseek-chat"),
                 ("price_in", "250000"),
@@ -373,6 +381,7 @@ async fn alias_requires_a_live_provider() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -410,6 +419,7 @@ async fn out_of_range_prices_are_rejected_by_the_form() {
                 "/models",
                 &[
                     ("alias", "ds-flash"),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id.to_string()),
                     ("upstream_model", "deepseek-chat"),
                     ("price_in", price_in),
@@ -445,6 +455,7 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -479,4 +490,244 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
     assert_eq!(again.status, 404);
+}
+
+// ---------------------------------------------------------------------------
+// HYP-412 AC-2 + AC-4 — alias plane, unique (alias, plane), plane/provider match
+// ---------------------------------------------------------------------------
+
+async fn create_alias_on(
+    browser: &mut Browser,
+    provider_id: i64,
+    alias: &str,
+    plane: &str,
+) -> Reply {
+    let csrf = browser.csrf("/models/new").await;
+    browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", alias),
+                ("plane", plane),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await
+}
+
+/// AC-2: one name may exist once per plane, and only once per plane.
+#[tokio::test]
+async fn the_same_alias_name_is_legal_on_two_planes_but_not_twice_on_one() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let llm = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    // A decision-only provider, created through the form exactly as an admin would.
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "verathos"),
+                ("display_name", "Verathos Decide"),
+                ("base_url", "https://api.verathos.ai/v1"),
+                ("api_key", UPSTREAM_KEY),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "0"),
+                ("supports_decision", "1"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let decision: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'verathos'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+
+    let first = create_alias_on(&mut browser, llm, "flash", "llm").await;
+    assert_eq!(first.status, 302, "{}", first.body);
+    let stored_plane: String =
+        sqlx::query_scalar("SELECT plane FROM model_alias WHERE alias = 'flash'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_plane, "llm", "the plane is stored, not assumed");
+
+    // Same name, other plane: legal (this is what HYP-409 needs).
+    let second = create_alias_on(&mut browser, decision, "flash", "decision").await;
+    assert_eq!(
+        second.status, 302,
+        "the same alias name on the other plane is legal: {}",
+        second.body
+    );
+    let planes: Vec<String> =
+        sqlx::query_scalar("SELECT plane FROM model_alias WHERE alias = 'flash' ORDER BY plane")
+            .fetch_all(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(planes, vec!["decision".to_string(), "llm".to_string()]);
+
+    // Same name, same plane, twice: still refused.
+    let duplicate = create_alias_on(&mut browser, llm, "flash", "llm").await;
+    assert_eq!(duplicate.status, 400, "{}", duplicate.body);
+    assert!(
+        duplicate.body.contains("đã tồn tại"),
+        "the message explains the clash: {}",
+        duplicate.body
+    );
+    let live: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM model_alias WHERE alias = 'flash' AND archived_at IS NULL",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 2, "exactly one live alias per plane");
+
+    // The list shows the plane, otherwise two rows would look identical.
+    let page = browser.get("/models").await;
+    assert!(
+        page.body.contains("data-plane=\"decision\"") && page.body.contains("data-plane=\"llm\""),
+        "the list distinguishes the two planes: {}",
+        page.body
+    );
+}
+
+/// AC-4: the alias plane and the provider capability must agree — both directions,
+/// with a 400 that names both sides, and nothing written.
+#[tokio::test]
+async fn an_alias_plane_must_match_what_the_provider_serves() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let llm = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/providers/new").await;
+    let reply = browser
+        .post_form(
+            "/providers",
+            &[
+                ("name", "verathos"),
+                ("display_name", "Verathos Decide"),
+                ("base_url", "https://api.verathos.ai/v1"),
+                ("api_key", UPSTREAM_KEY),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "0"),
+                ("supports_decision", "1"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let decision: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'verathos'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+
+    // LLM alias → decision-only provider: refused.
+    let wrong = create_alias_on(&mut browser, decision, "flash", "llm").await;
+    assert_eq!(wrong.status, 400, "{}", wrong.body);
+    assert!(
+        wrong.body.contains("Verathos Decide") || wrong.body.contains("verathos"),
+        "the message names the provider: {}",
+        wrong.body
+    );
+    assert!(
+        wrong.body.contains("Decision"),
+        "and the plane it does serve: {}",
+        wrong.body
+    );
+
+    // Decision alias → LLM-only provider: refused the other way round.
+    let wrong = create_alias_on(&mut browser, llm, "flash", "decision").await;
+    assert_eq!(wrong.status, 400, "{}", wrong.body);
+    assert!(
+        wrong.body.contains("LLM"),
+        "the message names what the provider does serve: {}",
+        wrong.body
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "a mismatched alias is never half-created");
+
+    // The matching pairs both work.
+    assert_eq!(
+        create_alias_on(&mut browser, llm, "chat", "llm")
+            .await
+            .status,
+        302
+    );
+    assert_eq!(
+        create_alias_on(&mut browser, decision, "decide", "decision")
+            .await
+            .status,
+        302
+    );
+
+    // Adding a target on the wrong plane to an existing alias is refused too.
+    let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'chat'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let added = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets"),
+            &[
+                ("provider_id", &decision.to_string()),
+                ("upstream_model", "d3-mini"),
+                ("price_in", "100000"),
+                ("price_out", "400000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        added.status, 400,
+        "a second target must serve the alias's plane: {}",
+        added.body
+    );
+}
+
+/// A missing plane on create is a 400, not a silent default — an alias on the
+/// wrong plane is exactly how live traffic would be pointed at the wrong endpoint.
+#[tokio::test]
+async fn creating_an_alias_without_a_plane_is_refused() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "deepseek").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let reply = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "flash"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("mặt phẳng"),
+        "the error asks for a plane: {}",
+        reply.body
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
 }
