@@ -76,8 +76,9 @@ impl ModelCatalogue {
     /// into a dashboard form, and the cut is stated, never silent.
     pub const PAGE_SIZE: usize = 50;
 
-    /// Rows the current filter matched — `15` for the free filter on today's
-    /// OpenRouter payload, `M` (all callable models) when the filter is off.
+    /// Rows the current filter matched — `15` for the free filter on a
+    /// 472-model upstream payload, `M` (all callable models) when the filter is
+    /// off.
     pub fn matched(&self) -> usize {
         self.rows().len()
     }
@@ -336,7 +337,6 @@ fn dash(value: &str) -> String {
 #[derive(Template)]
 #[template(path = "providers/models.html")]
 pub struct ModelsTemplate {
-    provider_id: i64,
     /// `false` for any non-`ok` outcome: the fragment then prints the error badge.
     ok: bool,
     outcome: &'static str,
@@ -350,8 +350,17 @@ pub struct ModelsTemplate {
     page: usize,
     pages: usize,
     page_size: usize,
-    prev_page: usize,
-    next_page: usize,
+    /// `true` only where clicking an id can actually fill a field — the alias
+    /// form. The provider panel prints the same fragment with no
+    /// `#upstream_model` on the page, so a button there would advertise a
+    /// "điền model" action that silently does nothing (CTO D2 of HYP-400).
+    pickable: bool,
+    /// Full hrefs, built here so every link keeps the current `free`/`pick`
+    /// state without the template concatenating query strings.
+    toggle_href: String,
+    clear_href: String,
+    prev_href: String,
+    next_href: String,
     rows: Vec<ModelRow>,
 }
 
@@ -363,13 +372,33 @@ pub fn render(
     detail: &str,
     catalogue: &ModelCatalogue,
     page: usize,
+    pickable: bool,
 ) -> Result<String, askama::Error> {
     let ok = outcome == "ok";
     let (page, _start, rows) = catalogue.page(page);
     let matched = catalogue.matched();
     let pages = matched.div_ceil(ModelCatalogue::PAGE_SIZE).max(1);
+    // One place builds every link: `free` and `pick` are independent axes, and a
+    // toggle that dropped `pick` would turn the alias form's buttons back into
+    // text after the first click.
+    let link = |free: bool, page: usize| -> String {
+        let mut query = Vec::new();
+        if free {
+            query.push("free=1".to_string());
+        }
+        if pickable {
+            query.push("pick=1".to_string());
+        }
+        if page > 1 {
+            query.push(format!("page={page}"));
+        }
+        if query.is_empty() {
+            format!("/providers/{provider_id}/models")
+        } else {
+            format!("/providers/{provider_id}/models?{}", query.join("&"))
+        }
+    };
     ModelsTemplate {
-        provider_id,
         ok,
         outcome,
         detail: detail.to_string(),
@@ -380,8 +409,11 @@ pub fn render(
         page,
         pages,
         page_size: ModelCatalogue::PAGE_SIZE,
-        prev_page: page.saturating_sub(1).max(1),
-        next_page: (page + 1).min(pages),
+        pickable,
+        toggle_href: link(!catalogue.free_filter, 1),
+        clear_href: link(false, 1),
+        prev_href: link(catalogue.free_filter, page.saturating_sub(1).max(1)),
+        next_href: link(catalogue.free_filter, (page + 1).min(pages)),
         rows: rows.iter().map(ModelRow::from_info).collect(),
     }
     .render()

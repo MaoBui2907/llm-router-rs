@@ -97,7 +97,7 @@
     </div>
     <div class="form-actions">
       <button type="button" class="button tiny secondary"
-              onclick="var p=document.getElementById('provider_id').value;if(!p){return;}htmx.ajax('GET','/providers/'+encodeURIComponent(p)+'/models',{target:'#model-suggestions',swap:'innerHTML'})">
+              onclick="var p=document.getElementById('provider_id').value;if(!p){return;}htmx.ajax('GET','/providers/'+encodeURIComponent(p)+'/models?pick=1',{target:'#model-suggestions',swap:'innerHTML'})">
         Lấy model gợi ý từ provider
       </button>
       <span class="hint">Liệt kê model mà router gọi được qua <code>/chat/completions</code>, kèm context,

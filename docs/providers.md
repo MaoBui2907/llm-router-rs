@@ -125,7 +125,7 @@ Mỗi dòng in 7 trường, thiếu field thì `—` (**không** bịa `0`):
 
 | Cột | Nguồn trong payload | Quy ước |
 |---|---|---|
-| Model | `id` + `name` | `id` là nút điền vào ô `upstream_model`; `name` in mờ bên cạnh nếu có |
+| Model | `id` + `name` | `id` là **nút** điền vào ô `upstream_model` khi trang có ô đó (form alias, `?pick=1`); ở panel `/providers/{id}` — nơi **không** có `#upstream_model` — `id` in bằng `<span class="model-pick is-static">`, không cursor pointer, không tooltip, không `onclick` chết (CTO D2) |
 | Context | `context_length` | nhóm nghìn bằng thin space |
 | Output tối đa | `top_provider.max_completion_tokens` | 7/471 model hôm nay để `null` → `—` |
 | Giá in / out / cached | `pricing.prompt` / `.completion` / `.input_cache_read` (USD/token) | `× 1e12` → micro-USD/1M, in `2 500 000 (2.5)` = micro-USD + USD/1M |
@@ -136,7 +136,9 @@ Mỗi dòng in 7 trường, thiếu field thì `—` (**không** bịa `0`):
 `scaledown/summarize` có `completion == 0` nhưng `prompt > 0` ⇒ **không** free (có test riêng).
 
 Toggle **Chỉ model free** là query param `?free=1` (server-side), hoạt động cả khi tắt JS/htmx; dòng đếm
-luôn ghi `hiển thị N/M` (M = số model gọi được). 471 model không render một lượt: **50 dòng/trang**,
+luôn ghi `hiển thị N/M` (M = số model gọi được). `free` và `pick` là hai trục độc lập: mọi link trong
+fragment (toggle, `‹ Trang trước`, `Trang sau ›`, "bỏ lọc để xem tất cả") đều giữ `pick=1` — nếu một link
+đánh rơi nó, cú bấm đầu tiên trên form alias sẽ biến toàn bộ nút thành chữ. 471 model không render một lượt: **50 dòng/trang**,
 `?page=N`, quá trang cuối thì kẹp về trang cuối — không cắt âm thầm. Mỗi lần bấm = **một** request tới
 upstream (`PROBE_TIMEOUT` 10 s); **không** cache ở lượt này.
 

@@ -29,8 +29,7 @@
       {% if pages > 1 %}· trang {{ page }}/{{ pages }} ({{ page_size }} model mỗi trang){% endif %}
     </span>
     <a class="button tiny {% if free_filter %}secondary{% endif %}"
-       href="/providers/{{ provider_id }}/models{% if !free_filter %}?free=1{% endif %}"
-       hx-get="/providers/{{ provider_id }}/models{% if !free_filter %}?free=1{% endif %}"
+       href="{{ toggle_href }}" hx-get="{{ toggle_href }}"
        hx-target="closest .model-catalogue" hx-swap="outerHTML"
        role="switch" aria-checked="{% if free_filter %}true{% else %}false{% endif %}">
       {% if free_filter %}Bỏ lọc free{% else %}Chỉ model free{% endif %}
@@ -39,8 +38,7 @@
 
   {% if matched == 0 %}
     <p class="footnote">Không có model free trong danh sách upstream trả về — <a
-       href="/providers/{{ provider_id }}/models"
-       hx-get="/providers/{{ provider_id }}/models"
+       href="{{ clear_href }}" hx-get="{{ clear_href }}"
        hx-target="closest .model-catalogue" hx-swap="outerHTML">bỏ lọc để xem tất cả {{ total }} model</a>.</p>
   {% else %}
     <div class="model-table" role="table" aria-label="Model của provider, lấy từ /models">
@@ -57,9 +55,17 @@
         {% for row in rows %}
           <div class="model-row" role="row" data-model="{{ row.id }}">
             <div class="model-id" role="cell">
-              <button type="button" class="model-pick" data-model="{{ row.id }}"
-                      title="Điền model này vào ô Model upstream"
-                      onclick="var f=document.getElementById('upstream_model');if(f){f.value=this.dataset.model;}">{{ row.id }}</button>
+              {#- A `<button>` only where `#upstream_model` exists (the alias form).
+                  On the provider panel the field is absent, so a button would
+                  lie about itself: tooltip, pointer cursor and tab stop with an
+                  `onclick` that silently no-ops (CTO D2 of HYP-400). -#}
+              {% if pickable %}
+                <button type="button" class="model-pick" data-model="{{ row.id }}"
+                        title="Điền model này vào ô Model upstream"
+                        onclick="var f=document.getElementById('upstream_model');if(f){f.value=this.dataset.model;}">{{ row.id }}</button>
+              {% else %}
+                <span class="model-pick is-static">{{ row.id }}</span>
+              {% endif %}
               {% if !row.name.is_empty() %}<span class="model-name">{{ row.name }}</span>{% endif %}
               {% if row.free %}<span class="badge ok model-badge">free</span>{% endif %}
               {% if row.variable %}<span class="badge warn model-badge">biến động</span>{% endif %}
@@ -80,14 +86,12 @@
     {% if pages > 1 %}
       <div class="model-pager">
         {% if page > 1 %}
-          <a class="button tiny secondary" href="/providers/{{ provider_id }}/models?page={{ prev_page }}{% if free_filter %}&amp;free=1{% endif %}"
-             hx-get="/providers/{{ provider_id }}/models?page={{ prev_page }}{% if free_filter %}&amp;free=1{% endif %}"
+          <a class="button tiny secondary" href="{{ prev_href }}" hx-get="{{ prev_href }}"
              hx-target="closest .model-catalogue" hx-swap="outerHTML">‹ Trang trước</a>
         {% endif %}
         <span class="footnote">trang {{ page }}/{{ pages }}</span>
         {% if page < pages %}
-          <a class="button tiny secondary" href="/providers/{{ provider_id }}/models?page={{ next_page }}{% if free_filter %}&amp;free=1{% endif %}"
-             hx-get="/providers/{{ provider_id }}/models?page={{ next_page }}{% if free_filter %}&amp;free=1{% endif %}"
+          <a class="button tiny secondary" href="{{ next_href }}" hx-get="{{ next_href }}"
              hx-target="closest .model-catalogue" hx-swap="outerHTML">Trang sau ›</a>
         {% endif %}
       </div>

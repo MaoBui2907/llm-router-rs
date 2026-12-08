@@ -2368,6 +2368,20 @@ progress.quota-bar.danger::-moz-progress-bar {
   text-decoration: underline;
 }
 
+/* On the provider panel the id is not a button — no `#upstream_model` exists
+   there to fill (CTO D2 of HYP-400). Keep the mono/weight so the two mounts read
+   the same, but drop every affordance that suggested a click: pointer cursor,
+   hover colour, underline. */
+.model-pick.is-static {
+  cursor: text;
+  color: var(--ink);
+}
+
+.model-pick.is-static:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
 .model-name {
   min-width: 0;
   white-space: normal;

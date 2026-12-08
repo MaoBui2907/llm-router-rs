@@ -235,13 +235,7 @@ fn no_preset_awareness_outside_the_admin_form() {
                 // for T2.12 is that no *routing/proxy* branch exists, and none
                 // does: the reconcile pass only decides which uid a ciphertext
                 // was sealed with, never which upstream serves a request.
-                // `admin/provider_models.rs` (HYP-400) is the second
-                // deliberate exception: it names upstream model ids while
-                // explaining *why* "free" is read from `pricing` and not from
-                // the `:free` name suffix. It reads one `/models` payload and
-                // never branches on which upstream answered.
                 if rel == "admin/providers.rs"
-                    || rel == "admin/provider_models.rs"
                     || rel == "db/reconcile.rs"
                     || rel.starts_with("templates")
                 {

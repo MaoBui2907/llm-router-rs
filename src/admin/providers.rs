@@ -2075,6 +2075,13 @@ async fn model_suggestions(
         .get("page")
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(1);
+    // The same fragment feeds two mounts. Only the alias form has an
+    // `#upstream_model` field to fill, so only there may a model id render as a
+    // button; the provider panel asks for `?pick=1` never (CTO D2 of HYP-400).
+    let pickable = query
+        .get("pick")
+        .map(|value| matches!(value.trim(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
     let report = fetch_models(&state, &row, free_filter).await;
 
     let html = crate::admin::provider_models::render(
@@ -2083,6 +2090,7 @@ async fn model_suggestions(
         &report.detail,
         &report.catalogue,
         page,
+        pickable,
     )
     .map_err(AdminError::from)?;
 

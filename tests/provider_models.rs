@@ -604,3 +604,168 @@ async fn the_catalogue_layout_lets_every_cell_shrink_and_wrap() {
         "and not at an invented, higher breakpoint"
     );
 }
+
+/// CTO D2 of HYP-400. The fragment has two mount points: the alias form has an
+/// `#upstream_model` input to fill, the provider panel does not. The old markup
+/// rendered a `<button class="model-pick">` with
+/// `onclick="…getElementById('upstream_model')…"` in **both**, so on the provider
+/// panel — the primary surface of AC-1 — the control advertised "Điền model này
+/// vào ô Model upstream" in its tooltip, drew a pointer cursor and took a tab
+/// stop, then silently did nothing. Assert both halves, and that the toggle
+/// keeps the flag so a click cannot turn the buttons back into text.
+#[tokio::test]
+async fn a_model_id_is_clickable_only_where_the_field_it_fills_exists() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_fixture(&harness, &mut browser, "openrouter").await;
+
+    // The provider page itself has no `#upstream_model` — that is the premise.
+    let panel = browser.get(&format!("/providers/{id}")).await;
+    assert!(
+        !panel.body.contains("id=\"upstream_model\""),
+        "premise: the provider form has no upstream_model field: {}",
+        panel.body
+    );
+
+    // Provider panel (no `pick`): plain text, no affordance, no dead onclick.
+    let plain = browser.get(&format!("/providers/{id}/models")).await.body;
+    let plain_rows = rows_slice(&plain);
+    assert!(
+        !plain_rows.contains("<button"),
+        "the provider panel must not render a button that fills nothing: {plain_rows}"
+    );
+    assert!(
+        !plain.contains("Điền model này vào ô Model upstream"),
+        "and must not advertise the action in a tooltip: {plain}"
+    );
+    assert!(
+        !plain.contains("upstream_model"),
+        "no dangling reference to a field that is not on this page: {plain}"
+    );
+    assert!(
+        plain_rows.contains("model-pick is-static"),
+        "the id is still printed, just as text: {plain_rows}"
+    );
+    // The panel's links must not carry the alias-form flag either.
+    assert!(
+        !plain.contains("pick=1"),
+        "the panel's toggle/pager stay on the panel's terms: {plain}"
+    );
+
+    // Alias form (`?pick=1`): a real button, and the links keep the flag.
+    let pick = browser
+        .get(&format!("/providers/{id}/models?pick=1"))
+        .await
+        .body;
+    let pick_rows = rows_slice(&pick);
+    assert!(
+        pick_rows.contains("<button type=\"button\" class=\"model-pick\""),
+        "the alias form keeps the fillable button: {pick_rows}"
+    );
+    assert!(
+        pick.contains("Điền model này vào ô Model upstream"),
+        "with its tooltip, which is now true: {pick}"
+    );
+    assert!(
+        pick.contains("pick=1"),
+        "the toggle/pager on the alias form must preserve pick=1, or the first \
+         click silently turns every button back into text: {pick}"
+    );
+    // The real invariant, on every state: when the fragment is pickable, **every**
+    // link it prints keeps `pick=1`. A single one that drops it silently turns
+    // the alias form's buttons back into text after one click.
+    for query in ["?pick=1", "?pick=1&free=1", "?pick=1&page=2"] {
+        let body = browser
+            .get(&format!("/providers/{id}/models{query}"))
+            .await
+            .body;
+        let hrefs: Vec<&str> = body
+            .split("href=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert!(
+            !hrefs.is_empty(),
+            "the fragment prints links ({query}): {body}"
+        );
+        for href in hrefs {
+            assert!(
+                href.contains("pick=1"),
+                "every link keeps pick=1, `{href}` does not ({query}): {body}"
+            );
+        }
+    }
+}
+
+/// CTO D3 of HYP-400: AC-3's third clause — "a price above
+/// `MAX_PRICE_MICRO_PER_MTOK` must not break the form" — was claimed but never
+/// asserted. The catalogue is display-only (it never writes into an alias price
+/// input), so the honest assertion is: an above-ceiling price is printed as a
+/// number, is **not** clamped into a lie, is **not** prefilled anywhere, and
+/// every cell keeps `overflow-wrap: anywhere` so the wide string wraps.
+#[tokio::test]
+async fn an_above_ceiling_price_is_printed_and_never_written_into_the_form() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let server = MockServer::start().await;
+    // $0.002/token = 2e9 micro-USD per 1M tokens — 2× the 1e9 ceiling.
+    let payload = r#"{"object":"list","data":[{
+        "id":"expensive/model-x",
+        "name":"Expensive X",
+        "context_length":200000,
+        "top_provider":{"max_completion_tokens":8192},
+        "pricing":{"prompt":"0.002","completion":"0.004","input_cache_read":"0.001"},
+        "architecture":{"modality":"text->text"}
+    }]}"#;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(payload))
+        .mount(&server)
+        .await;
+    let id = create_provider(
+        &mut browser,
+        &harness,
+        "expensive",
+        format!("{}/v1", server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+
+    let body = browser
+        .get(&format!("/providers/{id}/models?pick=1"))
+        .await
+        .body;
+
+    let ceiling = llm_router::admin::models::MAX_PRICE_MICRO_PER_MTOK;
+    // The displayed number is derived from the AC's own rule: usd/token × 1e12.
+    let expected_in = 2_000_000_000_i64; // 0.002 × 1e12
+    assert!(
+        expected_in > ceiling,
+        "the fixture must actually exceed the ceiling ({expected_in} vs {ceiling})"
+    );
+    // `thousands()` groups with U+202F NARROW NO-BREAK SPACE and the cell adds
+    // the USD/1M-token echo in parentheses: `2 000 000 000 (2000)`.
+    let grouped = "2\u{202F}000\u{202F}000\u{202F}000";
+    assert!(
+        body.contains(grouped),
+        "the above-ceiling price is printed as its true value, not clamped or \
+         dropped: {body}"
+    );
+    assert!(
+        body.contains(&format!("{grouped} (2000)")),
+        "with the USD/1M-token echo, so the admin can read the scale: {body}"
+    );
+    assert!(
+        !body.contains("vượt mức tối đa"),
+        "the catalogue never raises the alias form's validation error — it is \
+         not a form: {body}"
+    );
+    // The panel is on the provider page; nothing here may prefill an alias price.
+    let panel = browser.get(&format!("/providers/{id}")).await;
+    assert!(
+        !panel.body.contains("value=\"2000000000\""),
+        "the provider page must not prefill an alias price field: {}",
+        panel.body
+    );
+}
