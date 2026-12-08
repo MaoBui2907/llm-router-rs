@@ -812,6 +812,10 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
     // uses the `model_alias_target` unique index on `(model_alias_id, priority)`
     // and cannot fan out an alias into two rows. An alias with no live target is
     // simply absent from the catalogue — it has nothing to serve.
+    //
+    // `a.plane = 'llm'`: `/v1/models` is the LLM catalogue. A decision alias is a
+    // different endpoint (`/v1/systemone`, HYP-413) and listing it here would offer
+    // strict OpenAI clients a model that `/v1/chat/completions` cannot serve.
     let rows: Vec<ModelRow> = match sqlx::query_as(
         "SELECT a.alias AS alias,
                 p.name AS provider_name,
@@ -823,7 +827,7 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
                               AND t2.archived_at IS NULL AND t2.enabled = 1
                             ORDER BY t2.priority, t2.id LIMIT 1)
            JOIN provider p ON p.id = t.provider_id
-          WHERE a.enabled = 1 AND a.archived_at IS NULL
+          WHERE a.enabled = 1 AND a.archived_at IS NULL AND a.plane = 'llm'
             AND p.enabled = 1 AND p.archived_at IS NULL
           ORDER BY a.alias",
     )

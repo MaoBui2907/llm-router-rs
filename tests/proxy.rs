@@ -1181,3 +1181,142 @@ async fn unimplemented_endpoints_answer_a_json_404_without_an_usage_row() {
         "an unadmitted endpoint must not write usage_log rows"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-412 — the LLM plane is isolated from a same-name decision alias
+// ---------------------------------------------------------------------------
+
+/// `0005` widens `ux_model_alias_live` to `(alias, plane)`, so two live aliases may
+/// share a name. `/v1/chat/completions` and `/v1/models` are the **LLM** plane and
+/// must keep answering with the LLM row: `/v1/systemone` (HYP-413) is where the
+/// decision row gets served.
+///
+/// This is not a hypothetical: the admin UI can create the second alias today, and
+/// before `resolve_alias` was pinned to `plane = 'llm'` the decision row (which has
+/// no targets) won the lookup and turned a working `flash` into a
+/// `403 provider_disabled`.
+#[tokio::test]
+async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (provider_id, llm_alias_id) = seed_route(&harness, &mut browser, &server, "flash").await;
+
+    // The provider must serve the decision plane too, or the second alias is
+    // refused for a different (and correct) reason: `0005` pairs the alias plane
+    // with the provider's declared capability.
+    let csrf = browser.csrf(&format!("/providers/{provider_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{provider_id}"),
+            &[
+                ("name", "mock"),
+                ("display_name", "mock"),
+                ("base_url", &format!("{}/v1", server.uri())),
+                ("api_key", ""),
+                ("extra_headers", ""),
+                ("capabilities_posted", "1"),
+                ("supports_llm", "1"),
+                ("supports_decision", "1"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 302, "provider update: {}", reply.body);
+
+    // The same name on the decision plane, inserted the way the admin form would.
+    let csrf = browser.csrf("/models").await;
+    let reply = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "flash"),
+                ("plane", "decision"),
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "mock-model"),
+                ("price_in", "1000"),
+                ("price_out", "2000"),
+                ("target_strategy", "fallback"),
+                ("sticky_limit", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 302,
+        "the same name on the other plane is legal: {}",
+        reply.body
+    );
+    let decision_alias_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM model_alias WHERE alias = 'flash' AND plane = 'decision'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .expect("the decision alias exists");
+    assert_ne!(decision_alias_id, llm_alias_id);
+
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // The chat plane still serves the LLM alias: one upstream call, LLM's prices.
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("flash"), Some(&key))
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "the decision row must not shadow the LLM one: {}",
+        reply.body
+    );
+    assert_eq!(
+        received(&server).await.len(),
+        1,
+        "exactly one upstream call"
+    );
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1, "one usage row");
+    assert_eq!(
+        rows[0].model_alias_id,
+        Some(llm_alias_id),
+        "the usage row names the LLM alias, not the decision one"
+    );
+    assert_eq!(
+        rows[0].cost_micro_usd, COST_PER_REQUEST,
+        "priced with the LLM alias's prices"
+    );
+
+    // `/v1/models` is the LLM catalogue: it offers the name once, from the LLM row.
+    let catalogue = harness.client().get_with_bearer("/v1/models", &key).await;
+    assert_eq!(catalogue.status, 200, "{}", catalogue.body);
+    let body: serde_json::Value = serde_json::from_str(&catalogue.body).expect("JSON body");
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .expect("data is an array")
+        .iter()
+        .map(|model| model["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["flash"],
+        "one entry, not two: the decision alias is not a chat model"
+    );
+
+    // And with only the decision alias left, `/v1/chat/completions` answers 404
+    // rather than borrowing the other plane's row.
+    sqlx::query("UPDATE model_alias SET archived_at = 1 WHERE id = ?1")
+        .bind(llm_alias_id)
+        .execute(&harness.state.pool)
+        .await
+        .unwrap();
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("flash"), Some(&key))
+        .await;
+    assert_eq!(
+        reply.status, 404,
+        "an archived LLM alias is gone, not replaced by the decision one: {}",
+        reply.body
+    );
+    assert_eq!(received(&server).await.len(), 1, "no new upstream call");
+}
