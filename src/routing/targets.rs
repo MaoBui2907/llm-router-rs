@@ -43,11 +43,31 @@ pub struct Target {
     pub price_cached_in: Option<i64>,
     pub price_out: i64,
     pub extra_headers_json: String,
+    /// `model_alias.plane` of the alias this target belongs to (`0005`, HYP-413).
+    ///
+    /// Carried per target because it decides **which upstream path** the attempt
+    /// loop calls (`/chat/completions` vs `/systemone`) and whether the request
+    /// body's `model` is patched to `upstream_model`. It is a stored column, never
+    /// inferred from the endpoint the client called: the alias says what it is.
+    pub plane: String,
 }
 
 impl Target {
     pub fn prices(&self) -> crate::cost::Prices {
         crate::cost::Prices::new(self.price_in, self.price_cached_in, self.price_out)
+    }
+
+    /// The upstream path for this target's plane, appended to `provider.base_url`.
+    ///
+    /// The `base_url` already carries the version prefix (`/v1`, `/api/v1`, …), so
+    /// this is only the endpoint tail — see `docs/providers.md:41`. Branching on the
+    /// stored plane (not on `preset_slug`, not on the alias name) is what keeps one
+    /// attempt loop serving both shapes.
+    pub fn endpoint_path(&self) -> &'static str {
+        match self.plane.as_str() {
+            "decision" => "/systemone",
+            _ => "/chat/completions",
+        }
     }
 
     /// Whether this target sends an `Authorization` header at all
@@ -62,7 +82,17 @@ impl Target {
 /// A target is routable when the target itself is live and the provider behind it
 /// is live (`docs/routing.md §3`): a disabled or archived row on either side is
 /// skipped and does **not** count as an attempt — nothing is sent upstream for it.
-pub async fn live_targets(state: &AppState, alias_id: i64) -> Result<Vec<Target>, sqlx::Error> {
+pub async fn live_targets(
+    state: &AppState,
+    alias_id: i64,
+    plane: &str,
+) -> Result<Vec<Target>, sqlx::Error> {
+    // `a.plane = ?2` **and** the matching provider capability: an alias on the
+    // decision plane that points at an LLM-only provider is a configuration the
+    // admin API refuses (`plane_mismatch`), and if one ever reaches the data plane
+    // (hand-edited row, capability toggled off after the alias existed) it must
+    // fall out here as "no live target" instead of being sent to a `/systemone`
+    // path the provider does not serve.
     sqlx::query_as(
         "SELECT t.id, t.provider_id, p.uid AS provider_uid, p.name AS provider_name, \
                 p.base_url, p.auth_kind, p.key_strategy, p.key_sticky_limit, \
@@ -70,14 +100,19 @@ pub async fn live_targets(state: &AppState, alias_id: i64) -> Result<Vec<Target>
                 t.price_in_micro_per_mtok AS price_in, \
                 t.price_cached_in_micro_per_mtok AS price_cached_in, \
                 t.price_out_micro_per_mtok AS price_out, \
-                p.extra_headers_json \
+                p.extra_headers_json, a.plane AS plane \
            FROM model_alias_target t \
+           JOIN model_alias a ON a.id = t.model_alias_id \
            JOIN provider p ON p.id = t.provider_id \
-          WHERE t.model_alias_id = ?1 AND t.archived_at IS NULL AND t.enabled = 1 \
+          WHERE t.model_alias_id = ?1 AND a.plane = ?2 \
+            AND t.archived_at IS NULL AND t.enabled = 1 \
             AND p.archived_at IS NULL AND p.enabled = 1 \
+            AND ((?2 = 'decision' AND p.supports_decision = 1) \
+              OR (?2 <> 'decision' AND p.supports_llm = 1)) \
           ORDER BY t.priority, t.id",
     )
     .bind(alias_id)
+    .bind(plane)
     .fetch_all(&state.pool)
     .await
 }

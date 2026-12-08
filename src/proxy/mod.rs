@@ -22,6 +22,7 @@
 //! JSON — still takes the buffered path below.
 
 pub mod attempts;
+pub mod body;
 pub mod stream;
 pub mod usage;
 
@@ -40,6 +41,7 @@ use sqlx::FromRow;
 
 use crate::client_key::{self, AuthError};
 use crate::cost;
+use crate::proxy::attempts::Plane;
 use crate::proxy::stream::StreamContext;
 use crate::proxy::usage::{Outcome, UsageRecord};
 use crate::quota::{self, Denied};
@@ -69,6 +71,11 @@ const HOP_BY_HOP: [&str; 9] = [
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/systemone", post(systemone))
+        // A `308` rather than a second handler: the decision body must be read and
+        // parsed **once**, so an unversioned call is redirected to the one route
+        // that owns it instead of being processed here as well.
+        .route("/systemone", post(systemone_redirect))
         .route("/v1/models", get(models))
         // Deliberately unimplemented upstream shapes: a documented JSON 404 with
         // no `usage_log` row, because the request is never admitted
@@ -79,8 +86,45 @@ pub fn routes() -> Router<AppState> {
         .route("/v2/chat/completions", any(unsupported_endpoint))
 }
 
-/// `POST /v1/chat/completions` — gated pass-through (`docs/api.md §1`).
+/// `POST /v1/chat/completions` — the LLM plane's gated pass-through
+/// (`docs/api.md §1`).
 async fn chat_completions(State(state): State<AppState>, request: Request) -> Response {
+    proxy_completions(state, request, Plane::Llm).await
+}
+
+/// `POST /v1/systemone` — the decision plane (System One, HYP-408/HYP-413).
+///
+/// The **same** gate, attempt loop, quota and `usage_log` as the LLM plane: one
+/// engine, two shapes. Only the upstream path and the patched `model` value differ
+/// (`crate::proxy::attempts::send_once`), plus the `usage` block the response
+/// carries ([`tokens_for_plane`]).
+async fn systemone(State(state): State<AppState>, request: Request) -> Response {
+    proxy_completions(state, request, Plane::Decision).await
+}
+
+/// `POST /systemone` → `308` to `/v1/systemone`.
+///
+async fn systemone_redirect() -> Response {
+    (
+        StatusCode::PERMANENT_REDIRECT,
+        [(axum::http::header::LOCATION, "/v1/systemone")],
+    )
+        .into_response()
+}
+
+/// The gate both planes share, parameterised by plane.
+///
+/// The order is the contract and is **identical** on both planes
+/// (`docs/spec.md §4.1`):
+///
+/// ```text
+/// 401 client key  →  429 rate limit  →  413/400 body  →  404/400/403 routing
+///                 →  429 quota admission (reserve est_cost)
+///                 →  upstream  →  settle (charge cost, drop reservation)
+///                 →  usage_log
+/// ```
+///
+async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> Response {
     let request_id = uuid::Uuid::now_v7();
     let started = Instant::now();
     let ts = state.now();
@@ -170,10 +214,16 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
             request_id,
         );
     };
-    let stream = parsed
-        .get("stream")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
+    // A decision body carries no `stream` and System One answers **one** JSON
+    // document (`answers` + `receipt`). Reading `stream` on the LLM plane only keeps
+    // the SSE tee — written against OpenAI chunk frames — out of the decision path.
+    // The field is still forwarded verbatim if a client sends it (pass-through); it
+    // just cannot make the router treat the answer as SSE.
+    let stream = plane == Plane::Llm
+        && parsed
+            .get("stream")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
     let max_tokens = parsed
         .get("max_tokens")
         .and_then(|value| value.as_i64())
@@ -183,10 +233,46 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     // Two independent tiers (`docs/routing.md §3`): the alias decides *which*
     // `(provider, model)` pairs are candidates, and each provider decides *which*
     // of its keys to use. Both are resolved here, before any quota reservation,
-    // so a `404`/`403` costs neither an attempt nor a reservation.
-    let alias = match attempts::resolve_alias(&state, model).await {
+    // so a `404`/`400`/`403` costs neither an attempt nor a reservation.
+    let alias = match attempts::resolve_alias(&state, model, plane).await {
         Ok(Some(alias)) => alias,
         Ok(None) => {
+            // The alias may be perfectly valid on the *other* plane: that is a
+            // `400 plane_mismatch` with a code, not a `404`. Nothing is sent
+            // upstream and the request is not silently re-routed to the other
+            // plane's endpoint (HYP-413 §4, AC-4).
+            let elsewhere = attempts::alias_exists_anywhere(&state, model)
+                .await
+                .ok()
+                .flatten();
+            if let Some(other) = elsewhere.filter(|other| *other != plane) {
+                let code = "plane_mismatch";
+                let message = format!(
+                    "model \"{model}\" is configured on the {} plane; it cannot be served by {}",
+                    other.as_str(),
+                    plane.endpoint()
+                );
+                let response = error_response(
+                    StatusCode::BAD_REQUEST,
+                    code,
+                    "invalid_request_error",
+                    &message,
+                    request_id,
+                );
+                log_rejection(
+                    &state,
+                    &key,
+                    &request_id,
+                    ts,
+                    StatusCode::BAD_REQUEST,
+                    code,
+                    stream,
+                    started,
+                )
+                .await;
+                return response;
+            }
+
             let response = error_response(
                 StatusCode::NOT_FOUND,
                 "model_not_found",
@@ -225,7 +311,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     };
     // An alias with no live target is disabled as far as the API is concerned:
     // same `403 provider_disabled` the single-provider mapping used to give.
-    let live = match routing::targets::live_targets(&state, alias.id).await {
+    let live = match routing::targets::live_targets(&state, alias.id, plane.as_str()).await {
         Ok(live) => live,
         Err(error) => {
             let response = internal_error(request_id, &error.to_string());
@@ -315,6 +401,7 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
         request_id,
         stream,
         started,
+        model,
     )
     .await
     {
@@ -430,7 +517,12 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
     };
 
     // --- 7. settle ---------------------------------------------------------
-    let tokens = cost::tokens_from_body(&upstream.body);
+    // The plane decides how the response's usage block is read: OpenAI/DeepSeek
+    // report `prompt_tokens`/`completion_tokens`, System One reports
+    // `input_tokens` (plus `image_tokens`) and **no completion count at all**
+    // (`https://verathos.ai/docs/api.md`). Everything downstream — cost, quota,
+    // `usage_log` — is the same code for both.
+    let tokens = tokens_for_plane(plane, &upstream.body);
     // The cost is the winning target's price (`docs/routing.md §8`), not the
     // alias default and not the price of a target that failed.
     let price = target.prices();
@@ -523,6 +615,22 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
             .extend(quota_headers(limit, window.used_micro_usd, warning));
     }
     response
+}
+
+/// Read the `usage` block of a response body **for the plane that produced it**.
+///
+/// The two planes report different shapes and must not share one extractor: an
+/// OpenAI body has no `input_tokens`, and a System One body has no
+/// `prompt_tokens`. Sharing would silently record every decision request as
+/// `usage_source='missing'` with cost 0 — a free router (HYP-413 §6).
+///
+/// Returning `None` keeps the existing convention on both planes: no usable
+/// `usage` ⇒ NULL tokens, cost 0, `usage_source='missing'` (`docs/schema.md §7.2`).
+fn tokens_for_plane(plane: Plane, body: &[u8]) -> Option<cost::TokenUsage> {
+    match plane {
+        Plane::Llm => cost::tokens_from_body(body),
+        Plane::Decision => cost::tokens_from_systemone_body(body),
+    }
 }
 
 /// Turn the attempt loop's final failure into the client response
@@ -696,8 +804,8 @@ async fn unsupported_endpoint(request: Request) -> Response {
         "endpoint_not_supported",
         "invalid_request_error",
         &format!(
-            "{path} is not implemented by this router; only /v1/chat/completions \
-             and /v1/models are proxied"
+            "{path} is not implemented by this router; only /v1/chat/completions, \
+             /v1/systemone and /v1/models are proxied"
         ),
         request_id,
     )
@@ -771,6 +879,14 @@ struct ModelObject {
     owned_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_window: Option<i64>,
+    /// Which endpoint serves this id (`HYP-413 §9`).
+    ///
+    /// Always present, and always `"llm"` on this catalogue: an id listed here is
+    /// served by `POST /v1/chat/completions`. A decision alias is listed by
+    /// `GET /v1/models?plane=decision` (see below) and never appears here without
+    /// saying so — the router refusing to answer is only useful if a client can
+    /// see *why*.
+    plane: &'static str,
 }
 
 #[derive(Serialize)]
@@ -784,6 +900,7 @@ struct ModelRow {
     alias: String,
     provider_name: String,
     context_window: Option<i64>,
+    plane: String,
 }
 
 /// `GET /v1/models` — the aliases a client may ask for (`docs/api.md §1`).
@@ -795,9 +912,19 @@ struct ModelRow {
 /// Since `0003` an alias owns an ordered target list, so `owned_by` and
 /// `context_window` come from the alias's **smallest live target** `(priority,
 /// id)` — the one `fallback` would serve first, and the same row the mirror
-/// columns on `model_alias` are kept equal to (`docs/routing.md §3`). The JSON
-/// shape is deliberately unchanged: no target information leaks into the OpenAI
-/// response, because strict OpenAI clients reject unknown fields.
+/// columns on `model_alias` are kept equal to (`docs/routing.md §3`).
+///
+/// # The plane (`HYP-413 §9`)
+///
+/// Without `?plane=`, this is the **LLM catalogue**: every entry is served by
+/// `/v1/chat/completions` and carries `"plane":"llm"`. An OpenAI client that
+/// ignores the extra field sees exactly the list it saw before, and strict clients
+/// reject unknown fields only on *requests*, so the shape stays usable.
+///
+/// `?plane=decision` is the System One catalogue: the aliases `POST /v1/systemone`
+/// will accept, each with `"plane":"decision"`. Any other value is a `400` rather
+/// than a silently empty list — an operator asking for the wrong plane should get
+/// an answer, not a blank catalogue.
 async fn models(State(state): State<AppState>, request: Request) -> Response {
     let request_id = uuid::Uuid::now_v7();
     let header = request
@@ -808,18 +935,39 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
         return auth_error_rejection(request_id, error);
     }
 
+    let requested = request.uri().query().and_then(|query| {
+        query.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == "plane").then(|| value.to_string())
+        })
+    });
+    let plane = match requested.as_deref() {
+        None | Some("llm") => "llm",
+        Some("decision") => "decision",
+        Some(other) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid_request_error",
+                &format!("unknown plane \"{other}\"; expected \"llm\" or \"decision\""),
+                request_id,
+            );
+        }
+    };
+
     // `t.id = (SELECT MIN(...))` rather than a window function or a `GROUP BY`: it
     // uses the `model_alias_target` unique index on `(model_alias_id, priority)`
     // and cannot fan out an alias into two rows. An alias with no live target is
     // simply absent from the catalogue — it has nothing to serve.
     //
-    // `a.plane = 'llm'`: `/v1/models` is the LLM catalogue. A decision alias is a
-    // different endpoint (`/v1/systemone`, HYP-413) and listing it here would offer
-    // strict OpenAI clients a model that `/v1/chat/completions` cannot serve.
+    // The provider capability join mirrors `routing::targets::live_targets`: a row
+    // listed here must be one the proxy would actually accept, or the catalogue
+    // advertises a 403.
     let rows: Vec<ModelRow> = match sqlx::query_as(
         "SELECT a.alias AS alias,
                 p.name AS provider_name,
-                t.context_window AS context_window
+                t.context_window AS context_window,
+                a.plane AS plane
            FROM model_alias a
            JOIN model_alias_target t
                 ON t.id = (SELECT t2.id FROM model_alias_target t2
@@ -827,10 +975,13 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
                               AND t2.archived_at IS NULL AND t2.enabled = 1
                             ORDER BY t2.priority, t2.id LIMIT 1)
            JOIN provider p ON p.id = t.provider_id
-          WHERE a.enabled = 1 AND a.archived_at IS NULL AND a.plane = 'llm'
+          WHERE a.enabled = 1 AND a.archived_at IS NULL AND a.plane = ?1
             AND p.enabled = 1 AND p.archived_at IS NULL
+            AND ((?1 = 'decision' AND p.supports_decision = 1)
+              OR (?1 <> 'decision' AND p.supports_llm = 1))
           ORDER BY a.alias",
     )
+    .bind(plane)
     .fetch_all(&state.pool)
     .await
     {
@@ -847,6 +998,14 @@ async fn models(State(state): State<AppState>, request: Request) -> Response {
                 object: "model",
                 owned_by: row.provider_name,
                 context_window: row.context_window,
+                // `plane` on the row is the filter it matched, so this is the same
+                // value on every entry — kept per row so the field can never drift
+                // from what was actually selected.
+                plane: if row.plane == "decision" {
+                    "decision"
+                } else {
+                    "llm"
+                },
             })
             .collect(),
     };

@@ -46,6 +46,36 @@ use crate::routing::targets::{self, TargetStrategy};
 use crate::routing::AttemptEntry;
 use crate::state::AppState;
 
+/// The two planes this router serves (HYP-408): the OpenAI-shaped LLM plane
+/// (`POST /v1/chat/completions`) and the System One decision plane
+/// (`POST /v1/systemone`).
+///
+/// The value **is** `model_alias.plane` / `provider.supports_*` (`0005`) — the same
+/// strings, so "does this alias belong to the plane that was called" is one
+/// comparison and not a second mapping table that can drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plane {
+    Llm,
+    Decision,
+}
+
+impl Plane {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Plane::Llm => "llm",
+            Plane::Decision => "decision",
+        }
+    }
+
+    /// The client-facing endpoint of this plane, for error messages.
+    pub(crate) fn endpoint(self) -> &'static str {
+        match self {
+            Plane::Llm => "POST /v1/chat/completions",
+            Plane::Decision => "POST /v1/systemone",
+        }
+    }
+}
+
 /// The alias a request resolved to, before its targets are loaded.
 #[derive(Debug, Clone, FromRow)]
 pub(crate) struct Alias {
@@ -55,34 +85,73 @@ pub(crate) struct Alias {
     pub(crate) archived: bool,
     pub(crate) target_strategy: String,
     pub(crate) sticky_limit: i64,
+    /// `model_alias.plane` (`0005`). Read back so the attempt loop patches the body
+    /// and picks the upstream path from the stored plane, never from the route.
+    pub(crate) plane: String,
 }
 
-/// Resolve `body.model` to a live alias row on the **LLM** plane.
+impl Alias {
+    pub(crate) fn plane(&self) -> Plane {
+        match self.plane.as_str() {
+            "decision" => Plane::Decision,
+            _ => Plane::Llm,
+        }
+    }
+}
+
+/// Resolve `body.model` to a live alias row **on the requested plane**.
 ///
 /// An archived alias is invisible (404, as before). A disabled one is resolved so
 /// the caller can answer `403 provider_disabled` — same status the pre-routing
 /// code gave when the single provider was disabled.
 ///
-/// `plane = 'llm'` is not decoration: since `0005` the same name may exist on both
-/// planes (`ux_model_alias_live` is `(alias, plane)`), and `/v1/chat/completions`
-/// must never answer with the decision row. Without the filter, `fetch_optional`
-/// returns whichever row SQLite reaches first — so creating a decision alias named
-/// `flash` would break the LLM alias `flash` that was working a minute earlier.
-/// The decision plane gets its own resolver in HYP-413; this one stays one plane.
+/// The plane filter is what makes two planes safe to share one namespace: since
+/// `0005` `ux_model_alias_live` is `(alias, plane)`, so the same name may exist on
+/// both planes and each endpoint must resolve only its own.
+///
+/// Without the filter, `fetch_optional` returns whichever row SQLite reaches first
+/// — creating a decision alias named `flash` would break the LLM alias `flash` that
+/// was working a minute earlier (the regression HYP-412 found and pinned). The
+/// mirror direction is HYP-413: `/v1/systemone` resolving the LLM row would send a
+/// System One body to `/chat/completions`.
 pub(crate) async fn resolve_alias(
     state: &AppState,
     alias: &str,
+    plane: Plane,
 ) -> Result<Option<Alias>, sqlx::Error> {
     sqlx::query_as(
         "SELECT a.id, a.alias, a.enabled AS enabled, \
                 (a.archived_at IS NOT NULL) AS archived, \
-                a.target_strategy, a.sticky_limit \
+                a.target_strategy, a.sticky_limit, a.plane \
            FROM model_alias a \
-          WHERE a.alias = ?1 AND a.plane = 'llm' AND a.archived_at IS NULL",
+          WHERE a.alias = ?1 AND a.plane = ?2 AND a.archived_at IS NULL",
     )
     .bind(alias)
+    .bind(plane.as_str())
     .fetch_optional(&state.pool)
     .await
+}
+
+/// Whether `alias` exists at all, on **either** plane.
+///
+/// Only used to tell `404 model_not_found` (nothing is configured under this name)
+/// from `400 plane_mismatch` (the name is configured, just not on this endpoint).
+/// One extra `SELECT 1` on the 404 path only — the happy path never calls it.
+pub(crate) async fn alias_exists_anywhere(
+    state: &AppState,
+    alias: &str,
+) -> Result<Option<Plane>, sqlx::Error> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT plane FROM model_alias \
+          WHERE alias = ?1 AND archived_at IS NULL ORDER BY id",
+    )
+    .bind(alias)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows.first().map(|(plane,)| match plane.as_str() {
+        "decision" => Plane::Decision,
+        _ => Plane::Llm,
+    }))
 }
 
 /// The pool key that served (or last failed) the request.
@@ -152,6 +221,12 @@ struct Run<'a> {
     request_id: Uuid,
     wants_stream: bool,
     started: Instant,
+    /// The plane the alias belongs to. Decides the upstream path
+    /// (`/chat/completions` vs `/systemone`) and whether `body.model` is patched.
+    plane: Plane,
+    /// The alias name the client asked for — the one value a decision body may
+    /// change, and only to the target's `upstream_model`.
+    requested_model: &'a str,
 }
 
 /// Walk targets and keys until one attempt answers 2xx or the budget is spent.
@@ -165,6 +240,7 @@ pub(crate) async fn run(
     request_id: Uuid,
     wants_stream: bool,
     started: Instant,
+    requested_model: &str,
 ) -> Outcome {
     let strategy = TargetStrategy::parse(&alias.target_strategy);
     let ordered =
@@ -185,6 +261,8 @@ pub(crate) async fn run(
         request_id,
         wants_stream,
         started,
+        plane: alias.plane(),
+        requested_model,
     };
     run.execute().await
 }
@@ -309,6 +387,8 @@ impl Run<'_> {
                     self.body,
                     self.request_id,
                     self.wants_stream,
+                    self.plane,
+                    self.requested_model,
                 )
                 .await;
 
@@ -762,6 +842,20 @@ fn body_error_code(body: &Bytes) -> Option<String> {
 /// `secret` is the plaintext of the chosen pool key; `None` for a `auth_kind`
 /// `none` provider, which must not carry an `Authorization` header at all
 /// (`docs/providers.md §4.1`).
+///
+/// # The two planes differ in exactly two things
+///
+/// * **the path** — `{base_url}/chat/completions` on the LLM plane,
+///   `{base_url}/systemone` on the decision plane (`Target::endpoint_path`);
+/// * **`body.model`** — a decision body names the *router* alias, and Verathos
+///   needs its own id, so that one string value is spliced to the target's
+///   `upstream_model` ([`crate::proxy::body::with_model`], byte surgery, AC-2).
+///
+/// The LLM plane keeps sending the original bytes: rewriting `model` there would
+/// change the request an upstream sees and break the byte-identity
+/// `tests/proxy.rs` pins (proved by `tests/systemone.rs`'s LLM-plane control case).
+/// Every other byte — `state`, `questions`, `images`, unknown fields, key order —
+/// leaves this function untouched, and retries reuse the same buffer.
 #[allow(clippy::too_many_arguments)]
 async fn send_once(
     state: &AppState,
@@ -771,11 +865,35 @@ async fn send_once(
     body: &Bytes,
     request_id: Uuid,
     wants_stream: bool,
+    plane: Plane,
+    requested_model: &str,
 ) -> Result<reqwest::Response, UpstreamFault> {
-    let url = format!("{}/chat/completions", target.base_url.trim_end_matches('/'));
+    let url = format!(
+        "{}{}",
+        target.base_url.trim_end_matches('/'),
+        target.endpoint_path()
+    );
 
     // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
-    let mut request = state.http.post(&url).body(body.clone());
+    let payload = match plane {
+        // The upstream model may be the same string the client sent (an alias that
+        // mirrors its upstream id); patching is then a no-op and the bytes are
+        // forwarded as-is, so this branch cannot regress a plain alias.
+        Plane::Decision if target.upstream_model != requested_model => {
+            crate::proxy::body::with_model(body, &target.upstream_model).unwrap_or_else(|| {
+                // Cannot locate a patchable `model`: send the client's bytes rather
+                // than a guessed rewrite. The upstream then answers its own error.
+                tracing::warn!(
+                    request_id = %request_id,
+                    provider = %target.provider_name,
+                    "decision body is not patchable — forwarding the client body unchanged"
+                );
+                body.clone()
+            })
+        }
+        _ => body.clone(),
+    };
+    let mut request = state.http.post(&url).body(payload);
     let listed = connection_listed(client_headers);
     for (name, value) in client_headers {
         let lower = name.as_str();
