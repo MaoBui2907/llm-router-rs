@@ -41,17 +41,17 @@ Run cuối (47860517950) là head sau khi bỏ trigger `push` khỏi `ci.yml`; 4
 chỉ `pull_request`. Nó xác nhận đường PR không đổi so với trước khi bỏ `push` (đúng: bỏ `push`
 chỉ ảnh hưởng đường `main`).
 
-**Mục tiêu "PR ≤ 5 phút" gần đạt sau HYP-401** (5m28s ở run ấm cache, 7m02s ở run kế), và
-không cần cắt thêm gate để đạt — xem mục "HYP-401 — tách `lint`/`test`" bên dưới. Trước HYP-401 thì mục tiêu đó không
-đạt, và đó là quyết định có ý thức, không phải số đo sai cần sửa. Hai lý do:
+**Mục tiêu "PR ≤ 5 phút" không đạt, và đó là quyết định có ý thức**, không phải số đo sai cần sửa.
+HYP-401 có thử tách job để cải thiện và **đã revert** vì không hiệu quả (wall time không đổi,
+job-min +26% — số đo ở mục "HYP-401" bên dưới). Hai lý do:
 
 1. `cargo test --all-targets` chiếm 6,4–7,8 phút trong run 8,5–10,2 phút. Đó là **toàn bộ**
    bộ integration test (proxy pass-through, SSE, quota, routing — 190 test trong `/tests`).
    CTO đã chốt **giữ `--all-targets`**: sau khi bỏ job `compose` và `smoke`, nó là lưới an toàn
    duy nhất còn lại. `cargo test --lib` chỉ mất ~11 s nhưng bỏ hẳn 190 test đó.
 2. Run đầu tiên của một PR có cache lạnh (attempt 1 = 10m15s); attempt sau ấm hơn (8m29s).
-   Con số ổn định trước HYP-401 là **~8,5–10 phút, 8,9–10,6 job-min**, phần lớn là `cargo test`.
-   Sau khi tách job: **5m28s–7m02s, 7,9–9,8 job-min** (mục dưới).
+   Con số ổn định của đường PR là **~6–9 phút, 6,4–9,0 job-min**, phần lớn là `cargo test`
+   (biến thiên của riêng bước này đã là 4m26s–8m26s, xem mục HYP-401).
 
 ### Một lần merge vào `main`
 
@@ -65,61 +65,64 @@ không cần cắt thêm gate để đạt — xem mục "HYP-401 — tách `lin
 Đây là phần issue yêu cầu rõ nhất ("merge xong vào main thì chỉ build push") và là chỗ giảm
 nhiều nhất: **19,6 → ~2,4 job-min**, tức bỏ hẳn ~17 job-min mỗi lần merge.
 
-### HYP-401 — tách `lint`/`test` và `concurrency`
+### HYP-401 — `concurrency` và phép thử tách `lint`/`test` (đã revert)
 
-Ba thay đổi, mỗi thay đổi có số đo riêng:
+**Giữ lại: dedupe + `concurrency`.**
 
 1. **Dedupe một commit = một run.** `pull_request` là trigger duy nhất (bỏ `push:` ở HYP-402),
    nên 1 commit trên nhánh có PR sinh **đúng 1** run — trước đây là 2 (`push` + `pull_request`,
-   cùng một việc, ~70 phút trong 232 phút của 20 run gần nhất là chạy trùng).
+   cùng một việc; 7/20 SHA trong 20 run gần nhất chạy 2 lần, ~70 phút chạy trùng).
 2. **`concurrency: {group: ci-${{ github.ref }}, cancel-in-progress: true}`.** Push commit thứ hai
-   khi run trước còn chạy thì run cũ bị **cancel**, không còn hai run song song cho cùng một PR.
-   Key là `github.ref` (`refs/pull/N/merge`) nên hai PR khác nhau không huỷ nhau.
-3. **Tách `check` thành `lint` (fmt + clippy) và `test` (cargo test --all-targets) chạy song song.**
-   Trước: một job nối tiếp `fmt 2s + clippy ~2,1 phút + test ~5,4–8,6 phút` → lỗi format phải chờ
-   hết test mới biết. Sau: fmt/clippy xanh/đỏ trong ~2,1 phút, song song với test.
+   khi run trước còn chạy thì run cũ bị **cancel**. Key là `github.ref` (`refs/pull/N/merge`) nên
+   hai PR khác nhau không huỷ nhau. Đo trực tiếp (3 commit liên tiếp trong 40 s):
 
-| Run PR | Trước tách job [47966901387](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47966901387) (`b000e9b8`) | Sau tách job 1 [47975525594](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47975525594) (`70eb1fb1`) | Sau tách job 2 [47976909785](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47976909785) (`ace7818f`) |
-|---|---|---|---|
-| Số job | 4 | **5** (`lint` + `test` tách ra) | **5** |
-| Wall | 8m38s | **5m28s** | **7m02s** |
-| **job-min** | **8,97** | **7,92** | **9,75** |
-| `fmt + clippy + test` (nối tiếp) | 8m34s | — (đã tách) | — |
-| `fmt + clippy` | — | **2m07s** | **2m24s** |
-| `cargo test --all-targets` | — | **5m25s** | **7m00s** |
-| `workflows` / `issue-gate` / `secret-scan` | 0m12s / 0m07s / 0m05s | 0m10s / 0m08s / 0m05s | 0m08s / 0m09s / 0m04s |
+   ```
+   0251a57e pull_request 47978238515  completed success      # head cuối, chạy 1 lần
+   c807697a pull_request 47978080853  completed cancelled
+   58d4b645 pull_request 47978060472  completed cancelled
+   f5f1b319 pull_request 47978050167  completed cancelled
+   ```
 
-**Wall: 8m38s → 5m28s và 7m02s (−37% / −19%). job-min: 8,97 → 7,92 và 9,75.** Hai run cùng cấu
-hình lệch nhau ~1,5 phút, gần như toàn bộ ở `cargo test` (5m25s vs 7m00s) — đó là dao động của
-runner + mức ấm cache, không phải của việc tách job; `fmt + clippy` chỉ lệch 17 s. Cả hai run đều
-**dưới 13 phút** (AC-3) và **dưới 8 phút** là con số ổn định thật của đường PR sau HYP-401.
+   Đúng **1 run/commit**, không SHA nào 2 run, và run của commit cũ bị huỷ thay vì chạy tiếp.
 
-Đánh đổi có thật: `target/` không còn dùng chung giữa clippy và test (mỗi job có cache riêng của
-`Swatinem/rust-cache`, key theo job id), nên dependency graph được compile hai lần và job-min **có
-thể** tăng (run 2: −1,05; run 3: +0,78 so với trước khi tách). Cái mua được là **tín hiệu sớm**: lỗi
-fmt/clippy hiện trong ~2m20s thay vì sau 8m30s, và wall time không bao giờ bằng tổng hai job nữa.
-Đó đúng là mục tiêu của mục 2 trong HYP-401 ("tách job để có tín hiệu sớm", đo wall time), nên
-giữ nguyên; yêu cầu revert chỉ áp dụng nếu tách job làm **chậm hơn cả wall time** — số đo cho thấy
-ngược lại.
+**Đã thử và REVERT: tách `check` thành `lint` (fmt + clippy) và `test` chạy song song.**
 
-Ước tính quota dùng run 2 và run 3 làm khoảng: **7,9–9,8 job-min/run PR** so với **9,0–10,1** trước
-khi tách.
+HYP-401 yêu cầu tách job "để có tín hiệu sớm", kèm điều kiện *"nếu tách làm job chậm hơn do mất
+cache thì revert và ghi số"*. Đo 3 run sau khi tách (xen kẽ, cùng máy runner `ubuntu-latest`, cache
+full-match ở cả hai job — key `v0-rust-lint-…` và `v0-rust-test-…`):
+
+| | 1 job nối tiếp (`check`) | 2 job song song (`lint` + `test`) |
+|---|---|---|
+| Run | [47965285945](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47965285945) `26743c64` · [47966901387](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47966901387) `b000e9b8` | [47975525594](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47975525594) `70eb1fb1` · [47976909785](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47976909785) `ace7818f` · [47978238515](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47978238515) `0251a57e` |
+| Wall | 6m04s · 8m38s (**TB 7m21s**) | 5m28s · 7m02s · 9m01s (**TB 7m10s**) |
+| **job-min** | 6,38 · 8,97 (**TB 7,68**) | 7,92 · 9,75 · 11,40 (**TB 9,69**) |
+| `cargo clippy` | 1m20s · 1m49s | 1m46s · 2m09s · 2m04s |
+| `cargo test --all-targets` | 4m26s · 6m28s | 5m09s · 6m46s · 8m26s |
+
+**Kết luận: wall time không cải thiện (7m10s vs 7m21s — chênh lệch nhỏ hơn dao động giữa hai run
+cùng cấu hình), job-min tăng ~26%.** Nguyên nhân đúng như issue dự đoán: `Swatinem/rust-cache` key
+theo job id, nên `lint` và `test` mỗi job compile lại dependency graph thay vì dùng chung `target/`.
+Cái mua được chỉ là tín hiệu fmt/clippy sớm (~2m10s thay vì ~8m30s khi đỏ), nhưng trả bằng +2
+job-min mỗi run PR — trên repo private, đó là quota thật. **Đã revert về 1 job `check`.**
+
+Ghi chú phương pháp, để lần sau không kết luận sớm: hai run **đầu** sau khi tách (5m28s, 7m02s) trông
+như thắng, vì chúng được so với một run baseline chậm (8m38s). Run thứ ba (9m01s) lật ngược kết luận.
+Biến thiên của `cargo test` trên **cả hai** cấu hình là 4m26s–8m26s (gần gấp đôi), lớn hơn mọi hiệu
+ứng của việc tách job — nên so sánh phải là **nhiều run mỗi bên** và dùng job-min (đại lượng ổn định
+hơn wall time), không phải một cặp run.
 
 #### Ước tính quota/tháng
 
 Repo private, mỗi phút job là quota của plan. Một vòng làm việc điển hình ~15 commit/PR:
 
-| | Trước HYP-401 | Sau HYP-401 |
+| | Trước HYP-401 | Sau HYP-401 (giữ 1 job + concurrency) |
 |---|---|---|
-| Run/commit trên nhánh có PR | 1 (`pull_request`) | 1; thêm nữa là commit mới **cancel** run cũ |
-| job-min/run | 9,0–10,1 | 7,9–9,8 |
-| job-min/tháng (15 commit) | **≈135–152** | **≈119–147** |
-| Run chạy trùng (20 run gần nhất trước HYP-401) | 7/20 SHA chạy 2 lần, ≈70 phút | 0 |
+| Run/commit trên nhánh có PR | 1 (`pull_request`), nhưng 7/20 run gần nhất chạy lại SHA đã kiểm | 1; commit mới **cancel** run cũ |
+| job-min/run | 6,4–9,0 | không đổi (cấu hình job giữ nguyên) |
+| job-min/tháng (15 commit) | **≈96–135** + ~70 phút/tháng chạy trùng | **≈96–135**, không còn phần chạy trùng |
 
-> Con số "after" của đường `main` lấy từ job `publish`/`prune` của pipeline cũ (cùng hai job,
-> không đổi thân job) vì trigger `push` mới chưa chạy lần nào trên `main` tại thời điểm viết.
-> Lần merge đầu tiên sẽ xác nhận bằng một run thật.
-
+Phần tiết kiệm thật của HYP-401 nằm ở **việc bỏ run trùng** (dedupe + cancel), không phải ở việc
+tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 
 ## Bảng "cái gì được kiểm, ở đâu"
 

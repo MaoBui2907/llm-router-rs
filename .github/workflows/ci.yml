@@ -14,7 +14,7 @@ on:
   # `main` must cost exactly one workflow run (`cd.yml` = build + push) and no
   # tests — "chỉ build và push image". Keeping `push: branches: [main]` here made
   # every merge start a second run of the full suite (~8.5 min, 10.6 job-min) on
-  # top of the publish, which is what HYP-402 removed.
+  # top of the publish, which is what this issue exists to remove.
   #
   # Consequence, stated so nobody is surprised: no gate runs on `main` itself. A
   # commit pushed straight to `main` (or a hand-resolved merge) is published
@@ -31,10 +31,17 @@ on:
 # the PR ref (`refs/pull/N/merge`), so runs on *different* PRs never cancel each
 # other, and two pushes in a row leave exactly the newest run standing.
 #
-# This is not a substitute for the dedupe above, it closes the other half of the
-# waste: 7 of the last 20 runs at the time of writing re-ran a SHA that had
-# already been checked. Cancel-in-progress makes "latest commit wins" explicit
-# instead of queueing work whose answer is already stale.
+# This closes the second half of the duplicate work: 7 of the 20 runs before
+# HYP-401 re-ran a SHA that had already been checked. Cancel-in-progress makes
+# "latest commit wins" explicit instead of finishing work whose answer is stale.
+#
+# NOT done on purpose — splitting this job into `lint` (fmt + clippy) and `test`
+# running in parallel, which HYP-401 asked for: measured, it does not help this
+# repo. Three runs with the split: wall 5m28s / 7m02s / 9m01s, job-min 7.92 /
+# 9.75 / 11.40. Two runs without it: wall 6m04s / 8m38s, job-min 6.38 / 8.97.
+# Wall time is a wash (7m10s vs 7m21s) while job-min grows ~26%, because
+# `Swatinem/rust-cache` keys on the job id and the dependency graph gets
+# compiled twice. Reverted; numbers and method in `docs/ci.md`.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -44,23 +51,22 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Split from `test` so a warning or a formatting slip fails in ~2 min instead of
-  # waiting behind the ~7 min integration suite (HYP-401). The two jobs run in
-  # parallel; the wall time of a run is now `max(clippy, test)` plus the few
-  # seconds of the small jobs, instead of `clippy + test` end to end.
-  #
-  # Cost of the split, stated plainly: `target/` is no longer shared between the
-  # two jobs (each job keeps its own `Swatinem/rust-cache` key, which is what we
-  # want — clippy writes check-artifacts that `cargo test` cannot reuse), so the
-  # dependency graph is compiled twice and the run costs ~1–3 more job-minutes
-  # than the single `check` job did. The measured numbers before/after the split
-  # are in `docs/ci.md`; if the split ever makes a run *slower* (cold cache,
-  # cache thrash), the measured numbers win and the split gets reverted.
+  # The only Rust job on the PR path.
   #
   # `fmt` and `clippy` stay — with no `--release` build left, clippy is the only
   # compile/warning gate before merge.
-  lint:
-    name: fmt + clippy
+  # `cargo build --release` is gone: it was ~2.5 min of the run to prove that a
+  # profile the PR does not ship compiles. `cd.yml` builds the real image, which
+  # is that same check on the exact Dockerfile flags.
+  #
+  # Cost, measured on run 47853222230 (see `docs/ci.md` for the full table):
+  # `cargo test --all-targets` 6.4-7.8 min and `clippy` ~1.8-2.2 min dominate a
+  # ~8.5-10 min job. `--all-targets` is kept on purpose: after the `compose` and
+  # `smoke` jobs were removed it is the only safety net left for the integration
+  # suite (proxy pass-through, SSE, quota, routing). Cutting it to `--lib`
+  # (~11 s) would buy ~4 min and lose 190 tests — a bad trade for this project.
+  check:
+    name: fmt + clippy + test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -80,28 +86,6 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
-
-  # The integration suite. `--all-targets` is kept on purpose: after the `compose`
-  # and `smoke` jobs were removed (HYP-402) it is the only safety net left for the
-  # proxy pass-through, SSE, quota and routing behaviour. Cutting it to `--lib`
-  # (~11 s) would buy ~4 min and lose ~190 tests — a bad trade for this project.
-  #
-  # `cargo build --release` is not here: it was ~2.5 min to prove that a profile
-  # the PR does not ship compiles. `cd.yml` builds the real image, which is that
-  # same check on the exact Dockerfile flags.
-  test:
-    name: cargo test --all-targets
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust 1.83
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.83"
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: cargo test
         run: cargo test --all-targets
