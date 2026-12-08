@@ -64,8 +64,17 @@ và `ux_provider_name_live` không chặn được vì hai row có tên khác nh
 Từ migration `0004` (`docs/schema.md §3, §3.1`):
 
 - `provider.preset_slug` nhận diện row thuộc preset nào — khớp theo `name` **hoặc** `base_url`, vì
-  "cùng một upstream" nghĩa là cùng `base_url` chứ không phải cùng tên. Ghi lúc create/update nên không
-  lệch được (`providers::preset_slug_for`).
+  "cùng một upstream" nghĩa là cùng `base_url` chứ không phải cùng tên (`providers::preset_slug_for`).
+  **Mọi** đường tạo/sửa row đều phải ghi cột này, không chỉ đường form: `create` (`POST /providers`),
+  `update` (`POST /providers/{id}`) và `enable_preset` (`POST /providers/preset/{slug}/enable` — switch
+  trên card). Bỏ một chỗ là đủ để hỏng bất biến, vì `ux_provider_preset_live` là **partial index**
+  (`WHERE preset_slug IS NOT NULL`): row có `preset_slug = NULL` **không** thuộc slot của preset nào,
+  nên nó không bị index chặn mà cũng không được card nhìn thấy — đúng lỗi 2 row/1 upstream quay lại
+  (HYP-406 vòng review 1 bắt được ở `enable_preset`).
+- Hai đường còn lại **không** mở cửa sau vào preset đã có row live: `POST /providers` với `base_url`
+  của preset đã cấu hình trả **400** kèm chỉ dẫn mở card tương ứng, và `POST /providers/{id}` trỏ một
+  row tự nhập vào preset đã có chủ cũng **400** (`providers::live_preset_row`). Nhờ vậy admin tạo key
+  thứ hai không thể vô tình sinh row thứ hai.
 - `ux_provider_preset_live` bảo đảm **tối đa một row live cho mỗi preset**. Thêm key thứ 2, thứ 3…
   cho OpenRouter là thêm hàng vào `provider_key` của **cùng** row đó — không tạo row mới.
 - Dữ liệu cũ có 2 row cùng upstream được **gộp tự động** khi boot: row id nhỏ nhất giữ lại, row kia
@@ -73,7 +82,8 @@ Từ migration `0004` (`docs/schema.md §3, §3.1`):
   (`src/db/reconcile.rs`). Không mất key, không mất dòng usage, không đứt `usage_log.provider_key_id`.
 - `preset_slug = NULL` = **upstream tự nhập ngoài preset** (vLLM, LM Studio, gateway nội bộ…). Đường
   `/providers/new` vẫn tồn tại cho việc này và nhiều row NULL cùng lúc là hợp lệ — ràng buộc unique chỉ
-  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; bốn preset đã có card cố định.
+  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; bốn preset đã có card cố định, nên
+  dùng nó cho một preset đã cấu hình là 400 (`create`), không phải một row thứ hai.
 
 Hệ quả cho vận hành: muốn dùng 2 tài khoản OpenRouter, **không** tạo provider thứ hai — mở card
 OpenRouter và thêm key thứ hai vào pool (`/providers` → card → dialog → "Thêm key"). Hai key đó chia sẻ

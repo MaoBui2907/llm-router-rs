@@ -75,7 +75,7 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `key_strategy` | TEXT NOT NULL DEFAULT `'fill_first'` | `'fill_first'` (key live nhỏ nhất `(priority, id)`) hoặc `'round_robin'` (key `last_used_at` cũ nhất). `docs/routing.md §4` |
 | `key_sticky_limit` | INTEGER NOT NULL DEFAULT `3` | `round_robin` giữ key vừa dùng bao nhiêu lần liên tiếp; `CHECK BETWEEN 1 AND 100` |
 | `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
-| `preset_slug` | TEXT NULL | **`0004`**. Slug preset mà row này đại diện (`deepseek`, `openrouter`, `commandcode`, `ollama`) — khớp theo `name` **hoặc** `base_url`. `NULL` = upstream tự nhập ngoài preset (đường `/providers/new` vẫn dùng, nhiều row cùng lúc được). Ghi lúc create/update bằng `providers::preset_slug_for`, nên cột không bao giờ lệch với `base_url` |
+| `preset_slug` | TEXT NULL | **`0004`**. Slug preset mà row này đại diện (`deepseek`, `openrouter`, `commandcode`, `ollama`) — khớp theo `name` **hoặc** `base_url`. `NULL` = upstream tự nhập ngoài preset (đường `/providers/new` vẫn dùng, nhiều row cùng lúc được). Ghi lúc create/update **và** lúc `enable_preset` (switch trên card) bằng `providers::preset_slug_for` / `preset.slug`, nên cột không bao giờ lệch với `base_url`; bỏ sót một writer là row rơi ra ngoài partial index bên dưới |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
 | `created_at`, `updated_at` | INTEGER | |

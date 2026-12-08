@@ -1056,3 +1056,158 @@ async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
         dialog.body
     );
 }
+
+/// HYP-406 AC-4 (CTO FAIL round 1) — **every** writer that creates a provider row
+/// must leave `preset_slug` NOT NULL when the row belongs to a preset, because
+/// `ux_provider_preset_live` is partial (`WHERE preset_slug IS NOT NULL`). A NULL
+/// there does not merely skip the index: the row falls outside the preset's slot,
+/// so `/providers/new` can mint a second live row for the same upstream, the
+/// OpenRouter card keeps pointing at the *first* row, and the key the admin just
+/// pasted becomes invisible in the dialog — the exact "2 key ⇒ 2 card" complaint
+/// HYP-404 exists to fix, reached through the route stage 1 deliberately kept.
+///
+/// The previous round of tests all missed it because they only used paths that
+/// happen to write the column: the card switch (which did not) was never checked
+/// for it, and `create` was only ever exercised with a non-preset `base_url`.
+#[tokio::test]
+async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // --- Path 1: the card's own switch (`/providers/preset/{slug}/enable`) ----
+    let csrf = browser.csrf("/providers").await;
+    let enabled = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    let card_row = provider_id_after(&harness, "openrouter").await;
+    let slug: Option<String> = sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
+        .bind(card_row)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("the card row is readable");
+    assert_eq!(
+        slug.as_deref(),
+        Some("openrouter"),
+        "the row the card switch inserts must carry its preset — NULL puts it \
+         outside ux_provider_preset_live and reopens the duplicate-row hole"
+    );
+
+    // --- Path 2: `/providers/new` pointed at the same upstream is refused ------
+    //
+    // This is the request that used to succeed: the admin pastes a second
+    // OpenRouter key on the hand-written form, gets a second row, and the card
+    // never shows the key (`ux_provider_name_live` does not stop it either —
+    // `openrouter-2` is a different name). It must be a 400 that says where to go,
+    // not a redirect and not an opaque "unique" error.
+    let csrf = browser.csrf("/providers/new").await;
+    let second = browser
+        .post_form(
+            "/providers",
+            &[
+                ("_csrf", &csrf),
+                ("name", "openrouter-second"),
+                ("display_name", "OpenRouter thứ hai"),
+                ("base_url", "https://openrouter.ai/api/v1"),
+                ("api_key", "sk-openrouter-second-3333"),
+                ("extra_headers", ""),
+            ],
+        )
+        .await;
+    assert_eq!(
+        second.status, 400,
+        "a second live row for a preset upstream must be refused, not created: {}",
+        second.body
+    );
+    assert!(
+        second.body.contains("/providers?open=openrouter")
+            || second.body.contains("card openrouter")
+            || second.body.contains("card <strong>openrouter")
+            || second.body.contains("open card"),
+        "the refusal names the card to use instead: {}",
+        second.body
+    );
+    let live_on_upstream: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider
+          WHERE archived_at IS NULL
+            AND lower(rtrim(trim(base_url), '/')) = 'https://openrouter.ai/api/v1'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .expect("the count runs");
+    assert_eq!(
+        live_on_upstream, 1,
+        "still exactly one live row on the OpenRouter upstream"
+    );
+
+    // --- Path 3: editing a custom row onto a preset that already has a row -----
+    //
+    // Same invariant from the other side: the editor writes `preset_slug`, so an
+    // edit that moves a hand-written upstream onto a taken preset would collide on
+    // the index; it has to be explained rather than surfaced as a slug clash.
+    let csrf = browser.csrf("/providers/new").await;
+    let custom = browser
+        .post_form(
+            "/providers",
+            &[
+                ("_csrf", &csrf),
+                ("name", "internal-vllm"),
+                ("display_name", "vLLM nội bộ"),
+                ("base_url", "http://vllm.internal:8000/v1"),
+                ("api_key", "sk-internal-4444"),
+                ("extra_headers", ""),
+            ],
+        )
+        .await;
+    assert_eq!(custom.status, 302, "a genuine custom upstream still works: {}", custom.body);
+    let custom_id = provider_id_after(&harness, "internal-vllm").await;
+    let slug: Option<String> = sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
+        .bind(custom_id)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("the custom row is readable");
+    assert_eq!(slug, None, "a hand-written upstream stays outside every preset");
+
+    let csrf = browser.csrf("/providers").await;
+    let moved = browser
+        .post_form(
+            &format!("/providers/{custom_id}"),
+            &[
+                ("_csrf", &csrf),
+                ("name", "internal-vllm"),
+                ("display_name", "vLLM nội bộ"),
+                ("base_url", "https://openrouter.ai/api/v1"),
+                ("key_strategy", "fill_first"),
+                ("key_sticky_limit", "3"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        moved.status, 400,
+        "moving a custom row onto a taken preset must be refused: {}",
+        moved.body
+    );
+    let still_custom: Option<String> =
+        sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
+            .bind(custom_id)
+            .fetch_one(&harness.state.pool)
+            .await
+            .expect("the custom row survives the rejected edit");
+    assert_eq!(still_custom, None, "the rejected edit changed nothing");
+
+    // The grid is still four cards plus the one genuine custom upstream, and the
+    // OpenRouter card still counts only the row the card owns.
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body.matches("<li class=\"provider-card").count(),
+        5,
+        "four presets + one hand-written upstream: {}",
+        page.body
+    );
+    let card = card_block(&page.body, "openrouter");
+    assert!(
+        card.contains(&format!("/providers/{card_row}/toggle")),
+        "the OpenRouter card still drives the row the switch created: {card}"
+    );
+}
