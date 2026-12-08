@@ -121,7 +121,15 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateErro
 /// The fourth migration merges duplicate `provider` rows that point at the same
 /// upstream and re-points every child row, so the same argument applies: it needs
 /// a way back that does not depend on the binary.
-pub const SNAPSHOT_MIGRATIONS: [i64; 2] = [3, 4];
+///
+/// The fifth migration (`0005`, HYP-412) rewrites the two facts every later stage
+/// reads: it back-fills `provider.supports_llm` / `supports_decision` (including
+/// turning a `verathos` row into decision-only) and defaults every existing alias
+/// to `plane = 'llm'`. It also **widens** `ux_model_alias_live` from `(alias)` to
+/// `(alias, plane)`, and widening is not reversible once aliases with the same
+/// name on two planes exist — rebuilding the old index would fail on that data.
+/// So the snapshot, not a down-migration, is the way back here too.
+pub const SNAPSHOT_MIGRATIONS: [i64; 3] = [3, 4, 5];
 
 /// Reconcile pass that finishes what a data-rewriting migration could not do
 /// without the master key (`src/db/reconcile.rs`, HYP-406).

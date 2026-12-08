@@ -561,6 +561,7 @@ async fn creating_an_alias_without_a_target_is_refused_with_a_message() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", ""),
                 ("upstream_model", ""),
                 ("price_in", ""),
@@ -611,6 +612,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("target_strategy", "round_robin"),
                 ("sticky_limit", "3"),
                 ("provider_id", &provider_id.to_string()),
@@ -649,6 +651,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
                 &format!("/models/{}", row.id),
                 &[
                     ("alias", "ds-flash"),
+                    ("plane", "llm"),
                     ("target_strategy", strategy),
                     ("sticky_limit", limit),
                     ("_csrf", &csrf),
@@ -673,6 +676,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             &format!("/models/{}", row.id),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("target_strategy", "fallback"),
                 ("sticky_limit", "1"),
                 ("_csrf", &csrf),
@@ -692,6 +696,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             &format!("/models/{}", row.id),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("target_strategy", "round_robin"),
                 ("sticky_limit", ""),
                 ("_csrf", &csrf),

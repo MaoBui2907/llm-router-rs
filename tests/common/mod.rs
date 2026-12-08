@@ -686,6 +686,7 @@ impl Harness {
                 "/models",
                 &[
                     ("alias", alias),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id),
                     ("upstream_model", upstream_model),
                     ("price_in", &price_in),

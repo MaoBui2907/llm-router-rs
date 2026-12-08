@@ -242,6 +242,7 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -532,6 +533,7 @@ async fn no_page_contains_a_plaintext_key_or_the_master_key_name() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),

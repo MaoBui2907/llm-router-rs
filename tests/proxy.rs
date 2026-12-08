@@ -604,6 +604,7 @@ async fn a_price_edit_does_not_rewrite_the_cost_of_past_requests() {
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id),
                 ("upstream_model", "mock-model"),
                 ("price_in", &(PRICE_IN * 2).to_string()),

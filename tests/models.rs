@@ -55,6 +55,7 @@ async fn create_alias(browser: &mut Browser, csrf: &str, provider_id: i64, alias
             "/models",
             &[
                 ("alias", alias),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -90,6 +91,7 @@ async fn creating_an_alias_stores_the_three_prices_and_renders_them() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -145,6 +147,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
                 "/models",
                 &[
                     ("alias", alias),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id.to_string()),
                     ("upstream_model", "deepseek-chat"),
                     ("price_in", "200000"),
@@ -179,6 +182,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
             &format!("/models/{}", null_alias.id),
             &[
                 ("alias", "ds-null"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "300000"),
@@ -241,6 +245,7 @@ async fn toggle_flips_the_alias_and_the_list_reflects_provider_state() {
             "/models",
             &[
                 ("alias", "ds-pro"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-reasoner"),
                 ("price_in", "550000"),
@@ -295,6 +300,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &deepseek.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -313,6 +319,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &other.to_string()),
                 ("upstream_model", "deepseek/deepseek-chat"),
                 ("price_in", "200000"),
@@ -335,6 +342,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &other.to_string()),
                 ("upstream_model", "deepseek/deepseek-chat"),
                 ("price_in", "250000"),
@@ -373,6 +381,7 @@ async fn alias_requires_a_live_provider() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),
@@ -410,6 +419,7 @@ async fn out_of_range_prices_are_rejected_by_the_form() {
                 "/models",
                 &[
                     ("alias", "ds-flash"),
+                    ("plane", "llm"),
                     ("provider_id", &provider_id.to_string()),
                     ("upstream_model", "deepseek-chat"),
                     ("price_in", price_in),
@@ -445,6 +455,7 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
             "/models",
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("provider_id", &provider_id.to_string()),
                 ("upstream_model", "deepseek-chat"),
                 ("price_in", "200000"),

@@ -47,16 +47,24 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
-    // Nothing configured: the four supported providers are still on screen.
+    // Nothing configured: every supported provider is still on screen.
+    // HYP-412: `verathos` (decision-only) is a preset like any other and gets
+    // exactly one card — 5 presets, 5 cards, no second card type.
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        4,
+        5,
         "one card per preset before anything is configured: {}",
         page.body
     );
-    for slug in ["deepseek", "openrouter", "commandcode", "ollama"] {
+    for slug in [
+        "deepseek",
+        "openrouter",
+        "commandcode",
+        "ollama",
+        "verathos",
+    ] {
         let card = card_block(&page.body, slug);
         assert!(
             card.contains("chưa cấu hình"),
@@ -89,7 +97,7 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
     let page = browser.get("/providers").await;
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        4,
+        5,
         "configuring a preset must not add a card: {}",
         page.body
     );
@@ -206,7 +214,7 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
     let page = browser.get("/providers").await;
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        4,
+        5,
         "one card per preset, never one per key: {}",
         page.body
     );
@@ -703,6 +711,7 @@ async fn a_card_shows_pool_size_alias_count_and_header_names_but_never_a_secret(
             "/models",
             &[
                 ("alias", "or-sonnet"),
+                ("plane", "llm"),
                 ("provider_id", &id.to_string()),
                 ("upstream_model", "anthropic/claude-sonnet-4.5"),
                 ("price_in", "3000000"),
@@ -1030,8 +1039,8 @@ async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        4,
-        "the renamed row is still the OpenRouter card, not a fifth one: {}",
+        5,
+        "the renamed row is still the OpenRouter card, not an extra one: {}",
         page.body
     );
     let card = card_block(&page.body, "openrouter");
@@ -1202,14 +1211,14 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
             .expect("the custom row survives the rejected edit");
     assert_eq!(still_custom, None, "the rejected edit changed nothing");
 
-    // The grid is still four cards plus the one genuine custom upstream, and the
-    // OpenRouter card still counts only the row the card owns.
+    // The grid is still one card per preset plus the one genuine custom upstream,
+    // and the OpenRouter card still counts only the row the card owns.
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
-        "four presets + one hand-written upstream: {}",
+        6,
+        "five presets + one hand-written upstream: {}",
         page.body
     );
     let card = card_block(&page.body, "openrouter");

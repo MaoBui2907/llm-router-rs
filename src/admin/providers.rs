@@ -147,6 +147,15 @@ pub struct ProviderRow {
 
 /// The two planes a provider can serve, as a validated value.
 ///
+/// The one error text for "a provider must serve something", shared by the form
+/// validator and the parser so the message cannot drift.
+const NEITHER_PLANE: &str =
+    "Provider phải phục vụ ít nhất một mặt phẳng: bật LLM hoặc Decision (hoặc cả hai).";
+
+fn flag_on(raw: &str) -> bool {
+    matches!(raw.trim(), "1" | "on" | "true")
+}
+
 /// The strings are **the same** as `model_alias.plane` (`0005`) on purpose: the
 /// "alias `llm` may only point at a provider with capability `llm`" rule then
 /// stays one comparison instead of a second mapping table that can drift.
@@ -179,25 +188,35 @@ impl Capabilities {
         }
     }
 
-    /// Parse what the provider form posts (`supports_llm` / `supports_decision`
-    /// checkbox values). The empty string means "checkbox not sent", i.e. off —
-    /// but **both** off is refused, because a provider that serves nothing can
-    /// never be a valid alias target and `0005`'s `CHECK` would abort the write
-    /// with a raw SQLite message.
+    /// Parse what the provider form posts (`supports_llm` / `supports_decision`).
+    ///
+    /// The form sends each box twice: a hidden `0` and, when ticked, a checkbox
+    /// `1` — so the last value decides and a missing value means "off". Both off
+    /// is refused, because a provider that serves nothing can never be a valid
+    /// alias target and `0005`'s `CHECK` would abort the write with a raw SQLite
+    /// message instead of a form error.
     pub fn parse(raw_llm: &str, raw_decision: &str) -> Result<Self, String> {
-        let flag = |raw: &str| matches!(raw.trim(), "1" | "on" | "true");
         let parsed = Self {
-            llm: flag(raw_llm),
-            decision: flag(raw_decision),
+            llm: flag_on(raw_llm),
+            decision: flag_on(raw_decision),
         };
         if !parsed.llm && !parsed.decision {
-            return Err(
-                "Provider phải phục vụ ít nhất một mặt phẳng: bật LLM hoặc Decision \
-                 (hoặc cả hai)."
-                    .to_string(),
-            );
+            return Err(NEITHER_PLANE.to_string());
         }
         Ok(parsed)
+    }
+
+    /// [`Capabilities::parse`], but "neither field posted at all" is `None`
+    /// instead of an error — the form is the only writer that always posts both
+    /// (a hidden `0` plus the checkbox), so a body without them is a client that
+    /// predates `0005`. Such a client must not silently *change* a capability it
+    /// knows nothing about: `None` lets the caller keep what is already stored
+    /// (edit) or take the preset default (create).
+    pub fn parse_opt(raw_llm: &str, raw_decision: &str) -> Result<Option<Self>, String> {
+        if raw_llm.trim().is_empty() && raw_decision.trim().is_empty() {
+            return Ok(None);
+        }
+        Self::parse(raw_llm, raw_decision).map(Some)
     }
 
     pub fn supports(self, plane: &str) -> bool {
@@ -699,6 +718,7 @@ pub fn parse_extra_headers(raw: &str) -> Result<Vec<(String, String)>, String> {
 pub fn validate_provider(
     raw: &ProviderForm,
     allow_insecure: bool,
+    capabilities: Capabilities,
 ) -> Result<ProviderInput, String> {
     let name = validate_slug(&raw.name)?;
     let display_name = raw.display_name.trim().to_string();
@@ -716,7 +736,11 @@ pub fn validate_provider(
     let headers = parse_extra_headers(&raw.extra_headers)?;
     let key_strategy = validate_key_strategy(&raw.key_strategy)?;
     let key_sticky_limit = validate_sticky_limit(&raw.key_sticky_limit)?;
-    let capabilities = Capabilities::parse(&raw.supports_llm, &raw.supports_decision)?;
+    // `capabilities` is the caller's fallback (the preset on create, the stored
+    // row on edit) for a body that predates `0005`; anything the form *did* post
+    // wins, and "both unticked" is still refused rather than defaulted.
+    let capabilities =
+        Capabilities::parse_opt(&raw.supports_llm, &raw.supports_decision)?.unwrap_or(capabilities);
     Ok(ProviderInput {
         name,
         display_name,
@@ -1000,12 +1024,13 @@ pub struct ProviderForm {
     /// Consecutive uses one key may take (`round_robin` only), 1..=100.
     #[serde(default)]
     pub key_sticky_limit: String,
-    /// `1` when the "LLM" capability checkbox is ticked. Absent = unticked, so a
-    /// plain HTML form (no JavaScript) still posts the right thing — the pair is
-    /// validated by [`Capabilities::parse`], never defaulted here.
+    /// `1` when the "LLM" capability checkbox is ticked ("0" from its hidden
+    /// twin). The pair is validated by [`Capabilities::parse`], never defaulted
+    /// here — a plain HTML form (no JavaScript) posts the hidden value.
     #[serde(default)]
     pub supports_llm: String,
-    /// `1` when the "Decision" capability checkbox is ticked.
+    /// `1` when the "Decision" capability checkbox is ticked ("0" from its hidden
+    /// twin).
     #[serde(default)]
     pub supports_decision: String,
     /// Which preset the admin picked. Only used to re-render the form — it is
@@ -1687,7 +1712,15 @@ async fn create(
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
 
-    let input = match validate_provider(&form, state.config.allow_insecure_upstream) {
+    // A new row takes its capability from the form; if the body carries none at
+    // all (a client that predates `0005`), the preset the admin picked decides —
+    // which is exactly what the form was pre-filled with.
+    // (`custom` is the blank form, which the form pre-fills as LLM-only.)
+    let fallback = match preset_for_slug(&form.preset) {
+        Some(preset) => preset.capabilities,
+        None => Capabilities::LLM_ONLY,
+    };
+    let input = match validate_provider(&form, state.config.allow_insecure_upstream, fallback) {
         Ok(input) => input,
         Err(message) => return form_error(&state, &session, None, form, message).await,
     };
@@ -2028,7 +2061,13 @@ async fn update(
     session.verify_csrf(&form.csrf)?;
     let existing = load_provider(&state, id).await?;
 
-    let input = match validate_provider(&form, state.config.allow_insecure_upstream) {
+    // An edit keeps the row's stored capability unless the form posts one, so a
+    // body written before `0005` can never widen or narrow a live provider.
+    let input = match validate_provider(
+        &form,
+        state.config.allow_insecure_upstream,
+        existing.capabilities(),
+    ) {
         Ok(input) => input,
         Err(message) => return form_error(&state, &session, Some(&existing), form, message).await,
     };
@@ -3281,16 +3320,16 @@ mod tests {
     #[test]
     fn provider_form_trims_the_key_and_allows_empty() {
         let mut f = form("ok-provider", "https://example.com/v1");
-        let input = validate_provider(&f, false).unwrap();
+        let input = validate_provider(&f, false, Capabilities::LLM_ONLY).unwrap();
         assert_eq!(input.api_key.as_deref(), Some("sk-upstream-test-key-1234"));
 
         f.name = "ollama".into();
         f.api_key = "   ".into();
-        let input = validate_provider(&f, false).unwrap();
+        let input = validate_provider(&f, false, Capabilities::LLM_ONLY).unwrap();
         assert_eq!(input.api_key, None, "empty key must stay optional");
 
         f.api_key = "key\nwith-newline".into();
-        assert!(validate_provider(&f, false).is_err());
+        assert!(validate_provider(&f, false, Capabilities::LLM_ONLY).is_err());
     }
 
     #[test]
@@ -3326,7 +3365,7 @@ mod tests {
     #[test]
     fn the_provider_form_carries_the_pool_strategy() {
         let mut f = form("ok-provider", "https://example.com/v1");
-        let input = validate_provider(&f, false).unwrap();
+        let input = validate_provider(&f, false, Capabilities::LLM_ONLY).unwrap();
         assert_eq!(
             input.key_strategy, "fill_first",
             "the default is fill_first"
@@ -3335,7 +3374,7 @@ mod tests {
 
         f.key_strategy = "round_robin".into();
         f.key_sticky_limit = "5".into();
-        let input = validate_provider(&f, false).unwrap();
+        let input = validate_provider(&f, false, Capabilities::LLM_ONLY).unwrap();
         assert_eq!(input.key_strategy, "round_robin");
         assert_eq!(input.key_sticky_limit, 5);
     }
@@ -3447,7 +3486,13 @@ mod tests {
         assert_eq!(empty.len(), PRESETS.len());
         assert_eq!(
             empty.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(),
-            vec!["deepseek", "openrouter", "commandcode", "ollama", "verathos"],
+            vec![
+                "deepseek",
+                "openrouter",
+                "commandcode",
+                "ollama",
+                "verathos"
+            ],
             "the grid keeps PRESETS order so the layout is stable"
         );
         for card in &empty {
@@ -3473,7 +3518,12 @@ mod tests {
         );
         assert_eq!(verathos.capability_label(), "Decision");
         for card in empty.iter().filter(|c| c.slug != "verathos") {
-            assert_eq!(card.capability_slug(), "llm", "{} stays llm-only", card.slug);
+            assert_eq!(
+                card.capability_slug(),
+                "llm",
+                "{} stays llm-only",
+                card.slug
+            );
         }
         assert_eq!(
             empty

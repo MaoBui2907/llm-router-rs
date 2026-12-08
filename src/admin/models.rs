@@ -420,8 +420,8 @@ async fn live_target_count(state: &AppState, alias_id: i64) -> Result<i64, sqlx:
 ///
 /// Deliberately explicit about **both** sides: the operator has either picked the
 /// wrong plane or the wrong provider, and a message that only says "không hợp lệ"
-/// leaves them guessing which. Like the plan itself, the check is a comparison of
-/// two stored values — never a branch on a provider/preset name.
+/// leaves them guessing which. Like the plane itself, the check is a comparison of
+/// two stored values — never a branch on a provider name or slug.
 pub fn plane_mismatch_message(alias_plane: &str, provider: &ProviderOption) -> String {
     let capabilities = provider.capabilities();
     format!(
@@ -446,14 +446,17 @@ pub fn plane_mismatch(alias_plane: &str, provider: &ProviderOption) -> Option<St
 }
 
 /// Load one provider option (live rows only) — used by the plane check.
-async fn provider_option(state: &AppState, provider_id: i64) -> Result<Option<ProviderOption>, sqlx::Error> {
-    Ok(sqlx::query_as::<_, ProviderOption>(
+async fn provider_option(
+    state: &AppState,
+    provider_id: i64,
+) -> Result<Option<ProviderOption>, sqlx::Error> {
+    sqlx::query_as::<_, ProviderOption>(
         "SELECT id, name, display_name, enabled, supports_llm, supports_decision \
            FROM provider WHERE id = ?1 AND archived_at IS NULL",
     )
     .bind(provider_id)
     .fetch_optional(&state.pool)
-    .await?)
+    .await
 }
 
 /// `ux_mat_triple`, asked before the insert so the operator gets a message

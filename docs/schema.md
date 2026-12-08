@@ -75,7 +75,9 @@ Upstream OpenAI-compatible. Không hard-code DeepSeek: seed gợi ý trong UI, d
 | `key_strategy` | TEXT NOT NULL DEFAULT `'fill_first'` | `'fill_first'` (key live nhỏ nhất `(priority, id)`) hoặc `'round_robin'` (key `last_used_at` cũ nhất). `docs/routing.md §4` |
 | `key_sticky_limit` | INTEGER NOT NULL DEFAULT `3` | `round_robin` giữ key vừa dùng bao nhiêu lần liên tiếp; `CHECK BETWEEN 1 AND 100` |
 | `extra_headers_json` | TEXT | header tĩnh (JSON). Giá trị secret mã hoá riêng từng value, AAD = `<uid>\|header:<tên header lowercase>` trước khi đưa vào JSON |
-| `preset_slug` | TEXT NULL | **`0004`**. Slug preset mà row này đại diện (`deepseek`, `openrouter`, `commandcode`, `ollama`) — khớp theo `name` **hoặc** `base_url`. `NULL` = upstream tự nhập ngoài preset (đường `/providers/new` vẫn dùng, nhiều row cùng lúc được). Ghi lúc create/update **và** lúc `enable_preset` (switch trên card) bằng `providers::preset_slug_for` / `preset.slug`, nên cột không bao giờ lệch với `base_url`; bỏ sót một writer là row rơi ra ngoài partial index bên dưới |
+| `preset_slug` | TEXT NULL | **`0004`**. Slug preset mà row này đại diện (`deepseek`, `openrouter`, `commandcode`, `ollama`, `verathos`) — khớp theo `name` **hoặc** `base_url`. `NULL` = upstream tự nhập ngoài preset (đường `/providers/new` vẫn dùng, nhiều row cùng lúc được). Ghi lúc create/update **và** lúc `enable_preset` (switch trên card) bằng `providers::preset_slug_for` / `preset.slug`, nên cột không bao giờ lệch với `base_url`; bỏ sót một writer là row rơi ra ngoài partial index bên dưới |
+| `supports_llm` | INTEGER NOT NULL DEFAULT `1` | **`0005`**. Provider phục vụ mặt phẳng LLM (`POST /v1/chat/completions`). `CHECK IN (0,1)` |
+| `supports_decision` | INTEGER NOT NULL DEFAULT `0` | **`0005`**. Provider phục vụ mặt phẳng System One (`POST /v1/systemone`, stage 2). `CHECK IN (0,1) AND supports_llm + supports_decision >= 1` — cặp "không phục vụ gì" bị chặn ở tầng DB, không chỉ ở HTTP |
 | `enabled` | INTEGER 0/1 | tắt = alias trỏ tới provider này trả `provider_disabled` |
 | `archived_at` | INTEGER NULL | archive thay xoá |
 | `created_at`, `updated_at` | INTEGER | |
@@ -92,7 +94,8 @@ chỉ hiện row id nhỏ nhất — row còn lại mồ côi dù alias/usage v�
 
 Migration `0004_provider_preset_merge.sql` chạy một lần (forward-only, như `0001`–`0003`) và làm:
 
-1. Thêm `preset_slug`, backfill cho row **live** khớp `name` hoặc `base_url` của 4 preset.
+1. Thêm `preset_slug`, backfill cho row **live** khớp `name` hoặc `base_url` của 4 preset (danh sách lúc
+   `0004`; `0005` thêm preset thứ năm, `verathos`).
 2. Row giữ = `MIN(id)` của preset; các row còn lại bị **archive**, `name` đổi thành
    `merged-<drop id>-to-<keep id>` (nhường `ux_provider_name_live`, và là dấu để bước reconcile tìm lại).
 3. Re-point `provider_key`, `model_alias_target`, `model_alias.provider_id`, `usage_log.provider_id` sang
@@ -132,6 +135,33 @@ insert-ngủ → flip `auth_kind` → enable trong **một** transaction.
 
 **Vì sao không dùng NULL / không rebuild bảng:** bỏ `NOT NULL` đòi rebuild bảng (cách "chuẩn" của SQLite), mà rebuild cần `PRAGMA foreign_keys=OFF` **ngoài** transaction — trong transaction pragma đó là no-op, `defer_foreign_keys` vẫn fail ở `COMMIT` vì `model_alias`/`usage_log` trỏ tới bảng bị `DROP`, và driver SQLite của sqlx **luôn** bọc mỗi migration trong transaction (`-- no-transaction` chỉ Postgres tôn trọng). Đã đo trên SQLite 3.40: cả hai đường đều `FOREIGN KEY constraint failed`. `ALTER TABLE … ADD COLUMN` với DEFAULT hằng là thao tác O(1) metadata, hợp lệ trong transaction, không đụng FK/AUTOINCREMENT/index.
 
+### 3.2 Hai mặt phẳng: capability provider + plane alias (`0005`)
+
+Router phục vụ hai mặt phẳng trên **một** engine định tuyến: `llm` (`POST /v1/chat/completions`) và
+`decision` (System One, `POST /v1/systemone` — stage 2/HYP-413). Hai migration fact ở §3/§4 là nền:
+
+- **Provider** khai báo capability bằng hai cột 0/1 chứ không phải một cột TEXT chứa JSON array.
+  Lý do: SQLite không có kiểu array, nên JSON trong TEXT **không** có `CHECK` nào bảo vệ nội dung
+  (`{}` hay `["lmm"]` viết sai đều lọt) và mọi câu lọc theo mặt phẳng phải `json_each(...)` hoặc
+  `LIKE '%decision%'` — cái sau sai ngay khi có capability tên na ná. Hai cột cho phép ràng buộc
+  "ít nhất một capability" ngay ở DB và câu lọc của stage 2 là `WHERE supports_decision = 1`, dùng
+  được index thường. Capability thứ ba (nếu có sau này) là một `ALTER TABLE ADD COLUMN` O(1).
+- **Alias** có `plane` với đúng hai giá trị `'llm'` / `'decision'` — trùng tên với capability để câu
+  kiểm tra "alias plane X chỉ trỏ provider có capability X" là một phép so chuỗi, không phải bảng ánh
+  xạ thứ hai có thể lệch (`admin::models::plane_mismatch`, trả 400 nêu **cả hai** phía).
+- **Preset `verathos`** là provider **chỉ decision**: `supports_llm = 0`, `supports_decision = 1`
+  (backfill trong `0005` cho row đã có `preset_slug = 'verathos'`). Nó vẫn là **một card** trong grid
+  như mọi preset khác — capability là badge, không phải loại card thứ hai, và không có luồng "thêm
+  provider decision" riêng.
+
+Backfill: mọi row `provider` có trước `0005` nhận `supports_llm = 1` (đó là tất cả những gì router cũ
+phục vụ được — mô tả đúng, không phải lựa chọn tuỳ ý), mọi `model_alias` nhận `plane = 'llm'`.
+
+**Rollback = snapshot, không phải down-migration.** `ux_model_alias_live` đổi `(alias)` →
+`(alias, plane)` là **nới** ràng buộc: một khi đã có hai alias cùng tên khác plane, dựng lại index cũ
+sẽ fail. Vì vậy `0005` nằm trong `SNAPSHOT_MIGRATIONS` (`src/db/mod.rs`) và đường lùi là bản
+`backup/pre-migrate-0005-*.db` do boot ghi trước khi migrate (`§7.4`), giống `0003`/`0004`.
+
 ## 4. `model_alias`
 
 Ánh xạ `body.model` → (provider, upstream model, giá). Mỗi alias 1 upstream model; nhiều alias có thể trỏ cùng upstream model (đây là hành vi mong muốn: nhiều tên gọi, giá riêng nếu cần).
@@ -139,7 +169,8 @@ insert-ngủ → flip `auth_kind` → enable trong **một** transaction.
 | Cột | Kiểu | Ghi chú |
 |---|---|---|
 | `id` | INTEGER PK | |
-| `alias` | TEXT | chuỗi client gửi; unique trong các hàng live |
+| `alias` | TEXT | chuỗi client gửi; unique trong các hàng live **theo `(alias, plane)`** |
+| `plane` | TEXT NOT NULL DEFAULT `'llm'` | **`0005`**. Mặt phẳng của alias: `'llm'` (`/v1/chat/completions`) hoặc `'decision'` (`/v1/systemone`, stage 2). `CHECK IN ('llm','decision')`. Đặt lúc create; **không sửa được** sau đó — đổi plane sẽ lái traffic đang chạy sang endpoint khác, muốn đổi thì tạo alias mới cùng tên ở plane kia |
 | `provider_id` | INTEGER FK → `provider(id)` ON DELETE RESTRICT | không xoá provider còn alias live |
 | `upstream_model` | TEXT | vd `deepseek-chat`, `deepseek-reasoner` |
 | `price_in_micro_per_mtok` | INTEGER ≥0 | input **uncached**, micro-USD / 1M token |
@@ -157,7 +188,10 @@ nhất `(priority, id)` — trigger `model_alias_mirror_*` ghi đè mọi giá t
 duy nhất cho "alias này hiện trỏ đâu" ở những chỗ chưa biết target (list, `/v1/models`). Thêm/bớt target:
 `docs/routing.md §7.2`.
 
-Index: `ux_model_alias_live(alias) WHERE archived_at IS NULL`; `ix_model_alias_provider(provider_id)`.
+Index: `ux_model_alias_live(alias, plane) WHERE archived_at IS NULL` (**`0005`**, trước đó là `(alias)`);
+`ix_model_alias_provider(provider_id)`; `ix_model_alias_plane(plane) WHERE archived_at IS NULL` (**`0005`**).
+Hai alias **cùng tên khác plane** là hợp lệ (HYP-409 cần alias OpenRouter decision bên cạnh alias LLM cùng
+tên); cùng tên cùng plane vẫn bị chặn.
 Giá **không** có bảng lịch sử: giá đúng tại thời điểm request được **snapshot** vào `usage_log`, nên log cũ luôn tái lập được cost (xem §7).
 
 ## 4a. `provider_key` — pool upstream credential của một provider (`0003`)

@@ -46,7 +46,8 @@ Thuật ngữ dùng trong toàn bộ tài liệu:
 
 | Thuật ngữ | Nghĩa |
 |---|---|
-| **alias** | Chuỗi client gửi ở `body.model`. Vẫn unique trong các hàng live (`ux_model_alias_live`) |
+| **alias** | Chuỗi client gửi ở `body.model`. Unique trong các hàng live **theo `(alias, plane)`** từ `0005` — hai alias cùng tên khác plane là hợp lệ |
+| **plane** | Mặt phẳng của alias: `llm` (`/v1/chat/completions`) hoặc `decision` (`/v1/systemone`, stage 2). Alias chỉ trỏ provider phục vụ đúng plane đó (`0005`) |
 | **target** | Một cặp `(provider, upstream_model)` + giá riêng, thuộc 1 alias |
 | **key** | Một upstream credential thuộc 1 provider (key pool) |
 | **attempt** | Một lần gọi HTTP tới `(target, key)`. Một request khách = 1..`ROUTER_MAX_ATTEMPTS` attempt |

@@ -317,6 +317,7 @@ async fn set_alias_strategy(browser: &mut Browser, alias_id: i64, strategy: &str
             &format!("/models/{alias_id}"),
             &[
                 ("alias", "ds-flash"),
+                ("plane", "llm"),
                 ("target_strategy", strategy),
                 ("sticky_limit", &sticky),
                 ("_csrf", &csrf),
