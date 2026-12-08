@@ -133,7 +133,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 - **HTML đúng ngữ nghĩa**: `table` + `th` + `label` gắn input, `<fieldset>` nhóm. Không có `div` giả bảng.
 - **Không framework, không build step** (`docs/spec.md §2`): vendored htmx, 1 file CSS, `include_str!`. Thiết kế mới giữ nguyên: **1 file CSS, 0 JS mới bắt buộc**.
 - **Server-rendered, submit thường**: form hoạt động khi JS tắt. Phải giữ.
-- **htmx dùng đúng 2 chỗ, không mở rộng**: `providers/list.html:99-102` (nút `Test kết nối` của card, target `#probe-{id}`) và `providers/keys.html:101-104` (test từng key trong pool, target `#key-probe-{id}`). Cả hai là *một request lấy HTML về đắp vào một ô* — không phải JS của app, và form vẫn submit thường khi JS tắt.
+- **htmx dùng đúng 3 chỗ, không mở rộng**: `providers/list.html` (nút `Test kết nối` của card, target `#probe-{id}`), `providers/keys.html` (test từng key trong pool, target `#key-probe-{id}`), và `providers/list.html` (HYP-405 — `hx-get` fragment của card, target `#provider-dialog-body`). Cả ba là *một request lấy HTML về đắp vào một chỗ* — không phải JS của app, không framework, không build step; form vẫn submit thường khi JS tắt (`href` của card trỏ `/providers/{id}` hoặc `/providers/new?preset=…`).
 - **Nội dung tiếng Việt cụ thể, có dấu**: "Request thiếu usage", "phiên này", "vượt mức tối đa"… Đây là tài sản; nhiều test bám vào, và nó đúng hơn thuật ngữ tiếng Anh chung chung.
 
 ---
