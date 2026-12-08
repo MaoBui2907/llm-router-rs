@@ -7,12 +7,12 @@
 //! guessed at the edge:
 //!
 //! * **free** means `pricing.prompt == 0 && pricing.completion == 0`, parsed as a
-//!   number — never the `:free` name suffix. 4 of the 15 free OpenRouter models
-//!   (08/12/2026) carry no suffix (`stealth/tinsel-alpha`,
-//!   `google/lyria-3-pro-preview`, `google/lyria-3-clip-preview`,
-//!   `openrouter/free`), and `scaledown/summarize` has `completion == 0` with
-//!   `prompt > 0`, so it is **not** free.
-//! * **`-1`** is a *variable* price (auto-router, Pareto router): printed as
+//!   number — never the `:free` model-name suffix. Measured upstream on
+//!   08/12/2026: 4 of 15 free ids carry no suffix (`stealth/tinsel-alpha`,
+//!   `google/lyria-3-pro-preview`, `google/lyria-3-clip-preview`, the
+//!   "free models router" id), and `scaledown/summarize` has `completion == 0`
+//!   with `prompt > 0`, so it is **not** free.
+//! * **`-1`** is a *variable* price (auto router, Pareto router): printed as
 //!   "biến động", never converted to a number and never counted as free.
 //!
 //! Prices are USD **per token** upstream and micro-USD **per 1M tokens** here:
@@ -76,11 +76,13 @@ impl ModelCatalogue {
     /// into a dashboard form, and the cut is stated, never silent.
     pub const PAGE_SIZE: usize = 50;
 
-    /// Model count the page states: `N/M model` where M is the unfiltered total.
-    pub fn shown(&self) -> usize {
+    /// Rows the current filter matched — `15` for the free filter on today's
+    /// OpenRouter payload, `M` (all callable models) when the filter is off.
+    pub fn matched(&self) -> usize {
         self.rows().len()
     }
 
+    /// Every callable model the upstream published, before the free filter.
     pub fn total(&self) -> usize {
         self.all.len()
     }
@@ -178,8 +180,8 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
     }
 }
 
-/// What one `pricing.*` value says. `-1` is not a price of -1 USD: OpenRouter
-/// uses it for "this is an auto-router, the cost depends on the model it picks".
+/// What one `pricing.*` value says. `-1` is not a price of -1 USD: the upstream
+/// uses it for "this is an auto router, the cost depends on the model it picks".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Price {
     /// micro-USD / 1M tokens (already converted from USD/token).
@@ -340,7 +342,10 @@ pub struct ModelsTemplate {
     outcome: &'static str,
     detail: String,
     total: usize,
+    /// Rows on **this page** — what the fragment actually printed.
     shown: usize,
+    /// Rows the filter matched, which is `total` when the filter is off.
+    matched: usize,
     free_filter: bool,
     page: usize,
     pages: usize,
@@ -361,15 +366,16 @@ pub fn render(
 ) -> Result<String, askama::Error> {
     let ok = outcome == "ok";
     let (page, _start, rows) = catalogue.page(page);
-    let shown_rows = catalogue.shown();
-    let pages = shown_rows.div_ceil(ModelCatalogue::PAGE_SIZE).max(1);
+    let matched = catalogue.matched();
+    let pages = matched.div_ceil(ModelCatalogue::PAGE_SIZE).max(1);
     ModelsTemplate {
         provider_id,
         ok,
         outcome,
         detail: detail.to_string(),
         total: catalogue.total(),
-        shown: shown_rows,
+        shown: rows.len(),
+        matched,
         free_filter: catalogue.free_filter,
         page,
         pages,
@@ -409,7 +415,7 @@ mod tests {
                     "top_provider": {"max_completion_tokens": 4000}
                 },
                 {
-                    "id": "openrouter/auto",
+                    "id": "vendor/auto",
                     "name": "Auto Router",
                     "context_length": 2000000,
                     "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
@@ -464,7 +470,7 @@ mod tests {
             "a zero completion price alone is not a free model"
         );
         // `-1` is variable, and variable is not free.
-        let auto = by_id("openrouter/auto");
+        let auto = by_id("vendor/auto");
         assert!(auto.variable);
         assert!(!auto.free);
         assert_eq!(auto.price_in, None, "a variable price has no number");
@@ -497,7 +503,7 @@ mod tests {
             vec!["stealth/tinsel-alpha", "google/gemma-4-31b-it:free"],
             "the free toggle hides variable-priced routers and non-free models"
         );
-        assert_eq!(free.shown(), 2);
+        assert_eq!(free.matched(), 2);
         assert_eq!(free.total(), 5, "the count line states N/M");
     }
 

@@ -17,12 +17,15 @@
 {% else if total == 0 %}
   <span class="badge warn">upstream không trả model nào dùng được qua /chat/completions</span>
 {% else %}
-<div class="model-catalogue" data-model-count="{{ shown }}" data-model-total="{{ total }}"
-     data-free="{{ free_filter }}" data-page="{{ page }}">
+{#- `data-model-count` is what the count line states (models that matched, i.e.
+    the number after the free filter); `data-model-page-rows` is how many were
+    printed on this page. They differ only past the first page of 50. -#}
+<div class="model-catalogue" data-model-count="{{ matched }}" data-model-total="{{ total }}"
+     data-model-page-rows="{{ shown }}" data-free="{{ free_filter }}" data-page="{{ page }}">
   <div class="model-catalogue-head">
     <span class="footnote">
       <strong>hiển thị {{ shown }}/{{ total }} model</strong> dùng được qua <code>/chat/completions</code>
-      {% if free_filter %}· đang lọc <strong>chỉ model free</strong>{% endif %}
+      {% if free_filter %}· <strong>chỉ model free: {{ matched }}/{{ total }}</strong>{% endif %}
       {% if pages > 1 %}· trang {{ page }}/{{ pages }} ({{ page_size }} model mỗi trang){% endif %}
     </span>
     <a class="button tiny {% if free_filter %}secondary{% endif %}"
@@ -34,7 +37,7 @@
     </a>
   </div>
 
-  {% if shown == 0 %}
+  {% if matched == 0 %}
     <p class="footnote">Không có model free trong danh sách upstream trả về — <a
        href="/providers/{{ provider_id }}/models"
        hx-get="/providers/{{ provider_id }}/models"
