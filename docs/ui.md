@@ -119,7 +119,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 
 ### 2.5 Phát hiện mới (ngoài 12 điểm)
 
-1. **Inline JS còn nằm trong Rust, không chỉ template.** `src/admin/providers.rs:1256-1278` (`render_model_suggestions`) sinh `onclick=...` bằng `format!`. Nếu Engineer chỉ sửa `src/templates/**` thì vẫn còn 1 `onclick` và 2 thuộc tính `data-model-count` / `data-result` do Rust sinh. Phạm vi việc phải ghi rõ tệp này.
+1. **Inline JS còn nằm trong Rust, không chỉ template.** `src/admin/providers.rs` từng có `render_model_suggestions` sinh `onclick=...` bằng `format!`. **Đã trả xong ở HYP-400**: fragment nay là `src/templates/providers/models.html` (askama escape id/name), `onclick` còn đúng 1 dòng trong template, không còn `format!` dựng HTML.
 2. **`onchange` điều hướng ở `providers/form.html:37`** (`window.location='/providers/new?preset='+…`) là bẫy bàn phím: dùng ↑/↓ trong `<select>` sẽ nhảy trang trước khi chọn xong, và mất toàn bộ dữ liệu đã nhập mà không hỏi. Đây là lỗi tương tác, không phải lỗi "code inline xấu".
 3. **Form dài không có mốc.** `providers/form.html` có nhiều fieldset nhưng nút submit + banner lỗi chỉ ở đáy/đỉnh: sửa sai 1 ô ở giữa phải cuộn 2 chiều. Cần lỗi tại chỗ (`aria-describedby` + `.error-text`) và nút Lưu kẹp trong fieldset cuối.
 4. **`/usage` không phân biệt "chưa có traffic" với "lọc không khớp".** Hai chuỗi khác nhau (`Chưa có request nào trong 14 ngày` / `Không có request nào khớp bộ lọc`) nhưng cùng một khối `.empty` không gợi ý hành động. Trạng thái "lọc không khớp" phải kèm nút **Xoá bộ lọc**.
@@ -888,6 +888,38 @@ Thay đổi:
 3. `.error-text` gắn bằng `aria-describedby` ngay dưới field lỗi (hiện tại lỗi nằm rời phía trên).
 4. Key upstream: thêm `.hint` nói rõ đang lưu 4 ký tự cuối (`…a91f`) — hiện người dùng không biết key nào đang lưu.
 
+#### 6.4.1 Panel **Model của upstream** (HYP-400, dưới card Upstream keys)
+
+Chỉ có ở trang provider **đã tồn tại** (`is_new == false`) — provider chưa lưu thì chưa có `id` để gọi
+`/models`. Panel **không** tự fetch khi mở trang (mỗi lần gọi là một request tới upstream, tối đa 10 s):
+
+```
+┌ card: Model của upstream ────────────────── .section-note: lấy từ /v1/models ┐
+│ Context, output tối đa, giá in/out/cached và model nào đang free.           │
+│ [ Lấy danh sách model ]   .hint: mỗi lần bấm là một request tới upstream   │
+│ #provider-models  → (rỗng cho tới khi bấm)                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+`#provider-models` là **htmx target**; nút là `<a href="/providers/{id}/models">` + `hx-get` (cùng
+endpoint), nên tắt JS thì trình duyệt chỉ hiện fragment — **không** có nhánh "chỉ dùng được khi có JS".
+`#provider-models:empty { display: none }` giữ panel không vẽ hộp rỗng trước lần bấm đầu.
+
+Nội dung fragment (dùng chung với §6.6) là bảng 7 cột từ 768px, và **card 2 dòng** dưới 768px:
+
+```
+│ Model / Context / Output tối đa / Giá in / Giá out / Giá cached / Modality   │  ← >=768px
+│ <button>vendor/model-a</button> Name  [free]                                 │
+│ Context: 1 048 576 · Output tối đa: 943 718 · Giá in: 0 (0) · …            │  ← <768px
+```
+
+Lý do card ở mobile: bảng 7 cột ở 360px tràn ngang — đúng lỗi HYP-399 B1. Không có `min-width` nào
+trong fragment; mỗi ô là `overflow-wrap: anywhere`.
+
+Dòng đầu của fragment: `hiển thị 50/472 model dùng được qua /chat/completions · trang 1/10` và toggle
+`Chỉ model free` / `Bỏ lọc free` (link thật `?free=1`). Số đếm **luôn** nói rõ N/M — không cắt âm thầm
+(472 model OpenRouter hôm 08/12/2026, 50 dòng/trang).
+
 ### 6.5 `GET /models` — `models/list.html`
 Trường thật: Alias · Provider · Model upstream · Input / 1M · Cached / 1M · Output / 1M · Context · Trạng thái.
 
@@ -935,10 +967,11 @@ THÊM MODEL ALIAS
 │ Provider       [ deepseek (main) ▾ ]                                       │
 │ Model upstream [ deepseek-chat                              ]              │
 │   [ Lấy model gợi ý từ provider ]                                          │
-│   #model-suggestions  →  ┌ vùng cuộn 180px ────────────────────────┐       │
-│                          │ 12 model dùng được qua /chat/completions │       │
-│                          │ [deepseek-chat] [deepseek-reasoner] …    │       │
-│                          └──────────────────────────────────────────┘       │
+│   #model-suggestions  →  ┌ hiển thị 50/472 model · [Chỉ model free] ──┐  │
+│                          │ MODEL         CONTEXT  OUTPUT   GIÁ IN  …  │  │
+│                          │ deepseek-chat 65 536   8 192    200 000 …  │  │
+│                          │ vendor/model-x  1 048 576  943 718  0 (0) … │  │
+│                          └ [‹ Trước] trang 1/10 [Sau ›] ───────────────┘  │
 │ Context window [ 65536 ]  .hint: để trống = không khai báo                 │
 └────────────────────────────────────────────────────────────────────────────┘
 ┌ fieldset: Giá (micro-USD / 1M token) ──────────────────────────────────────┐
@@ -953,8 +986,10 @@ THÊM MODEL ALIAS
 ```
 
 - Dòng **"≈ USD"** là echo chỉ đọc (không phải input) ⇒ hết lỗi gõ sai bậc 1.000×. Cần helper format trong `src/admin/view.rs` (trong phạm vi cho phép).
-- `#model-suggestions` là **target htmx** — id này phải giữ (nút ở `models/form.html:54` gọi `/providers/{id}/models`). Nút này đang có `onclick` dài → xem CTO-Q2.
-- `.model-hints` (do `providers.rs:1264-1272` sinh) được style thành **vùng cuộn riêng** `max-height: 180px; overflow-y: auto`: danh sách model DeepSeek dài, hiện đẩy nút Lưu xuống rất xa.
+- `#model-suggestions` là **target htmx** — id này phải giữ (nút trong `models/form.html` gọi `/providers/{id}/models`). Nội dung là **cùng fragment** với panel ở `/providers/{id}` (§6.4.1): bảng 7 cột / card 2 dòng, toggle `?free=1` lọc server-side, pager `?page=N` 50 dòng/trang, dòng đếm `hiển thị N/M`.
+- Contract cũ vẫn giữ: `data-model-count` trên phần tử gốc của fragment (test cũ bám), chuỗi `không lấy được danh sách model · …` khi lỗi, `data-result="ok|unauthorized|unreachable|timeout"`, và **không** rò key. `data-model-count` nay là số model **sau** lọc free (bằng `data-model-total` khi không lọc); số dòng in ra ở trang hiện tại là `data-model-page-rows`.
+- `.model-hints` (chip tên model) **không còn được sinh**: `render_model_suggestions` trong Rust đã xoá, markup nay đến từ `src/templates/providers/models.html` — trả món nợ "HTML dựng bằng `format!`" ở đầu tài liệu này.
+- Không thêm `<script>` mới: nút điền model dùng `onclick` một dòng trên `data-model` (pattern cũ); toggle và pager là `<a href>` thật nên vẫn dùng được khi tắt JS.
 - Giữ nguyên chữ lỗi `{field} vượt mức tối đa {MAX} micro-USD / 1M token (1.000 USD).` — sinh ở `src/admin/models.rs:213` và `:238`. Assert thật nằm ở **`tests/quota.rs:600`**, không phải `tests/models.rs` (bản trước của spec dẫn sai — CTO MAJOR-4). Giữ cả hai chuỗi `— (bằng giá input)`, `0 (miễn phí)` ở bảng list (`tests/models.rs:166,170`).
 
 ### 6.7 `GET /keys` — `keys/list.html`
@@ -1492,7 +1527,7 @@ EOF
 | `--accent` | 1 | admin_auth.rs:384 |
 | `plaintext-key` (assert **âm**: trang lỗi không được có) | 1 | client_keys.rs:196 — dùng thật thì xem §9.1 |
 | `data-quota-banner` | 3 | dashboard_usage.rs:1521, dashboard_usage.rs:1530, dashboard_usage.rs:1542 |
-| `data-model-count=` | 1 | presets.rs:557 |
+| `data-model-count=` | 1 | presets.rs:557 (HYP-400 thêm 6 assert cùng thuộc tính trong `provider_models.rs`) |
 | `banner error` | 1 | client_keys.rs:193 |
 | `<option value="day" selected>` | 1 | client_keys.rs:410 |
 | `value="custom" selected` | 1 | presets.rs:706 |
