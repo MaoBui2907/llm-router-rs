@@ -1159,14 +1159,21 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
             ],
         )
         .await;
-    assert_eq!(custom.status, 302, "a genuine custom upstream still works: {}", custom.body);
+    assert_eq!(
+        custom.status, 302,
+        "a genuine custom upstream still works: {}",
+        custom.body
+    );
     let custom_id = provider_id_after(&harness, "internal-vllm").await;
     let slug: Option<String> = sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
         .bind(custom_id)
         .fetch_one(&harness.state.pool)
         .await
         .expect("the custom row is readable");
-    assert_eq!(slug, None, "a hand-written upstream stays outside every preset");
+    assert_eq!(
+        slug, None,
+        "a hand-written upstream stays outside every preset"
+    );
 
     let csrf = browser.csrf("/providers").await;
     let moved = browser
