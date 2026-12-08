@@ -73,6 +73,11 @@ pub fn routes() -> Router<AppState> {
         .route("/providers/new", get(new_form))
         .route("/providers/{id}", get(edit_form).post(update))
         .route("/providers/{id}/toggle", post(toggle))
+        // HYP-405: the card dialog is server-rendered and swapped into a native
+        // <dialog> by htmx, so the page URL never changes.
+        .route("/providers/{id}/dialog", get(provider_dialog))
+        // Lazy provisioning: the switch on a card whose preset has no row yet.
+        .route("/providers/preset/{slug}/enable", post(enable_preset))
         .route("/providers/{id}/test", post(test_connectivity))
         .route("/providers/{id}/models", get(model_suggestions))
         .route("/providers/{id}/archive", post(archive))
@@ -625,13 +630,6 @@ fn seal_headers(
 // ---------------------------------------------------------------------------
 
 #[derive(Template)]
-#[template(path = "providers/list.html")]
-struct ListTemplate {
-    base: Base,
-    providers: Vec<ProviderRow>,
-}
-
-#[derive(Template)]
 #[template(path = "providers/form.html")]
 struct FormTemplate {
     base: Base,
@@ -675,6 +673,10 @@ struct FormTemplate {
     /// so the key card can post it without a second form.
     key_strategy: String,
     key_sticky_limit: i64,
+    /// `?back=` posted by the key forms inside the card dialog (HYP-405): the
+    /// preset slug whose dialog should reopen. Empty on the detail page, where
+    /// the key card's own redirect back to `/providers/{id}` is correct.
+    keys_back: String,
 }
 
 /// Load the key card's data (`docs/routing.md §11.1`).
@@ -794,6 +796,8 @@ impl FormTemplate {
             key_notice: String::new(),
             key_strategy: "fill_first".to_string(),
             key_sticky_limit: 3,
+            // The detail page's key card never reopens a dialog.
+            keys_back: String::new(),
         }
     }
 }
@@ -849,29 +853,567 @@ impl ProviderForm {
 struct IdForm {
     #[serde(rename = "_csrf", default)]
     csrf: String,
+    /// Where a dialog action returns to: the preset slug whose card dialog should
+    /// reopen. Empty (or absent) keeps the pre-HYP-405 `/providers/{id}`
+    /// destination, so the full provider page's own forms behave as before.
+    #[serde(default)]
+    back: String,
+}
+
+/// `POST /providers/preset/{slug}/enable` — the switch on an unconfigured card.
+#[derive(Debug, Default, Deserialize)]
+struct EnablePresetForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    /// Optional first key of the pool (Ollama needs none).
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    label: String,
 }
 
 // ---------------------------------------------------------------------------
 // GET /providers
 // ---------------------------------------------------------------------------
 
+/// `GET /providers` — a **fixed grid of the four presets** (HYP-405), not a grid
+/// of `provider` rows.
+///
+/// This is the data-model fix, not a restyle: a provider is a connection tier and
+/// a provider may own many keys, so two OpenRouter keys must collapse into **one**
+/// card. The card set therefore comes from [`PRESETS`]; a row only ever supplies
+/// the state of a card (configured / off / on) and its key-pool size.
+///
+/// Rows that match **no** preset — an upstream the admin typed by hand at
+/// `/providers/new` — keep their own card at the end, because hiding a live
+/// provider would hide live traffic. A legacy duplicate (several live rows for one
+/// preset, which naively created N cards) renders as a single card here; merging
+/// those rows is `HYP-406` and deliberately not done by this page.
 async fn list(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AdminError> {
-    let providers =
+    let rows =
         sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
             .fetch_all(&state.pool)
             .await?;
 
     let base = Base::load(&state, &session, Nav::Providers, view::flash_from(&query)).await;
-    Ok(Html(ListTemplate { base, providers }.render()?).into_response())
+    let cards = provider_cards(&rows);
+    let open_slug = query
+        .get("open")
+        .and_then(|raw| preset_slug_of_name(raw))
+        .unwrap_or_default()
+        .to_string();
+    Ok(Html(
+        ListTemplate {
+            base,
+            cards,
+            preset_count: PRESETS.len(),
+            open_slug,
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 // ---------------------------------------------------------------------------
-// GET /providers/new
+// HYP-405 — fixed preset grid + in-place dialog
 // ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "providers/list.html")]
+struct ListTemplate {
+    base: Base,
+    cards: Vec<ProviderCard>,
+    /// Number of presets in the fixed grid — the summary line states it, so a
+    /// card that goes missing is visible instead of silently absent.
+    preset_count: usize,
+    /// When a dialog action redirects back here with `?open=<slug>`, the dialog
+    /// is re-filled and re-opened by htmx on load, so the admin keeps working in
+    /// the same surface after adding a key.
+    open_slug: String,
+}
+
+/// One card of `/providers` (HYP-405).
+///
+/// The card set is derived from [`PRESETS`], so a card is **not** a `provider`
+/// row: `provider_id` is `None` for a preset nobody has configured yet. A preset
+/// with a row supplies the state and the pool size; the preset supplies the name
+/// and the default `base_url`.
+#[derive(Debug, Clone)]
+pub struct ProviderCard {
+    pub slug: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub auth_label: &'static str,
+    /// A live `provider` row exists for this card.
+    pub configured: bool,
+    pub enabled: bool,
+    pub provider_id: Option<i64>,
+    /// `COUNT(provider_key WHERE archived_at IS NULL)` across the card's rows —
+    /// the number the user checks ("2 key OpenRouter ⇒ 1 card, 2 key").
+    pub key_count: i64,
+    pub live_aliases: i64,
+    pub header_names: String,
+    pub note: String,
+    pub updated_display: String,
+    /// GET that renders this card's dialog fragment (`providers/dialog.html`).
+    pub dialog_url: String,
+    /// The no-JavaScript destination of the whole-card link.
+    pub fallback_url: String,
+    /// What the switch posts: the row toggle for a configured preset, the
+    /// lazy-create route for one that has no row yet.
+    pub toggle_action: String,
+}
+
+impl ProviderCard {
+    /// Pool size in words. A keyless upstream says so; a pool with zero keys says
+    /// that too, so "empty pool" and "no key needed" never read the same.
+    pub fn key_summary(&self) -> String {
+        if self.auth_label == "không dùng key" {
+            return "—".to_string();
+        }
+        match self.key_count {
+            0 => "chưa có key".to_string(),
+            1 => "1 key".to_string(),
+            n => format!("{n} key"),
+        }
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        match (self.configured, self.enabled) {
+            (false, _) => "chưa cấu hình",
+            (true, true) => "bật",
+            (true, false) => "tắt",
+        }
+    }
+
+    /// Card modifier. A configured-but-off card keeps the exact
+    /// `provider-card is-off` pair the previous grid used; an unconfigured preset
+    /// gets its own state instead of pretending to be off (it has no row at all).
+    pub fn state_class(&self) -> &'static str {
+        match (self.configured, self.enabled) {
+            (false, _) => " is-unconfigured",
+            (true, true) => "",
+            (true, false) => " is-off",
+        }
+    }
+
+    pub fn badge_class(&self) -> &'static str {
+        match (self.configured, self.enabled) {
+            (false, _) => "badge neutral",
+            (true, true) => "badge ok",
+            (true, false) => "badge neutral",
+        }
+    }
+
+    /// A card can only be probed once it owns a row — there is nothing to probe
+    /// before that, so its Test button is not rendered at all.
+    pub fn has_probe(&self) -> bool {
+        self.provider_id.is_some()
+    }
+
+    /// The row id behind `#probe-{id}` and `/providers/{id}/test`. `0` is only
+    /// ever reached for a card [`ProviderCard::has_probe`] already excluded.
+    pub fn probe_id(&self) -> i64 {
+        self.provider_id.unwrap_or(0)
+    }
+}
+
+/// Row ↔ preset identification (HYP-405 scope §2): a preset owns the `provider`
+/// rows whose `name` equals [`Preset::slug`], which is also the name
+/// `POST /providers` writes when the admin accepts the preset default.
+///
+/// Deliberately **name only**: a legacy row typed by hand (`openrouter-2`) is not
+/// silently absorbed into the OpenRouter card here — merging duplicate rows is
+/// `HYP-406` (migration + re-seal), and this page must not pretend it happened.
+pub fn preset_slug_of_name(name: &str) -> Option<&'static str> {
+    let wanted = name.trim().to_ascii_lowercase();
+    PRESETS
+        .iter()
+        .find(|preset| preset.slug == wanted)
+        .map(|preset| preset.slug)
+}
+
+/// The live row that represents a preset, if any.
+///
+/// `ux_provider_name_live` (`migrations/0001_init.sql:55`) already allows at most
+/// one live row per name, so this is the row or `None`; the sort keeps the choice
+/// deterministic if that index is ever relaxed before HYP-406 lands.
+pub fn preset_row<'a>(rows: &'a [ProviderRow], slug: &str) -> Option<&'a ProviderRow> {
+    rows.iter()
+        .filter(|row| row.name.eq_ignore_ascii_case(slug))
+        .min_by_key(|row| row.id)
+}
+
+/// Build the fixed grid: one card per preset (in `PRESETS` order), then one card
+/// per **non-preset** live row so a hand-written upstream is never hidden.
+pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
+    let mut cards = Vec::with_capacity(PRESETS.len() + rows.len());
+
+    for preset in PRESETS.iter() {
+        let row = preset_row(rows, preset.slug);
+        let key_count = rows
+            .iter()
+            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .map(|row| row.total_keys)
+            .sum();
+        let live_aliases = rows
+            .iter()
+            .filter(|row| row.name.eq_ignore_ascii_case(preset.slug))
+            .map(|row| row.live_aliases)
+            .sum();
+
+        cards.push(ProviderCard {
+            slug: preset.slug.to_string(),
+            display_name: preset.display_name.to_string(),
+            base_url: row
+                .map(|row| row.base_url.clone())
+                .unwrap_or_else(|| preset.base_url.to_string()),
+            auth_label: if preset.auth_kind == "bearer" {
+                "bearer"
+            } else {
+                "không dùng key"
+            },
+            configured: row.is_some(),
+            enabled: row.map(ProviderRow::enabled).unwrap_or(false),
+            provider_id: row.map(|row| row.id),
+            key_count,
+            live_aliases,
+            header_names: row
+                .map(ProviderRow::header_names)
+                .unwrap_or_else(|| "—".to_string()),
+            note: preset.note.to_string(),
+            updated_display: row.map(ProviderRow::updated_display).unwrap_or_default(),
+            dialog_url: format!("/providers/dialog?preset={}", preset.slug),
+            fallback_url: match row {
+                Some(row) => format!("/providers/{}", row.id),
+                None => format!("/providers/new?preset={}", preset.slug),
+            },
+            // The switch is one contract on every card: a configured preset
+            // flips its row, an unconfigured one creates the row on first use.
+            toggle_action: match row {
+                Some(row) => format!("/providers/{}/toggle", row.id),
+                None => format!("/providers/preset/{}/enable", preset.slug),
+            },
+        });
+    }
+
+    for row in rows
+        .iter()
+        .filter(|row| preset_slug_of_name(&row.name).is_none())
+    {
+        cards.push(ProviderCard {
+            slug: row.name.clone(),
+            display_name: row.display_name.clone(),
+            base_url: row.base_url.clone(),
+            auth_label: row.auth_label(),
+            configured: true,
+            enabled: row.enabled(),
+            provider_id: Some(row.id),
+            key_count: row.total_keys,
+            live_aliases: row.live_aliases,
+            header_names: row.header_names(),
+            note: String::new(),
+            updated_display: row.updated_display(),
+            dialog_url: format!("/providers/dialog?id={}", row.id),
+            fallback_url: format!("/providers/{}", row.id),
+            toggle_action: format!("/providers/{}/toggle", row.id),
+        });
+    }
+
+    cards
+}
+
+/// The page's card list. One query feeds every card (see [`build_cards`]), so
+/// this is a pure function over the rows the handler already loaded.
+pub fn provider_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
+    build_cards(rows)
+}
+
+/// The dialog fragment (`providers/dialog.html`).
+///
+/// Carries exactly what the card cannot: the connection settings the preset
+/// supplies, the **names** of the static headers (never their values), and the
+/// whole key pool of this provider. There is no ciphertext and no plaintext key
+/// field on this struct, so no rendering path can leak one (`T8 AC-6`).
+///
+/// Flattened on purpose: `providers/keys.html` is *included* into this template
+/// (askama resolves an included file against the including template's context),
+/// so a nested struct would make the key card's `key_pool`/`key_count` fields
+/// invisible to it.
+#[derive(Template)]
+#[template(path = "providers/dialog.html")]
+struct DialogTemplate {
+    base: Base,
+    /// The card's slug — the preset slug for a preset, the row's name otherwise.
+    slug: String,
+    display_name: String,
+    base_url: String,
+    auth_kind: String,
+    auth_label: String,
+    extra_header_names: String,
+    note: String,
+    live_aliases: i64,
+    /// `0` means "no row yet": the dialog then shows the enable form instead of
+    /// the key pool, because there is no pool to manage before the row exists.
+    provider_id: i64,
+    /// `?back=` posted by the key forms: the preset slug whose dialog should
+    /// reopen. Empty for a hand-written upstream (its card has no fixed grid
+    /// position to reopen).
+    keys_back: String,
+    // --- what the included `providers/keys.html` reads ---
+    name: String,
+    key_pool: Vec<KeyRow>,
+    key_count: usize,
+    keyless: bool,
+    key_error: String,
+    key_notice: String,
+    key_strategy: String,
+    key_sticky_limit: i64,
+}
+
+impl DialogTemplate {
+    /// Dialog for a preset nobody has configured: it explains what enabling will
+    /// write, and the enable form is the only action (there is no pool to list).
+    fn unconfigured(base: Base, preset: &'static Preset, slug: &'static str) -> Self {
+        Self {
+            base,
+            slug: preset.slug.to_string(),
+            display_name: preset.display_name.to_string(),
+            base_url: preset.base_url.to_string(),
+            auth_kind: preset.auth_kind.to_string(),
+            auth_label: if preset.auth_kind == "bearer" {
+                "bearer".to_string()
+            } else {
+                "không dùng key".to_string()
+            },
+            extra_header_names: "—".to_string(),
+            note: preset.note.to_string(),
+            live_aliases: 0,
+            provider_id: 0,
+            keys_back: slug.to_string(),
+            name: preset.slug.to_string(),
+            key_pool: Vec::new(),
+            key_count: 0,
+            keyless: preset.auth_kind == "none",
+            key_error: String::new(),
+            key_notice: String::new(),
+            key_strategy: "fill_first".to_string(),
+            key_sticky_limit: 3,
+        }
+    }
+}
+
+/// `GET /providers/dialog` — the fragment htmx swaps into the page's `<dialog>`.
+///
+/// Two ways in, both carrying a preset slug so the post-action redirect can
+/// reopen the same card: `?preset=<slug>` for a preset (configured or not) and
+/// `?id=<row>` for a hand-written upstream.
+async fn provider_dialog(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AdminError> {
+    let base = Base::load(&state, &session, Nav::Providers, view::Flash::NONE).await;
+
+    if let Some(id) = query.get("id").and_then(|raw| raw.parse::<i64>().ok()) {
+        let row = load_provider(&state, id).await?;
+        let template = dialog_for_row(&state, base, &row).await?;
+        return Ok(Html(template.render()?).into_response());
+    }
+
+    let requested = query.get("preset").map(String::as_str).unwrap_or_default();
+    let Some(slug) = preset_slug_of_name(requested) else {
+        return Err(AdminError::NotFound(
+            "Không có provider/preset này — mở lại từ danh sách provider.".to_string(),
+        ));
+    };
+    let preset = preset_by_slug(slug);
+
+    let rows =
+        sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+            .fetch_all(&state.pool)
+            .await?;
+
+    let template = match preset_row(&rows, slug) {
+        Some(row) => dialog_for_row(&state, base, row).await?,
+        None => DialogTemplate::unconfigured(base, preset, slug),
+    };
+    Ok(Html(template.render()?).into_response())
+}
+
+async fn dialog_for_row(
+    state: &AppState,
+    base: Base,
+    row: &ProviderRow,
+) -> Result<DialogTemplate, AdminError> {
+    let back = preset_slug_of_name(&row.name).unwrap_or_default();
+    Ok(DialogTemplate {
+        base,
+        slug: row.name.clone(),
+        display_name: row.display_name.clone(),
+        base_url: row.base_url.clone(),
+        auth_kind: row.auth_kind.clone(),
+        auth_label: row.auth_label().to_string(),
+        extra_header_names: row.header_names(),
+        note: preset_slug_of_name(&row.name)
+            .map(|slug| preset_by_slug(slug).note.to_string())
+            .unwrap_or_default(),
+        live_aliases: row.live_aliases,
+        keys_back: back.to_string(),
+        provider_id: row.id,
+        // The key card is the same markup the detail page uses; it posts with
+        // `back=<slug>` so every action returns to this dialog instead of
+        // navigating to `/providers/{id}`.
+        name: row.name.clone(),
+        key_pool: load_key_rows(state, row.id).await?,
+        key_count: row.live_keys as usize,
+        keyless: row.auth_kind == "none",
+        key_error: String::new(),
+        key_notice: String::new(),
+        key_strategy: row.key_strategy.clone(),
+        key_sticky_limit: row.key_sticky_limit,
+    })
+}
+
+/// `POST /providers/preset/{slug}/enable` — the switch on a card that has no row.
+///
+/// Enabling a preset **is** its provisioning: the row is created from the preset
+/// (name = slug, its `base_url`, its `auth_kind`) and switched on in one request,
+/// and the optional key field adds the first pool key in the same pass. Nothing
+/// is created until the admin asks for it, so a fresh install still shows four
+/// cards and an empty `provider` table.
+async fn enable_preset(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(slug): Path<String>,
+    Form(form): Form<EnablePresetForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let Some(slug) = preset_slug_of_name(&slug) else {
+        return Err(AdminError::NotFound(
+            "Preset không tồn tại — chỉ có các provider trong danh sách cố định.".to_string(),
+        ));
+    };
+    let preset = preset_by_slug(slug);
+
+    let rows =
+        sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+            .fetch_all(&state.pool)
+            .await?;
+
+    let (provider_id, created) = match preset_row(&rows, slug) {
+        Some(row) => {
+            if !row.enabled() {
+                sqlx::query("UPDATE provider SET enabled = 1, updated_at = ?2 WHERE id = ?1")
+                    .bind(row.id)
+                    .bind(now_ms())
+                    .execute(&state.pool)
+                    .await?;
+            }
+            (row.id, false)
+        }
+        None => {
+            // The uid is generated before the insert because it is the AAD of a
+            // sealed key; the autoincrement id does not exist yet (`create`).
+            let uid = Uuid::now_v7().to_string();
+            let now = now_ms();
+            let result = sqlx::query(
+                "INSERT INTO provider \
+                    (uid, name, display_name, base_url, auth_kind, api_key_cipher, \
+                     api_key_last4, api_key_fingerprint, extra_headers_json, enabled, \
+                     created_at, updated_at, key_strategy, key_sticky_limit) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3)",
+            )
+            .bind(&uid)
+            .bind(preset.slug)
+            .bind(preset.display_name)
+            .bind(preset.base_url)
+            .bind(preset.auth_kind)
+            .bind(now)
+            .execute(&state.pool)
+            .await;
+
+            let (id, _uid) = match result {
+                Ok(done) => (done.last_insert_rowid(), uid),
+                // A racing request already created the row: re-read it instead of
+                // failing the admin's click (`ux_provider_name_live`).
+                Err(err) if is_unique_violation(&err) => {
+                    let existing = sqlx::query_as::<_, ProviderRow>(&provider_select(
+                        "p.name = ?1 AND p.archived_at IS NULL",
+                    ))
+                    .bind(preset.slug)
+                    .fetch_optional(&state.pool)
+                    .await?
+                    .ok_or_else(|| {
+                        AdminError::Internal(format!(
+                            "preset {slug} tranh chấp insert nhưng không đọc lại được"
+                        ))
+                    })?;
+                    (existing.id, existing.uid)
+                }
+                Err(err) => return Err(err.into()),
+            };
+            (id, true)
+        }
+    };
+
+    // The first key is optional here: Ollama takes none, and an admin may want to
+    // enable the connection before pasting a key. A pasted key goes through the
+    // same validation as every other key entry.
+    let key = form.api_key.trim();
+    if !key.is_empty() {
+        let input = crate::admin::provider_keys::validate_new_key(&form.label, key)
+            .map_err(AdminError::BadRequest)?;
+        let row = load_provider(&state, provider_id).await?;
+        if row.auth_kind == "none" {
+            crate::admin::provider_keys::promote_none_to_bearer(
+                &state,
+                row.id,
+                &row.uid,
+                &input.api_key,
+            )
+            .await?;
+        } else {
+            crate::admin::provider_keys::add_key(&state, &row, &input).await?;
+        }
+    }
+
+    tracing::info!(
+        preset = %preset.slug,
+        provider_id,
+        created,
+        has_key = !key.is_empty(),
+        "provider preset enabled"
+    );
+    let code = if created {
+        "provider_created"
+    } else {
+        "provider_toggled"
+    };
+    Ok(crate::admin::redirect(
+        &format!("/providers?open={}&ok={code}", preset.slug),
+        Vec::new(),
+    ))
+}
+
+/// Where a dialog action returns to. `back` carries the preset slug, so a key
+/// action taken inside the dialog lands back on the list with **that** dialog
+/// open instead of navigating to the full provider page. Empty (the detail
+/// page's own forms) keeps the previous `/providers/{id}` destination.
+fn dialog_return(back: &str) -> Option<String> {
+    preset_slug_of_name(back).map(|slug| format!("/providers?open={slug}"))
+}
+
+fn back_redirect(back: &str, provider_id: i64, code: &str) -> String {
+    match dialog_return(back) {
+        Some(base) => format!("{base}&ok={code}"),
+        None => format!("/providers/{provider_id}?ok={code}"),
+    }
+}
 
 async fn new_form(
     State(state): State<AppState>,
@@ -1042,6 +1584,7 @@ async fn form_error(
                 key_notice: String::new(),
                 key_strategy: row.key_strategy.clone(),
                 key_sticky_limit: row.key_sticky_limit,
+                keys_back: String::new(),
             }
         }
         None => {
@@ -1092,6 +1635,7 @@ async fn form_error(
                 key_notice: String::new(),
                 key_strategy,
                 key_sticky_limit,
+                keys_back: String::new(),
             }
         }
     };
@@ -1153,6 +1697,7 @@ async fn edit_form(
         key_notice: key_flash(&query),
         key_strategy: row.key_strategy.clone(),
         key_sticky_limit: row.key_sticky_limit,
+        keys_back: String::new(),
     };
     Ok(Html(template.render()?).into_response())
 }
@@ -1295,6 +1840,11 @@ async fn toggle(
     Form(form): Form<IdForm>,
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM provider WHERE id = ?1 AND archived_at IS NULL")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
     let done = sqlx::query(
         "UPDATE provider SET enabled = 1 - enabled, updated_at = ?2 \
           WHERE id = ?1 AND archived_at IS NULL",
@@ -1309,10 +1859,18 @@ async fn toggle(
             "Provider không tồn tại hoặc đã bị archive.".to_string(),
         ));
     }
-    Ok(crate::admin::redirect(
-        "/providers?ok=provider_toggled",
-        Vec::new(),
-    ))
+    // Redirect to the card, not just the list: the fixed grid is keyed by preset,
+    // so the admin's own provider is where they were looking.
+    match name.as_deref().and_then(preset_slug_of_name) {
+        Some(slug) => Ok(crate::admin::redirect(
+            &format!("/providers?open={slug}&ok=provider_toggled"),
+            Vec::new(),
+        )),
+        None => Ok(crate::admin::redirect(
+            "/providers?ok=provider_toggled",
+            Vec::new(),
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1795,6 +2353,9 @@ struct NewKeyForm {
     label: String,
     #[serde(default)]
     api_key: String,
+    /// Card dialog to return to (`?back=<preset slug>`); empty for the full page.
+    #[serde(default)]
+    back: String,
 }
 
 /// Form for the ↑/↓ buttons.
@@ -1804,6 +2365,9 @@ struct MoveKeyForm {
     csrf: String,
     #[serde(default)]
     delta: String,
+    /// Card dialog to return to (`?back=<preset slug>`); empty for the full page.
+    #[serde(default)]
+    back: String,
 }
 
 /// `POST /providers/{id}/keys` — add one key to the pool.
@@ -1845,7 +2409,7 @@ async fn add_key(
 
     match result {
         Ok(_) => Ok(crate::admin::redirect(
-            &format!("/providers/{}?ok=key_added", row.id),
+            &back_redirect(&form.back, row.id, "key_added"),
             Vec::new(),
         )),
         Err(AdminError::BadRequest(message)) => {
@@ -1891,6 +2455,7 @@ async fn key_page_error(
         key_notice: String::new(),
         key_strategy: row.key_strategy.clone(),
         key_sticky_limit: row.key_sticky_limit,
+        keys_back: String::new(),
     };
     Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())
 }
@@ -1910,7 +2475,7 @@ async fn toggle_key(
     let row = load_provider(&state, id).await?;
     match crate::admin::provider_keys::toggle_key(&state, &row, key_id).await {
         Ok(()) => Ok(crate::admin::redirect(
-            &format!("/providers/{}?ok=key_toggled", row.id),
+            &back_redirect(&form.back, row.id, "key_toggled"),
             Vec::new(),
         )),
         Err(AdminError::BadRequest(message)) => {
@@ -1943,7 +2508,7 @@ async fn move_key(
     };
     crate::admin::provider_keys::move_key(&state, row.id, key_id, delta).await?;
     Ok(crate::admin::redirect(
-        &format!("/providers/{}?ok=key_moved", row.id),
+        &back_redirect(&form.back, row.id, "key_moved"),
         Vec::new(),
     ))
 }
@@ -1962,7 +2527,7 @@ async fn archive_key(
     let row = load_provider(&state, id).await?;
     match crate::admin::provider_keys::archive_key(&state, &row, key_id).await {
         Ok(()) => Ok(crate::admin::redirect(
-            &format!("/providers/{}?ok=key_archived", row.id),
+            &back_redirect(&form.back, row.id, "key_archived"),
             Vec::new(),
         )),
         Err(AdminError::BadRequest(message)) => {

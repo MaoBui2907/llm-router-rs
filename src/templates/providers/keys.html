@@ -72,6 +72,9 @@
               <div class="cell-actions">
                 <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
                   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
                   <input type="hidden" name="delta" value="-1">
                   <button class="tiny secondary" type="submit" {% if k.first %}disabled{% endif %}
                           title="Đưa key lên trước">↑</button>
@@ -79,6 +82,9 @@
                 <span class="mono">{{ k.row.priority }}</span>
                 <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move">
                   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
                   <input type="hidden" name="delta" value="1">
                   <button class="tiny secondary" type="submit" {% if k.last %}disabled{% endif %}
                           title="Đưa key xuống sau">↓</button>
@@ -104,11 +110,17 @@
                         hx-swap="innerHTML">Test</button>
                 <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/toggle">
                   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
                   <button class="tiny secondary" type="submit">{% if k.row.enabled() %}Tắt{% else %}Bật{% endif %}</button>
                 </form>
                 <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/archive"
                       onsubmit="return confirm('Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ.');">
                   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
                   <button class="tiny danger" type="submit">Xoá</button>
                 </form>
               </div>
@@ -125,6 +137,9 @@
      "how does the router pick among these keys" (`docs/routing.md §4`). #}
   <form class="stack" method="post" action="/providers/{{ provider_id }}">
     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
     <input type="hidden" name="name" value="{{ name }}">
     <input type="hidden" name="display_name" value="{{ display_name }}">
     <input type="hidden" name="base_url" value="{{ base_url }}">
@@ -178,6 +193,9 @@
 
   <form class="stack" method="post" action="/providers/{{ provider_id }}/keys">
     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  {#- HYP-405: inside the card dialog this is the preset slug, so the
+                      redirect reopens the same dialog; empty on the full page. #}
+                  {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
     <fieldset class="fieldset">
       <legend>Thêm key</legend>
       <div class="grid-2">

@@ -1454,6 +1454,121 @@ input[aria-invalid="true"] {
   align-items: flex-start;
 }
 
+/* --------------------------------------- provider card states + dialog (6.3) */
+
+/* HYP-405: the grid is fixed by preset, so a card can also mean "supported but
+   not configured yet". That state is neither "on" nor "off" — it has no row — so
+   it gets its own hairline (dotted, lighter than the dashed `is-off`) rather than
+   borrowing `is-off` and telling the operator something untrue. The badge always
+   carries the words "chưa cấu hình", so this is never colour-only meaning. */
+.provider-card.is-unconfigured {
+  border-style: dotted;
+  background: var(--paper-2);
+}
+
+.provider-card.is-unconfigured .provider-card-name {
+  color: var(--ink-2);
+}
+
+/* The action slot of an unconfigured card has no Test/Archive to offer (there is
+   no row yet), so it holds one sentence instead of an empty gap. */
+.provider-card-hint {
+  font-size: var(--fs-11);
+  color: var(--ink-3);
+}
+
+/* The card dialog. `.provider-dialog` is the native <dialog>; the fragment
+   inside it is `.dialog-card-head` + `.dialog-body`. Width is clamped to the
+   viewport so the pool table inside can scroll horizontally on a phone instead
+   of pushing `document.scrollWidth` past `innerWidth` (the same rule the card's
+   probe strip follows). Tokens only: no new colour outside `:root`. */
+.provider-dialog {
+  width: min(880px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--hair) solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 18%);
+  overflow: auto;
+}
+
+.provider-dialog::backdrop {
+  background: rgb(20 22 26 / 45%);
+  backdrop-filter: blur(1px);
+}
+
+.dialog-card-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--paper-2);
+  border-bottom: var(--hair) solid var(--rule);
+}
+
+.dialog-card-title {
+  margin: 0;
+  font-size: var(--fs-17);
+  font-weight: 650;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.dialog-close {
+  margin-left: auto;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: var(--fs-17);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog-close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* Two columns on a wide screen: connection settings on the left, the whole key
+   pool on the right — the user's model is "one provider, many keys", so both
+   halves are visible at once instead of one hiding the other behind a tab. */
+.dialog-grid {
+  display: grid;
+  gap: var(--sp-5);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1024px) {
+  .dialog-grid {
+    grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  }
+}
+
+.dialog-section {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.dialog-section-title {
+  margin: 0;
+  font-size: var(--fs-13);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
 /* Separator between target rows in the alias target list. Each row is its own
    <form>, and a row that reads as one block is what makes ↑/↓ obvious. */
 form.stack > hr {

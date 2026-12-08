@@ -1,0 +1,114 @@
+{#- The card dialog fragment (HYP-405). Swapped into `#provider-dialog-body` by
+    htmx; never a full page, so it has no `{% extends %}` and no topbar flash.
+
+    Two states, one file:
+      * **configured** — the connection settings plus the provider's whole key
+        pool, reusing `providers/keys.html` exactly as the detail page does. Many
+        keys live in one provider, and they are all in this one dialog;
+      * **not configured** — the preset defaults plus the enable form, which is
+        what creates the row (name = preset slug) and switches it on.
+
+    Hard rules: no plaintext key, no ciphertext, no fingerprint in the markup; a
+    key is only ever `••••` + last4, and header *names* only. The static header
+    block deliberately has no value column, so a secret cannot be echoed back.
+
+    `providers/keys.html` is included rather than nested so it shares this
+    fragment's `base`/CSRF context and the `key_*` fields below.
+-#}
+<div class="dialog-card-head">
+  <h2 class="dialog-card-title">{{ display_name }}</h2>
+  <span class="provider-card-slug mono">{{ slug }}</span>
+  <button class="dialog-close" type="button"
+          hx-on:click="document.getElementById('provider-dialog').close()"
+          aria-label="Đóng">×</button>
+</div>
+
+{% if provider_id == 0 %}
+  <div class="dialog-body">
+    <div class="banner info" role="status">
+      <span class="banner-icon" aria-hidden="true">i</span>
+      <div class="banner-body">
+        <p>Provider này <strong>chưa được cấu hình</strong>. Bật toggle ngoài card (hoặc nút bên dưới) sẽ tạo kết nối với
+        đúng giá trị preset dưới đây — không cần nhập lại base URL.</p>
+      </div>
+    </div>
+
+    <dl class="dl">
+      <dt>Base URL</dt>
+      <dd class="mono">{{ base_url }}</dd>
+      <dt>Xác thực</dt>
+      <dd>{{ auth_label }}{% if auth_kind == "bearer" %} · key lưu mã hoá at-rest, chỉ hiện 4 ký tự cuối{% endif %}</dd>
+      <dt>Header phụ</dt>
+      <dd class="mono">{{ extra_header_names }}</dd>
+      <dt>Alias</dt>
+      <dd class="mono">0</dd>
+    </dl>
+
+    {% if !note.is_empty() %}
+      <p class="footnote">{{ note }}</p>
+    {% endif %}
+
+    <form class="stack" method="post" action="/providers/preset/{{ slug }}/enable">
+      <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+      {% if !keyless %}
+        <fieldset class="fieldset">
+          <legend>Key đầu tiên <span class="opt">(tuỳ chọn — thêm sau cũng được)</span></legend>
+          <div class="field">
+            <label for="preset_key_label">Nhãn</label>
+            <input id="preset_key_label" name="label" type="text" maxlength="40" autocomplete="off"
+                   placeholder="personal, team, key #2…">
+          </div>
+          <div class="field">
+            <label for="preset_api_key">Key upstream</label>
+            <input id="preset_api_key" name="api_key" type="password" autocomplete="new-password"
+                   spellcheck="false" placeholder="chỉ dán key, không dán cả header Bearer">
+            <span class="hint">Mã hoá at-rest ngay khi lưu; sau đó chỉ hiện 4 ký tự cuối.</span>
+          </div>
+        </fieldset>
+      {% endif %}
+      <div class="form-actions">
+        <button class="secondary" type="button"
+                hx-on:click="document.getElementById('provider-dialog').close()">Đóng</button>
+        <button type="submit">Bật provider</button>
+      </div>
+    </form>
+  </div>
+{% else %}
+  <div class="dialog-body">
+    <div class="dialog-grid">
+      <section class="dialog-section">
+        <h3 class="dialog-section-title">Kết nối</h3>
+        <dl class="dl">
+          <dt>Base URL</dt>
+          <dd class="mono">{{ base_url }}</dd>
+          <dt>Xác thực</dt>
+          <dd>{{ auth_label }}</dd>
+          <dt>Header phụ</dt>
+          <dd class="mono">{{ extra_header_names }}</dd>
+          <dt>Alias đang bật</dt>
+          <dd class="mono">{{ live_aliases }}</dd>
+        </dl>
+        {% if !note.is_empty() %}
+          <p class="footnote">{{ note }}</p>
+        {% endif %}
+        <p class="footnote">
+          Sửa base URL, slug hay header phụ ở <a href="/providers/{{ provider_id }}">trang cấu hình đầy đủ</a>.
+        </p>
+      </section>
+
+      <section class="dialog-section">
+        <div id="dialog-keys">
+          {#- The action prefix keeps the documented contract: every key route is
+              still `/providers/{id}/keys…`, and each form posts the same field
+              names plus `back` so the redirect reopens this dialog. -#}
+          {% include "providers/keys.html" %}
+        </div>
+      </section>
+    </div>
+
+    <div class="form-actions">
+      <button class="secondary" type="button"
+              hx-on:click="document.getElementById('provider-dialog').close()">Đóng</button>
+    </div>
+  </div>
+{% endif %}
