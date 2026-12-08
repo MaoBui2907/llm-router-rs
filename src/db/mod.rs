@@ -117,7 +117,15 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateErro
 /// `provider_key` and blanks `provider.api_key_*`, so "just roll back the image"
 /// is not enough any more: the old binary would read an empty ciphertext. The
 /// snapshot taken here is the documented way back.
-pub const SNAPSHOT_MIGRATIONS: [i64; 1] = [3];
+///
+/// `0004_provider_preset_merge.sql` merges duplicate `provider` rows per preset
+/// and re-points every child row, so the same argument applies: it needs a way
+/// back that does not depend on the binary.
+pub const SNAPSHOT_MIGRATIONS: [i64; 2] = [3, 4];
+
+/// Reconcile pass that finishes what a data-rewriting migration could not do
+/// without the master key (`src/db/reconcile.rs`, HYP-406).
+pub mod reconcile;
 
 /// Directory holding pre-migration snapshots, relative to the database file
 /// (`/data/backup/…` in the container, next to the WAL otherwise).

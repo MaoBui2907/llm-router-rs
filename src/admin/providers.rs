@@ -313,6 +313,35 @@ pub fn suggestable_models(payload: &serde_json::Value) -> Vec<String> {
 /// **not** a preset: it renders a blank form.
 pub const CUSTOM_PRESET: &str = "custom";
 
+/// Preset of a provider **as stored**, for rows created or edited from now on
+/// (`provider.preset_slug`, `migrations/0004_provider_preset_merge.sql`).
+///
+/// Must agree with the migration's backfill, which classifies by `name` **or**
+/// `base_url`: before stage 1 the UI let an admin save two rows for one upstream
+/// under different names (`openrouter`, `openrouter-2`), because
+/// `ux_provider_name_live` only blocks identical names. Matching on `base_url` is
+/// what makes "same connection = same provider" true. A blank/custom base_url
+/// that matches no preset stays `None` — that is the hand-written upstream path
+/// (`/providers/new`), which keeps `preset_slug` NULL.
+pub fn preset_slug_for(base_url: &str, name: &str) -> Option<&'static str> {
+    let wanted = name.trim().to_ascii_lowercase();
+    if let Some(preset) = PRESETS.iter().find(|preset| preset.slug == wanted) {
+        return Some(preset.slug);
+    }
+
+    // Same normalisation as `validate_base_url`: trim, drop trailing slashes.
+    let normalised = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    PRESETS
+        .iter()
+        .find(|preset| {
+            preset
+                .base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(&normalised)
+        })
+        .map(|preset| preset.slug)
+}
+
 /// Resolve a `?preset=`/form value. Unknown or absent ids fall back to the
 /// default (DeepSeek) instead of erroring — a bookmarked form must still load.
 pub fn preset_by_slug(slug: &str) -> &'static Preset {
@@ -1481,6 +1510,11 @@ async fn create(
     let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
     let now = now_ms();
 
+    // `preset_slug` is what makes "one card per preset" enforceable in the DB
+    // (partial unique index from `0004`), so it is written at insert time —
+    // otherwise a second row for the same upstream would be NULL and legal.
+    let preset_slug = preset_slug_for(&input.base_url, &input.name);
+
     // The three `api_key_*` columns are named only because `0001` declared them
     // `NOT NULL` without a default and SQLite cannot add a default afterwards, so
     // an insert must supply a value. That value is always the empty string; the
@@ -1490,8 +1524,8 @@ async fn create(
         "INSERT INTO provider \
             (uid, name, display_name, base_url, auth_kind, api_key_cipher, api_key_last4, \
              api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at, \
-             key_strategy, key_sticky_limit) \
-         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9)",
+             key_strategy, key_sticky_limit, preset_slug) \
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9, ?10)",
     )
     .bind(&uid)
     .bind(&input.name)
@@ -1502,6 +1536,7 @@ async fn create(
     .bind(now)
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
+    .bind(preset_slug)
     .execute(&state.pool)
     .await;
 
@@ -1774,10 +1809,15 @@ async fn update(
         seal_headers(&state, &existing.uid, &input.headers)?
     };
 
+    // Keep `preset_slug` in step with `base_url`/`name`: an edit that moves a row
+    // onto (or off) a preset upstream must move it in and out of the preset's
+    // unique slot, or the index stops meaning "one row per preset".
+    let preset_slug = preset_slug_for(&input.base_url, &input.name);
+
     let result = sqlx::query(
         "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
                 extra_headers_json = ?5, updated_at = ?6, key_strategy = ?7, \
-                key_sticky_limit = ?8 \
+                key_sticky_limit = ?8, preset_slug = ?9 \
           WHERE id = ?1 AND archived_at IS NULL",
     )
     .bind(existing.id)
@@ -1788,6 +1828,7 @@ async fn update(
     .bind(now_ms())
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
+    .bind(preset_slug)
     .execute(&state.pool)
     .await;
 
