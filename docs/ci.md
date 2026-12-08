@@ -50,10 +50,11 @@ job-min +26% — số đo ở mục "HYP-401" bên dưới). Hai lý do:
    CTO đã chốt **giữ `--all-targets`**: sau khi bỏ job `compose` và `smoke`, nó là lưới an toàn
    duy nhất còn lại. `cargo test --lib` chỉ mất ~11 s nhưng bỏ hẳn 190 test đó.
 2. Run đầu tiên của một PR có cache lạnh (attempt 1 = 10m15s); attempt sau ấm hơn (8m29s).
-   Con số ổn định của đường PR là **8,4–10,7 phút, 8,8–11,1 job-min**, phần lớn là `cargo test`
-   (biến thiên của riêng bước này đã là 4m26s–8m04s, xem mục HYP-401). Dải này gồm cả run bàn giao
-   [47984326656](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47984326656) — chậm nhất đo
-   được tới giờ và vẫn **dưới 13 phút**.
+   Các run 1 job **đã đo đến 2026-12-08** nằm trong **8m22s–10m39s và 8,75–11,12 job-min**
+   (min–max của run `04b4cda8`, `1c366993`, `87207541`; bảng đầy đủ ở mục HYP-401). Phần lớn là
+   `cargo test`, biến thiên của riêng bước này đã là 4m26s–8m04s. Đây là **min–max của các run đã
+   đo**, không phải một dải cam kết: ngưỡng duy nhất được hứa là **< 13 phút**, và job-min cần cập
+   nhật khi có run chậm hơn.
 
 ### Một lần merge vào `main`
 
@@ -132,8 +133,8 @@ Repo private, mỗi phút job là quota của plan. Một vòng làm việc đi�
 | | Trước HYP-401 | Sau HYP-401 (giữ 1 job + concurrency) |
 |---|---|---|
 | Run/commit trên nhánh có PR | 1 (`pull_request`), nhưng 7/20 run gần nhất chạy lại SHA đã kiểm | 1; commit mới **cancel** run cũ |
-| job-min/run | 8,8–11,1 | không đổi (cấu hình job giữ nguyên) |
-| job-min/tháng (15 commit) | **≈132–167** + ~70 phút/tháng chạy trùng | **≈132–167**, không còn phần chạy trùng |
+| job-min/run | 8,75–11,12 (đo đến 2026-12-08) | không đổi (cấu hình job giữ nguyên) |
+| job-min/tháng (15 commit) | **≈131–167** + ~70 phút/tháng chạy trùng | **≈131–167**, không còn phần chạy trùng |
 
 Phần tiết kiệm thật của HYP-401 nằm ở **việc bỏ run trùng** (dedupe + cancel), không phải ở việc
 tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
