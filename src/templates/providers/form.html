@@ -88,6 +88,33 @@
     </div>
   </fieldset>
 
+  {#- HYP-412: the plane(s) this connection serves. Data, not a code path: the
+      router dispatches on these two columns (`0005`), never on the preset slug,
+      and the alias form validates its own `plane` against them. -#}
+  <fieldset class="fieldset">
+    <legend>Mặt phẳng phục vụ</legend>
+    <div class="grid-2">
+      <div class="field">
+        <label class="check" for="supports_llm">
+          <input id="supports_llm" name="supports_llm" type="checkbox" value="1"
+                 {% if supports_llm %}checked{% endif %}>
+          <code>llm</code> — chat completion (<code>POST /v1/chat/completions</code>)
+        </label>
+        <span class="hint">Alias mặt phẳng <code>llm</code> chỉ trỏ được provider bật ô này.</span>
+      </div>
+      <div class="field">
+        <label class="check" for="supports_decision">
+          <input id="supports_decision" name="supports_decision" type="checkbox" value="1"
+                 {% if supports_decision %}checked{% endif %}>
+          <code>decision</code> — System One (<code>POST /v1/systemone</code>)
+        </label>
+        <span class="hint">Alias mặt phẳng <code>decision</code> chỉ trỏ được provider bật ô này.</span>
+      </div>
+    </div>
+    <p class="footnote">Phải bật ít nhất một mặt phẳng. Một provider chỉ-decision vẫn là <strong>một card</strong>
+      trên <a href="/providers">danh sách provider</a> — không có luồng thêm provider riêng.</p>
+  </fieldset>
+
   <fieldset class="fieldset">
     <legend>Xác thực</legend>
     <div class="field">
@@ -144,6 +171,8 @@
       <dd class="mono">{{ live_aliases }}</dd>
       <dt>Key</dt>
       <dd>{% if auth_kind == "none" %}<span class="badge neutral">không dùng key</span>{% else %}bearer · <span class="mono">{{ key_hint }}</span>{% endif %}</dd>
+      <dt>Mặt phẳng</dt>
+      <dd>{% if supports_llm && supports_decision %}LLM + Decision{% else if supports_decision %}Decision{% else %}LLM{% endif %}</dd>
       <dt>Header phụ</dt>
       <dd class="mono">{{ extra_header_names }}</dd>
     </dl>

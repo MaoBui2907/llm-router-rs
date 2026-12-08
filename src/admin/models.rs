@@ -90,6 +90,9 @@ pub fn routes() -> Router<AppState> {
 pub struct AliasRow {
     pub id: i64,
     pub alias: String,
+    /// `model_alias.plane` (`0005`): `llm` or `decision`. Twice-named aliases are
+    /// legal as long as they sit on different planes (`ux_model_alias_live`).
+    pub plane: String,
     pub provider_id: i64,
     pub provider_name: String,
     pub provider_enabled: i64,
@@ -133,6 +136,11 @@ impl AliasRow {
         context_display(self.context_window)
     }
 
+    /// The plane in words, for the alias list and the form.
+    pub fn plane_display(&self) -> &'static str {
+        plane_display(&self.plane)
+    }
+
     /// `fallback` / `round_robin`, as the list and the form radio show it.
     pub fn strategy_display(&self) -> &'static str {
         match self.target_strategy.as_str() {
@@ -147,6 +155,31 @@ impl AliasRow {
 
     pub fn has_fallback(&self) -> bool {
         self.target_count > 1
+    }
+}
+
+/// Every plane the router can carry (`0005`). One entry per value of the
+/// `model_alias.plane` `CHECK`, in display order.
+pub const PLANES: [&str; 2] = ["llm", "decision"];
+
+/// Vietnamese label of a plane, for the alias list, the form and error messages.
+pub fn plane_display(plane: &str) -> &'static str {
+    match plane {
+        "decision" => "Decision (System One)",
+        _ => "LLM (chat)",
+    }
+}
+
+/// Validate a posted `plane`. Empty means "not chosen" and is refused instead of
+/// defaulted: a silently defaulted plane is exactly how an alias ends up on the
+/// wrong surface.
+pub fn validate_plane(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" => Err("Chọn mặt phẳng cho alias: LLM (chat) hoặc Decision (System One).".to_string()),
+        plane if PLANES.contains(&plane) => Ok(plane.to_string()),
+        other => Err(format!(
+            "Mặt phẳng '{other}' không hợp lệ — chỉ có llm hoặc decision."
+        )),
     }
 }
 
@@ -280,11 +313,33 @@ pub struct ProviderOption {
     pub name: String,
     pub display_name: String,
     pub enabled: i64,
+    /// Capability of this provider (`0005`), so the alias form can show which
+    /// plane each option serves and the server can refuse a mismatch.
+    pub supports_llm: i64,
+    pub supports_decision: i64,
+}
+
+impl ProviderOption {
+    pub fn capabilities(&self) -> crate::admin::providers::Capabilities {
+        crate::admin::providers::Capabilities::from_row(self.supports_llm, self.supports_decision)
+    }
+
+    /// `llm`, `decision` or `llm+decision` — shown next to the option label.
+    pub fn capability_slug(&self) -> &'static str {
+        self.capabilities().slug()
+    }
+
+    /// Whether this provider can serve `plane`. The alias forms disable the
+    /// options that cannot, so the dropdown cannot offer a combination the server
+    /// would refuse (the server still refuses it — the UI is not the gate).
+    pub fn supports_plane(&self, plane: &str) -> bool {
+        self.capabilities().supports(plane)
+    }
 }
 
 fn alias_select(where_clause: &str) -> String {
     format!(
-        "SELECT a.id, a.alias, a.provider_id, p.name AS provider_name, \
+        "SELECT a.id, a.alias, a.plane, a.provider_id, p.name AS provider_name, \
                 p.enabled AS provider_enabled, a.upstream_model, \
                 a.price_in_micro_per_mtok, a.price_cached_in_micro_per_mtok, \
                 a.price_out_micro_per_mtok, a.context_window, a.enabled, \
@@ -361,13 +416,44 @@ async fn live_target_count(state: &AppState, alias_id: i64) -> Result<i64, sqlx:
     .await
 }
 
-async fn provider_is_live(state: &AppState, provider_id: i64) -> Result<bool, sqlx::Error> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM provider WHERE id = ?1 AND archived_at IS NULL")
-            .bind(provider_id)
-            .fetch_one(&state.pool)
-            .await?;
-    Ok(count > 0)
+/// The 400 message for "this alias plane does not match the provider".
+///
+/// Deliberately explicit about **both** sides: the operator has either picked the
+/// wrong plane or the wrong provider, and a message that only says "không hợp lệ"
+/// leaves them guessing which. Like the plan itself, the check is a comparison of
+/// two stored values — never a branch on a provider/preset name.
+pub fn plane_mismatch_message(alias_plane: &str, provider: &ProviderOption) -> String {
+    let capabilities = provider.capabilities();
+    format!(
+        "Provider '{}' phục vụ {} — không dùng được cho alias mặt phẳng {}. \
+         Chọn provider khác, hoặc bật mặt phẳng đó trong cấu hình provider.",
+        provider.name,
+        capabilities.label(),
+        plane_display(alias_plane)
+    )
+}
+
+/// `None` when the provider can serve `plane`, otherwise the 400 message.
+///
+/// The DB cannot express this (`model_alias.provider_id` may point anywhere), so
+/// this is the only place a cross-plane target is refused before it is written.
+pub fn plane_mismatch(alias_plane: &str, provider: &ProviderOption) -> Option<String> {
+    if provider.capabilities().supports(alias_plane) {
+        None
+    } else {
+        Some(plane_mismatch_message(alias_plane, provider))
+    }
+}
+
+/// Load one provider option (live rows only) — used by the plane check.
+async fn provider_option(state: &AppState, provider_id: i64) -> Result<Option<ProviderOption>, sqlx::Error> {
+    Ok(sqlx::query_as::<_, ProviderOption>(
+        "SELECT id, name, display_name, enabled, supports_llm, supports_decision \
+           FROM provider WHERE id = ?1 AND archived_at IS NULL",
+    )
+    .bind(provider_id)
+    .fetch_optional(&state.pool)
+    .await?)
 }
 
 /// `ux_mat_triple`, asked before the insert so the operator gets a message
@@ -397,8 +483,8 @@ async fn triple_taken(
 
 async fn provider_options(state: &AppState) -> Result<Vec<ProviderOption>, AdminError> {
     Ok(sqlx::query_as::<_, ProviderOption>(
-        "SELECT id, name, display_name, enabled FROM provider \
-          WHERE archived_at IS NULL ORDER BY name",
+        "SELECT id, name, display_name, enabled, supports_llm, supports_decision \
+           FROM provider WHERE archived_at IS NULL ORDER BY name",
     )
     .fetch_all(&state.pool)
     .await?)
@@ -524,6 +610,9 @@ pub struct TargetInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasInput {
     pub alias: String,
+    /// `llm` or `decision` (`0005`). Validated against the target provider's
+    /// capability by the handler, which is the only layer that can read it.
+    pub plane: String,
     pub target_strategy: String,
     pub sticky_limit: i64,
     pub target: TargetInput,
@@ -707,6 +796,7 @@ pub fn validate_sticky_limit(raw: &str) -> Result<i64, String> {
 /// Validate the whole create form: alias + strategy + first target.
 pub fn validate_alias_form(raw: &AliasForm) -> Result<AliasInput, String> {
     let alias = validate_alias(&raw.alias)?;
+    let plane = validate_plane(&raw.plane)?;
     let target_strategy = validate_target_strategy(&raw.target_strategy)?;
     let sticky_limit = validate_sticky_limit(&raw.sticky_limit)?;
     let target = validate_alias_target(raw).map_err(|message| {
@@ -718,6 +808,7 @@ pub fn validate_alias_form(raw: &AliasForm) -> Result<AliasInput, String> {
     })?;
     Ok(AliasInput {
         alias,
+        plane,
         target_strategy,
         sticky_limit,
         target,
@@ -757,6 +848,9 @@ struct FormTemplate {
     is_new: bool,
     alias_id: i64,
     alias: String,
+    /// Current/desired plane (`0005`). Editable only while creating: changing the
+    /// plane of an alias with live targets would silently repoint live traffic.
+    plane: String,
     target_strategy: String,
     sticky_limit: String,
     providers: Vec<ProviderOption>,
@@ -773,6 +867,11 @@ struct FormTemplate {
 }
 
 impl FormTemplate {
+    /// The alias's plane in words (read-only on the edit page).
+    pub fn plane_display(&self) -> &'static str {
+        plane_display(&self.plane)
+    }
+
     /// Read-only `≈ USD` echo under the create form's price inputs (spec §6.6):
     /// the operator types micro-USD and sees the dollars without doing the 1000×
     /// in their head. Blank/invalid input renders `—`; a blank cached price means
@@ -872,6 +971,10 @@ pub struct AliasForm {
     pub csrf: String,
     #[serde(default)]
     pub alias: String,
+    /// `llm` | `decision` (`0005`). Required on create; on edit it is fixed and
+    /// the form does not post it.
+    #[serde(default)]
+    pub plane: String,
     #[serde(default)]
     pub target_strategy: String,
     #[serde(default)]
@@ -954,6 +1057,7 @@ async fn new_form(
             base,
             None,
             String::new(),
+            PLANES[0].to_string(),
             "fallback".to_string(),
             DEFAULT_STICKY_LIMIT.to_string(),
             providers,
@@ -990,6 +1094,7 @@ fn build_form(
     base: Base,
     row: Option<&AliasRow>,
     alias: String,
+    plane: String,
     target_strategy: String,
     sticky_limit: String,
     providers: Vec<ProviderOption>,
@@ -1003,6 +1108,7 @@ fn build_form(
         is_new: row.is_none(),
         alias_id: row.map(|r| r.id).unwrap_or(0),
         alias,
+        plane,
         target_strategy,
         sticky_limit,
         providers,
@@ -1031,6 +1137,7 @@ async fn render_edit(
         base,
         Some(row),
         row.alias.clone(),
+        row.plane.clone(),
         row.target_strategy.clone(),
         row.sticky_limit.to_string(),
         providers,
@@ -1053,7 +1160,7 @@ async fn create(
     };
 
     // A live provider is required; the FK alone would accept an archived one.
-    if !provider_is_live(&state, input.target.provider_id).await? {
+    let Some(provider) = provider_option(&state, input.target.provider_id).await? else {
         return new_page_error(
             &state,
             &session,
@@ -1061,6 +1168,13 @@ async fn create(
             "Provider đã chọn không tồn tại hoặc đã bị archive.".to_string(),
         )
         .await;
+    };
+
+    // HYP-412 AC-4: an alias only makes sense on a plane its provider serves.
+    // Refused with a 400 that names both sides, never silently accepted and never
+    // silently repointed to another provider.
+    if let Some(message) = plane_mismatch(&input.plane, &provider) {
+        return new_page_error(&state, &session, form, message).await;
     }
 
     let now = now_ms();
@@ -1071,10 +1185,10 @@ async fn create(
     // two writes can never disagree.
     let inserted = sqlx::query(
         "INSERT INTO model_alias \
-            (alias, provider_id, upstream_model, price_in_micro_per_mtok, \
+            (alias, plane, provider_id, upstream_model, price_in_micro_per_mtok, \
              price_cached_in_micro_per_mtok, price_out_micro_per_mtok, context_window, \
              target_strategy, sticky_limit, enabled, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10)",
+         VALUES (?1, ?11, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10)",
     )
     .bind(&input.alias)
     .bind(input.target.provider_id)
@@ -1086,6 +1200,7 @@ async fn create(
     .bind(&input.target_strategy)
     .bind(input.sticky_limit)
     .bind(now)
+    .bind(&input.plane)
     .execute(&mut *tx)
     .await;
 
@@ -1097,7 +1212,9 @@ async fn create(
                 &state,
                 &session,
                 form,
-                "Alias này đã tồn tại ở một hàng đang hoạt động.".to_string(),
+                "Alias này đã tồn tại ở một hàng đang hoạt động **cùng mặt phẳng** — \
+                 cùng tên khác mặt phẳng thì hợp lệ."
+                    .to_string(),
             )
             .await;
         }
@@ -1201,7 +1318,7 @@ async fn update(
     } else {
         match validate_alias_target(&form) {
             Ok(target) => {
-                if !provider_is_live(&state, target.provider_id).await? {
+                let Some(provider) = provider_option(&state, target.provider_id).await? else {
                     return edit_page_error(
                         &state,
                         &session,
@@ -1210,6 +1327,11 @@ async fn update(
                         "Provider đã chọn không tồn tại hoặc đã bị archive.".to_string(),
                     )
                     .await;
+                };
+                // The alias's plane is fixed on the edit page, so a target that
+                // does not serve it must be refused here (AC-4, both directions).
+                if let Some(message) = plane_mismatch(&existing.plane, &provider) {
+                    return edit_page_error(&state, &session, id, seed, message).await;
                 }
                 Some(target)
             }
@@ -1339,7 +1461,7 @@ async fn add_target(
         Ok(target) => target,
         Err(message) => return edit_page_error(&state, &session, id, seed, message).await,
     };
-    if !provider_is_live(&state, target.provider_id).await? {
+    let Some(provider) = provider_option(&state, target.provider_id).await? else {
         return edit_page_error(
             &state,
             &session,
@@ -1348,6 +1470,11 @@ async fn add_target(
             "Provider đã chọn không tồn tại hoặc đã bị archive.".to_string(),
         )
         .await;
+    };
+    // Every target of an alias must serve the same plane as the alias itself,
+    // otherwise one alias would carry traffic across planes.
+    if let Some(message) = plane_mismatch(&existing.plane, &provider) {
+        return edit_page_error(&state, &session, id, seed, message).await;
     }
 
     let live = live_target_count(&state, id).await?;
@@ -1423,7 +1550,7 @@ async fn update_target(
         Ok(target) => target,
         Err(message) => return edit_page_error(&state, &session, id, seed, message).await,
     };
-    if !provider_is_live(&state, target.provider_id).await? {
+    let Some(provider) = provider_option(&state, target.provider_id).await? else {
         return edit_page_error(
             &state,
             &session,
@@ -1432,6 +1559,9 @@ async fn update_target(
             "Provider đã chọn không tồn tại hoặc đã bị archive.".to_string(),
         )
         .await;
+    };
+    if let Some(message) = plane_mismatch(&existing.plane, &provider) {
+        return edit_page_error(&state, &session, id, seed, message).await;
     }
     if triple_taken(
         &state,
@@ -1771,6 +1901,11 @@ async fn new_page_error(
         base,
         None,
         form.alias,
+        if form.plane.trim().is_empty() {
+            PLANES[0].to_string()
+        } else {
+            form.plane
+        },
         if form.target_strategy.trim().is_empty() {
             "fallback".to_string()
         } else {
@@ -1813,6 +1948,7 @@ mod tests {
         AliasForm {
             csrf: "csrf".into(),
             alias: "ds-flash".into(),
+            plane: "llm".into(),
             target_strategy: "fallback".into(),
             sticky_limit: "1".into(),
             provider_id: "1".into(),
@@ -1945,6 +2081,7 @@ mod tests {
         let row = AliasRow {
             id: 1,
             alias: "ds-flash".into(),
+            plane: "llm".into(),
             provider_id: 1,
             provider_name: "deepseek".into(),
             provider_enabled: 1,

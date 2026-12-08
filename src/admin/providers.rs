@@ -136,6 +136,95 @@ pub struct ProviderRow {
     /// card: after the `0004` merge the surviving row can be called anything
     /// (`openrouter-2`), and matching on the name would make its card vanish.
     pub preset_slug: Option<String>,
+    /// `provider.supports_llm` (`0005`): the provider serves the LLM plane
+    /// (`POST /v1/chat/completions`).
+    pub supports_llm: i64,
+    /// `provider.supports_decision` (`0005`): the provider serves the decision
+    /// plane (`POST /v1/systemone`, stage 2). At least one of the two is always
+    /// `1` — the column `CHECK` enforces it.
+    pub supports_decision: i64,
+}
+
+/// The two planes a provider can serve, as a validated value.
+///
+/// The strings are **the same** as `model_alias.plane` (`0005`) on purpose: the
+/// "alias `llm` may only point at a provider with capability `llm`" rule then
+/// stays one comparison instead of a second mapping table that can drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub llm: bool,
+    pub decision: bool,
+}
+
+impl Capabilities {
+    pub const LLM_ONLY: Self = Self {
+        llm: true,
+        decision: false,
+    };
+    pub const DECISION_ONLY: Self = Self {
+        llm: false,
+        decision: true,
+    };
+    pub const BOTH: Self = Self {
+        llm: true,
+        decision: true,
+    };
+
+    /// From the two stored columns. A row read back from the DB is already
+    /// constrained by `0005`'s `CHECK`, so this cannot produce "neither".
+    pub fn from_row(llm: i64, decision: i64) -> Self {
+        Self {
+            llm: llm == 1,
+            decision: decision == 1,
+        }
+    }
+
+    /// Parse what the provider form posts (`supports_llm` / `supports_decision`
+    /// checkbox values). The empty string means "checkbox not sent", i.e. off —
+    /// but **both** off is refused, because a provider that serves nothing can
+    /// never be a valid alias target and `0005`'s `CHECK` would abort the write
+    /// with a raw SQLite message.
+    pub fn parse(raw_llm: &str, raw_decision: &str) -> Result<Self, String> {
+        let flag = |raw: &str| matches!(raw.trim(), "1" | "on" | "true");
+        let parsed = Self {
+            llm: flag(raw_llm),
+            decision: flag(raw_decision),
+        };
+        if !parsed.llm && !parsed.decision {
+            return Err(
+                "Provider phải phục vụ ít nhất một mặt phẳng: bật LLM hoặc Decision \
+                 (hoặc cả hai)."
+                    .to_string(),
+            );
+        }
+        Ok(parsed)
+    }
+
+    pub fn supports(self, plane: &str) -> bool {
+        match plane {
+            "decision" => self.decision,
+            _ => self.llm,
+        }
+    }
+
+    /// Short Vietnamese label for the card, the dialog and the provider list.
+    pub fn label(self) -> &'static str {
+        match (self.llm, self.decision) {
+            (true, true) => "LLM + Decision",
+            (false, true) => "Decision",
+            _ => "LLM",
+        }
+    }
+
+    /// `llm`, `decision` or `llm+decision` — the machine-readable twin of
+    /// [`Capabilities::label`], for `data-` attributes and tests.
+    pub fn slug(self) -> &'static str {
+        match (self.llm, self.decision) {
+            (true, true) => "llm+decision",
+            (false, true) => "decision",
+            _ => "llm",
+        }
+    }
 }
 
 impl ProviderRow {
@@ -188,6 +277,11 @@ impl ProviderRow {
         self.enabled == 1
     }
 
+    /// Which plane(s) this provider serves (`0005`).
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities::from_row(self.supports_llm, self.supports_decision)
+    }
+
     pub fn updated_display(&self) -> String {
         crate::admin::view::format_ms(self.updated_at)
     }
@@ -200,6 +294,7 @@ fn provider_select(where_clause: &str) -> String {
     format!(
         "SELECT p.id, p.uid, p.name, p.display_name, p.base_url, p.auth_kind, \
                 p.extra_headers_json, p.enabled, p.created_at, p.updated_at, p.preset_slug, \
+                p.supports_llm, p.supports_decision, \
                 (SELECT COUNT(*) FROM model_alias a \
                   WHERE a.provider_id = p.id AND a.archived_at IS NULL) AS live_aliases, \
                 (SELECT COUNT(*) FROM provider_key k \
@@ -241,12 +336,26 @@ pub struct Preset {
     /// Suggested upstream model names. No prices: a stale pre-filled price
     /// silently under-charges quota (`docs/providers.md §4`).
     pub model_hints: &'static [&'static str],
+    /// Which plane(s) this upstream serves (`0005`). A preset only supplies the
+    /// **initial** value: the admin can change both toggles afterwards, and the
+    /// router never branches on a preset slug — only on the stored columns.
+    pub capabilities: Capabilities,
     pub note: &'static str,
 }
 
-/// The four presets, `deepseek` first because it is the default
+impl Preset {
+    /// The upstream model catalogue endpoint. Every supported upstream answers
+    /// `GET {base_url}/models`; Verathos publishes the decision models there too
+    /// (**without** a key), which is what makes the model hints real instead of
+    /// guessed (`https://verathos.ai/docs/api.md`).
+    pub fn models_url(&self) -> String {
+        format!("{}/models", self.base_url.trim_end_matches('/'))
+    }
+}
+
+/// The five presets, `deepseek` first because it is the default
 /// (`docs/providers.md §2`). Order is the dropdown order.
-pub const PRESETS: [Preset; 4] = [
+pub const PRESETS: [Preset; 5] = [
     Preset {
         slug: "deepseek",
         display_name: "DeepSeek API",
@@ -254,6 +363,7 @@ pub const PRESETS: [Preset; 4] = [
         auth_kind: "bearer",
         extra_headers_hint: "",
         model_hints: &["deepseek-flash", "deepseek-v4-pro"],
+        capabilities: Capabilities::LLM_ONLY,
         note: "Mặc định của router. Giá theo bảng peak/off-peak của DeepSeek — nhập giá peak.",
     },
     Preset {
@@ -263,6 +373,7 @@ pub const PRESETS: [Preset; 4] = [
         auth_kind: "bearer",
         extra_headers_hint: "HTTP-Referer: https://your-site.example\nX-Title: llm-router",
         model_hints: &[],
+        capabilities: Capabilities::LLM_ONLY,
         note: "Lấy giá từ GET /api/v1/models: pricing.prompt × 1e12 = micro-USD/1M token.",
     },
     Preset {
@@ -272,6 +383,7 @@ pub const PRESETS: [Preset; 4] = [
         auth_kind: "bearer",
         extra_headers_hint: "",
         model_hints: &[],
+        capabilities: Capabilities::LLM_ONLY,
         note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages).",
     },
     Preset {
@@ -281,7 +393,21 @@ pub const PRESETS: [Preset; 4] = [
         auth_kind: "none",
         extra_headers_hint: "",
         model_hints: &[],
+        capabilities: Capabilities::LLM_ONLY,
         note: "Không cần key. Trong Docker dùng http://host.docker.internal:11434/v1 + extra_hosts host-gateway.",
+    },
+    Preset {
+        slug: "verathos",
+        display_name: "Verathos Decide",
+        base_url: "https://api.verathos.ai",
+        auth_kind: "bearer",
+        extra_headers_hint: "",
+        // Từ `GET https://api.verathos.ai/v1/models` (endpoint **không** cần key).
+        // Chỉ là gợi ý: giá và `max_state_tokens` vẫn phải nhập/copy tay.
+        model_hints: &["d3-mini", "d3-flash", "kev-4b", "clef-flash"],
+        capabilities: Capabilities::DECISION_ONLY,
+        note: "Chỉ phục vụ mặt phẳng Decision (System One, POST /v1/systemone) — không có /chat/completions. \
+               Model + giá lấy từ GET /v1/models (không cần key).",
     },
 ];
 
@@ -377,6 +503,8 @@ pub struct ProviderInput {
     pub headers: Vec<(String, String)>,
     pub key_strategy: String,
     pub key_sticky_limit: i64,
+    /// Which plane(s) the provider serves (`0005`). At least one is always on.
+    pub capabilities: Capabilities,
 }
 
 /// Lowercase slug used as `provider.name` and `owned_by` in `/v1/models`.
@@ -588,6 +716,7 @@ pub fn validate_provider(
     let headers = parse_extra_headers(&raw.extra_headers)?;
     let key_strategy = validate_key_strategy(&raw.key_strategy)?;
     let key_sticky_limit = validate_sticky_limit(&raw.key_sticky_limit)?;
+    let capabilities = Capabilities::parse(&raw.supports_llm, &raw.supports_decision)?;
     Ok(ProviderInput {
         name,
         display_name,
@@ -596,6 +725,7 @@ pub fn validate_provider(
         headers,
         key_strategy,
         key_sticky_limit,
+        capabilities,
     })
 }
 
@@ -669,6 +799,10 @@ struct FormTemplate {
     model_hints: String,
     headers_hint: String,
     auth_kind: String,
+    /// Capability checkboxes (`0005`), echoed back on a validation error so a
+    /// typo elsewhere in the form does not silently reset them.
+    supports_llm: bool,
+    supports_decision: bool,
     name: String,
     display_name: String,
     base_url: String,
@@ -753,6 +887,7 @@ struct FormSeed {
     model_hints: String,
     headers_hint: String,
     auth_kind: String,
+    capabilities: Capabilities,
 }
 
 impl FormSeed {
@@ -764,6 +899,7 @@ impl FormSeed {
             model_hints: preset.model_hints.join(", "),
             headers_hint: preset.extra_headers_hint.to_string(),
             auth_kind: preset.auth_kind.to_string(),
+            capabilities: preset.capabilities,
         }
     }
 
@@ -777,6 +913,9 @@ impl FormSeed {
             model_hints: String::new(),
             headers_hint: String::new(),
             auth_kind: "bearer".to_string(),
+            // A hand-written upstream is assumed to speak the plane the router
+            // actually serves today; the admin can tick Decision as well.
+            capabilities: Capabilities::LLM_ONLY,
         }
     }
 
@@ -790,6 +929,7 @@ impl FormSeed {
             model_hints: String::new(),
             headers_hint: String::new(),
             auth_kind: row.auth_kind.clone(),
+            capabilities: row.capabilities(),
         }
     }
 }
@@ -807,6 +947,8 @@ impl FormTemplate {
             model_hints: seed.model_hints,
             headers_hint: seed.headers_hint,
             auth_kind: seed.auth_kind,
+            supports_llm: seed.capabilities.llm,
+            supports_decision: seed.capabilities.decision,
             name: String::new(),
             display_name: String::new(),
             base_url: String::new(),
@@ -858,6 +1000,14 @@ pub struct ProviderForm {
     /// Consecutive uses one key may take (`round_robin` only), 1..=100.
     #[serde(default)]
     pub key_sticky_limit: String,
+    /// `1` when the "LLM" capability checkbox is ticked. Absent = unticked, so a
+    /// plain HTML form (no JavaScript) still posts the right thing — the pair is
+    /// validated by [`Capabilities::parse`], never defaulted here.
+    #[serde(default)]
+    pub supports_llm: String,
+    /// `1` when the "Decision" capability checkbox is ticked.
+    #[serde(default)]
+    pub supports_decision: String,
     /// Which preset the admin picked. Only used to re-render the form — it is
     /// never stored and never affects the created row (T2.12).
     #[serde(default)]
@@ -975,6 +1125,12 @@ pub struct ProviderCard {
     pub display_name: String,
     pub base_url: String,
     pub auth_label: &'static str,
+    /// Which plane(s) this provider serves (`0005`). For a configured card it is
+    /// read from the row; for a preset nobody has configured it is the preset's
+    /// declared capability, so the grid never claims a decision provider wants a
+    /// chat alias. Exactly one card per preset, whether it serves one plane or
+    /// both — the capability is a badge, not a second card.
+    pub capabilities: Capabilities,
     /// A live `provider` row exists for this card.
     pub configured: bool,
     pub enabled: bool,
@@ -1007,6 +1163,19 @@ impl ProviderCard {
             1 => "1 key".to_string(),
             n => format!("{n} key"),
         }
+    }
+
+    /// Vietnamese capability label for the card and the dialog
+    /// ("LLM", "Decision", "LLM + Decision").
+    pub fn capability_label(&self) -> &'static str {
+        self.capabilities.label()
+    }
+
+    /// Machine-readable twin of [`ProviderCard::capability_label`], rendered as a
+    /// `data-capability` attribute so a test can assert the card's plane without
+    /// parsing prose.
+    pub fn capability_slug(&self) -> &'static str {
+        self.capabilities.slug()
     }
 
     pub fn state_label(&self) -> &'static str {
@@ -1120,6 +1289,9 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             } else {
                 "không dùng key"
             },
+            capabilities: row
+                .map(ProviderRow::capabilities)
+                .unwrap_or(preset.capabilities),
             configured: row.is_some(),
             enabled: row.map(ProviderRow::enabled).unwrap_or(false),
             provider_id: row.map(|row| row.id),
@@ -1150,6 +1322,7 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             display_name: row.display_name.clone(),
             base_url: row.base_url.clone(),
             auth_label: row.auth_label(),
+            capabilities: row.capabilities(),
             configured: true,
             enabled: row.enabled(),
             provider_id: Some(row.id),
@@ -1194,6 +1367,10 @@ struct DialogTemplate {
     base_url: String,
     auth_kind: String,
     auth_label: String,
+    /// Capability label (`0005`), shown in the dialog's "Kết nối" block: the
+    /// dialog is where the admin checks what this connection can serve before
+    /// creating an alias for it.
+    capability_label: String,
     extra_header_names: String,
     note: String,
     live_aliases: i64,
@@ -1234,6 +1411,7 @@ impl DialogTemplate {
             } else {
                 "không dùng key".to_string()
             },
+            capability_label: preset.capabilities.label().to_string(),
             extra_header_names: "—".to_string(),
             note: preset.note.to_string(),
             live_aliases: 0,
@@ -1304,6 +1482,7 @@ async fn dialog_for_row(
         base_url: row.base_url.clone(),
         auth_kind: row.auth_kind.clone(),
         auth_label: row.auth_label().to_string(),
+        capability_label: row.capabilities().label().to_string(),
         extra_header_names: row.header_names(),
         note: row_preset(row)
             .map(|slug| preset_by_slug(slug).note.to_string())
@@ -1378,8 +1557,9 @@ async fn enable_preset(
                 "INSERT INTO provider \
                     (uid, name, display_name, base_url, auth_kind, api_key_cipher, \
                      api_key_last4, api_key_fingerprint, extra_headers_json, enabled, \
-                     created_at, updated_at, key_strategy, key_sticky_limit, preset_slug) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3, ?7)",
+                     created_at, updated_at, key_strategy, key_sticky_limit, preset_slug, \
+                     supports_llm, supports_decision) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3, ?7, ?8, ?9)",
             )
             .bind(&uid)
             .bind(preset.slug)
@@ -1388,6 +1568,8 @@ async fn enable_preset(
             .bind(preset.auth_kind)
             .bind(now)
             .bind(preset.slug)
+            .bind(preset.capabilities.llm as i64)
+            .bind(preset.capabilities.decision as i64)
             .execute(&state.pool)
             .await;
 
@@ -1565,8 +1747,8 @@ async fn create(
         "INSERT INTO provider \
             (uid, name, display_name, base_url, auth_kind, api_key_cipher, api_key_last4, \
              api_key_fingerprint, extra_headers_json, enabled, created_at, updated_at, \
-             key_strategy, key_sticky_limit, preset_slug) \
-         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9, ?10)",
+             key_strategy, key_sticky_limit, preset_slug, supports_llm, supports_decision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6, 1, ?7, ?7, ?8, ?9, ?10, ?11, ?12)",
     )
     .bind(&uid)
     .bind(&input.name)
@@ -1578,6 +1760,8 @@ async fn create(
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
     .bind(preset_slug)
+    .bind(input.capabilities.llm as i64)
+    .bind(input.capabilities.decision as i64)
     .execute(&state.pool)
     .await;
 
@@ -1670,6 +1854,8 @@ async fn form_error(
                 model_hints: seed.model_hints,
                 headers_hint: form.extra_headers.clone(),
                 auth_kind: seed.auth_kind,
+                supports_llm: row.capabilities().llm,
+                supports_decision: row.capabilities().decision,
                 name: form.name,
                 display_name: form.display_name,
                 base_url: form.base_url,
@@ -1708,6 +1894,11 @@ async fn form_error(
                 validate_key_strategy(&form.key_strategy).unwrap_or_else(|_| "fill_first".into()),
                 validate_sticky_limit(&form.key_sticky_limit).unwrap_or(3),
             );
+            // A rejected submission echoes the capability the admin just ticked
+            // (not the preset default), so a validation error never silently
+            // changes what the provider will serve.
+            let capabilities = Capabilities::parse(&form.supports_llm, &form.supports_decision)
+                .unwrap_or(seed.capabilities);
             FormTemplate {
                 base,
                 is_new: true,
@@ -1721,6 +1912,8 @@ async fn form_error(
                     true => "none".to_string(),
                     false => "bearer".to_string(),
                 },
+                supports_llm: capabilities.llm,
+                supports_decision: capabilities.decision,
                 name: form.name,
                 display_name: form.display_name,
                 base_url: form.base_url,
@@ -1783,6 +1976,8 @@ async fn edit_form(
         model_hints: seed.model_hints,
         headers_hint: seed.headers_hint,
         auth_kind: seed.auth_kind,
+        supports_llm: row.capabilities().llm,
+        supports_decision: row.capabilities().decision,
         name: row.name.clone(),
         display_name: row.display_name.clone(),
         base_url: row.base_url.clone(),
@@ -1901,7 +2096,8 @@ async fn update(
     let result = sqlx::query(
         "UPDATE provider SET name = ?2, display_name = ?3, base_url = ?4, \
                 extra_headers_json = ?5, updated_at = ?6, key_strategy = ?7, \
-                key_sticky_limit = ?8, preset_slug = ?9 \
+                key_sticky_limit = ?8, preset_slug = ?9, supports_llm = ?10, \
+                supports_decision = ?11 \
           WHERE id = ?1 AND archived_at IS NULL",
     )
     .bind(existing.id)
@@ -1913,6 +2109,8 @@ async fn update(
     .bind(&input.key_strategy)
     .bind(input.key_sticky_limit)
     .bind(preset_slug)
+    .bind(input.capabilities.llm as i64)
+    .bind(input.capabilities.decision as i64)
     .execute(&state.pool)
     .await;
 
@@ -2567,6 +2765,8 @@ async fn key_page_error(
         model_hints: seed.model_hints,
         headers_hint: seed.headers_hint,
         auth_kind: seed.auth_kind,
+        supports_llm: row.capabilities().llm,
+        supports_decision: row.capabilities().decision,
         name: row.name.clone(),
         display_name: row.display_name.clone(),
         base_url: row.base_url.clone(),
@@ -2820,6 +3020,8 @@ mod tests {
             preset: String::new(),
             key_strategy: String::new(),
             key_sticky_limit: String::new(),
+            supports_llm: "1".into(),
+            supports_decision: String::new(),
         }
     }
 
@@ -3175,6 +3377,8 @@ mod tests {
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
             preset_slug: preset_slug_of_name(name).map(str::to_string),
+            supports_llm: 1,
+            supports_decision: 0,
         }
     }
 
@@ -3238,12 +3442,12 @@ mod tests {
     /// and a non-preset row is appended rather than dropped, because hiding a live
     /// provider would hide live traffic.
     #[test]
-    fn the_grid_is_the_four_presets_whatever_the_rows_are() {
+    fn the_grid_is_the_presets_whatever_the_rows_are() {
         let empty = build_cards(&[]);
         assert_eq!(empty.len(), PRESETS.len());
         assert_eq!(
             empty.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(),
-            vec!["deepseek", "openrouter", "commandcode", "ollama"],
+            vec!["deepseek", "openrouter", "commandcode", "ollama", "verathos"],
             "the grid keeps PRESETS order so the layout is stable"
         );
         for card in &empty {
@@ -3259,7 +3463,28 @@ mod tests {
             assert!(!card.has_probe(), "nothing to probe before the row exists");
         }
 
-        // One configured preset: still four cards, the row only changes its own.
+        // HYP-412: a provider that serves only the decision plane still gets
+        // exactly one card — the capability is a badge, not a second card.
+        let verathos = empty.iter().find(|c| c.slug == "verathos").unwrap();
+        assert_eq!(
+            verathos.capability_slug(),
+            "decision",
+            "the Verathos preset is decision-only"
+        );
+        assert_eq!(verathos.capability_label(), "Decision");
+        for card in empty.iter().filter(|c| c.slug != "verathos") {
+            assert_eq!(card.capability_slug(), "llm", "{} stays llm-only", card.slug);
+        }
+        assert_eq!(
+            empty
+                .iter()
+                .filter(|c| c.capability_slug() == "decision")
+                .count(),
+            1,
+            "one decision preset, one card"
+        );
+
+        // One configured preset: still one card per preset, the row only changes its own.
         let rows = vec![card_row("openrouter", 7)];
         let cards = build_cards(&rows);
         assert_eq!(cards.len(), PRESETS.len(), "a row never adds a card");
@@ -3364,6 +3589,8 @@ mod tests {
             key_strategy: "fill_first".into(),
             key_sticky_limit: 3,
             preset_slug: None,
+            supports_llm: 1,
+            supports_decision: 0,
         };
         assert!(row.has_key());
         // The provider list shows the pool *size* after `0003`; the individual

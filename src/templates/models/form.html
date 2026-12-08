@@ -50,6 +50,25 @@
       <span class="hint">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</span>
     </div>
 
+    {#- HYP-412: the plane decides which surface serves this alias. Two aliases may
+        share a name when they sit on different planes; the same name twice on one
+        plane is refused by the unique index. -#}
+    <div class="field">
+      <label>Mặt phẳng <span class="req" aria-hidden="true">*</span></label>
+      <label class="check" for="plane_llm">
+        <input id="plane_llm" name="plane" type="radio" value="llm"
+               {% if plane != "decision" %}checked{% endif %}>
+        <code>llm</code> — <code>POST /v1/chat/completions</code>
+      </label>
+      <label class="check" for="plane_decision">
+        <input id="plane_decision" name="plane" type="radio" value="decision"
+               {% if plane == "decision" %}checked{% endif %}>
+        <code>decision</code> — <code>POST /v1/systemone</code> (System One)
+      </label>
+      <span class="hint">Provider của target phải phục vụ đúng mặt phẳng này — sai thì form trả lỗi,
+        không tự đổi provider.</span>
+    </div>
+
     <div class="grid-2">
       <div class="field">
         <label>Chiến lược chọn target</label>
@@ -82,8 +101,10 @@
         <label for="provider_id">Provider <span class="req" aria-hidden="true">*</span></label>
         <select id="provider_id" name="provider_id" required>
           {% for p in providers %}
-            <option value="{{ p.id }}" {% if p.id == provider_id %}selected{% endif %}>
-              {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+            <option value="{{ p.id }}" data-capability="{{ p.capability_slug() }}"
+                    {% if !p.supports_plane(plane) %}disabled{% endif %}
+                    {% if p.id == provider_id %}selected{% endif %}>
+              {{ p.name }} — {{ p.display_name }} · {{ p.capability_slug() }}{% if !p.supports_plane(plane) %} (khác mặt phẳng){% endif %}{% if p.enabled == 0 %} (đang tắt){% endif %}
             </option>
           {% endfor %}
         </select>
@@ -158,6 +179,13 @@
       <input id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
              autocomplete="off">
       <span class="hint">Đổi tên alias làm client đang gọi tên cũ nhận <code>model_not_found</code>.</span>
+    </div>
+
+    <div class="field">
+      <label>Mặt phẳng</label>
+      <p class="mono" data-plane="{{ plane }}">{{ self.plane_display() }}</p>
+      <span class="hint">Mặt phẳng cố định sau khi tạo: đổi nó sẽ lái traffic đang chạy sang
+        endpoint khác. Muốn alias ở mặt phẳng kia thì tạo alias mới cùng tên.</span>
     </div>
 
     <div class="grid-2">
@@ -247,8 +275,10 @@
           <label for="provider_id_{{ t.row.id }}">Provider</label>
           <select id="provider_id_{{ t.row.id }}" name="provider_id" required>
             {% for p in providers %}
-              <option value="{{ p.id }}" {% if p.id == t.row.provider_id %}selected{% endif %}>
-                {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+              <option value="{{ p.id }}" data-capability="{{ p.capability_slug() }}"
+                      {% if !p.supports_plane(plane) %}disabled{% endif %}
+                      {% if p.id == t.row.provider_id %}selected{% endif %}>
+                {{ p.name }} — {{ p.display_name }} · {{ p.capability_slug() }}{% if !p.supports_plane(plane) %} (khác mặt phẳng){% endif %}{% if p.enabled == 0 %} (đang tắt){% endif %}
               </option>
             {% endfor %}
           </select>
@@ -307,8 +337,10 @@
         <label for="new_provider_id">Provider <span class="req" aria-hidden="true">*</span></label>
         <select id="new_provider_id" name="provider_id" required>
           {% for p in providers %}
-            <option value="{{ p.id }}" {% if p.id == provider_id %}selected{% endif %}>
-              {{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}
+            <option value="{{ p.id }}" data-capability="{{ p.capability_slug() }}"
+                    {% if !p.supports_plane(plane) %}disabled{% endif %}
+                    {% if p.id == provider_id %}selected{% endif %}>
+              {{ p.name }} — {{ p.display_name }} · {{ p.capability_slug() }}{% if !p.supports_plane(plane) %} (khác mặt phẳng){% endif %}{% if p.enabled == 0 %} (đang tắt){% endif %}
             </option>
           {% endfor %}
         </select>

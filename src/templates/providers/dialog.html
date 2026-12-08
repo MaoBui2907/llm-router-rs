@@ -53,6 +53,8 @@
       <dd class="mono">{{ base_url }}</dd>
       <dt>Xác thực</dt>
       <dd>{{ auth_label }}{% if auth_kind == "bearer" %} · key lưu mã hoá at-rest, chỉ hiện 4 ký tự cuối{% endif %}</dd>
+      <dt>Mặt phẳng</dt>
+      <dd>{{ capability_label }}</dd>
       <dt>Header phụ</dt>
       <dd class="mono">{{ extra_header_names }}</dd>
       <dt>Alias</dt>
@@ -98,6 +100,8 @@
           <dd class="mono">{{ base_url }}</dd>
           <dt>Xác thực</dt>
           <dd>{{ auth_label }}</dd>
+          <dt>Mặt phẳng</dt>
+          <dd>{{ capability_label }}</dd>
           <dt>Header phụ</dt>
           <dd class="mono">{{ extra_header_names }}</dd>
           <dt>Alias đang bật</dt>
