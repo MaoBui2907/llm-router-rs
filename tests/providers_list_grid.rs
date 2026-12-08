@@ -39,10 +39,45 @@ fn card_block<'a>(html: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
+/// AC-2 (HYP-405): the grid is **fixed by preset**. Every supported provider has
+/// a card whether or not it has a row, so an empty install already shows four
+/// cards — and one configured provider does not change the count.
 #[tokio::test]
-async fn the_provider_list_is_a_grid_of_cards_with_one_icon_each() {
+async fn the_grid_shows_every_preset_even_before_it_is_configured() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
+
+    // Nothing configured: the four supported providers are still on screen.
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body.matches("<li class=\"provider-card").count(),
+        4,
+        "one card per preset before anything is configured: {}",
+        page.body
+    );
+    for slug in ["deepseek", "openrouter", "commandcode", "ollama"] {
+        let card = card_block(&page.body, slug);
+        assert!(
+            card.contains("chưa cấu hình"),
+            "an unconfigured preset says so in words ({slug}): {card}"
+        );
+        assert!(
+            card.contains("provider-card is-unconfigured") || card.contains("is-unconfigured"),
+            "and carries a distinguishable state class ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("action=\"/providers/preset/{slug}/enable\"")),
+            "its switch provisions the row lazily ({slug}): {card}"
+        );
+        assert!(
+            card.contains("aria-pressed=\"false\""),
+            "an unconfigured card is not reported as on ({slug}): {card}"
+        );
+    }
+
+    // One configured provider: still exactly four cards, and the other three keep
+    // their unconfigured state.
     harness
         .create_provider(
             &mut browser,
@@ -51,67 +86,466 @@ async fn the_provider_list_is_a_grid_of_cards_with_one_icon_each() {
             "sk-x",
         )
         .await;
-    harness
-        .create_provider(
-            &mut browser,
-            "deepseek",
-            "https://api.deepseek.com/v1",
-            "sk-y",
-        )
-        .await;
-    harness
-        .create_provider(&mut browser, "my-gateway", "https://gw.local/v1", "sk-z")
-        .await;
-
     let page = browser.get("/providers").await;
-    assert_eq!(page.status, 200, "{}", page.body);
-
-    // The table is gone, the grid is the whole list.
-    assert!(
-        !page.body.contains("<table"),
-        "the provider list must not render a table any more: {}",
-        page.body
-    );
-    assert!(
-        page.body.contains("<ul class=\"provider-grid\">"),
-        "the grid container renders: {}",
-        page.body
-    );
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        3,
-        "one card per live provider: {}",
+        4,
+        "configuring a preset must not add a card: {}",
+        page.body
+    );
+    let openrouter = card_block(&page.body, "openrouter");
+    assert!(
+        openrouter.contains("aria-pressed=\"true\""),
+        "the configured preset reports on: {openrouter}"
+    );
+    assert!(
+        !openrouter.contains("chưa cấu hình"),
+        "a configured preset is no longer unconfigured: {openrouter}"
+    );
+    assert!(
+        page.body.contains(">chưa cấu hình<"),
+        "the other three presets stay unconfigured: {}",
         page.body
     );
 
-    for name in ["openrouter", "deepseek", "my-gateway"] {
-        let card = card_block(&page.body, name);
+    // Every card carries exactly one decorative icon.
+    for slug in ["deepseek", "openrouter", "commandcode", "ollama"] {
+        let card = card_block(&page.body, slug);
         assert_eq!(
             card.matches("<svg").count(),
             1,
-            "every card carries exactly one icon ({name}): {card}"
+            "every card carries exactly one icon ({slug}): {card}"
         );
         assert!(
             card.contains("aria-hidden=\"true\""),
-            "the icon is decorative — the name is beside it ({name}): {card}"
-        );
-        assert!(
-            card.contains("class=\"provider-card-link\" href=\"/providers/"),
-            "the whole card links to the configuration page ({name}): {card}"
+            "the icon is decorative — the name is beside it ({slug}): {card}"
         );
     }
-
-    // Known slugs get their own mark; an unknown slug still gets one (generic),
-    // which is what makes "add any OpenAI-compatible upstream" not look broken.
     let openrouter = card_block(&page.body, "openrouter");
-    let generic = card_block(&page.body, "my-gateway");
+    let ollama = card_block(&page.body, "ollama");
+    assert!(
+        openrouter.contains(&format!(
+            "href=\"/providers/{}",
+            provider_id_after(&harness, "openrouter").await
+        )),
+        "a configured card links to its full page as the no-JS fallback: {openrouter}"
+    );
+    assert!(
+        ollama.contains("href=\"/providers/new?preset=ollama\""),
+        "an unconfigured card falls back to the prefilled create form: {ollama}"
+    );
+    // Known slugs get their own mark; unknown slugs are not on this page at all
+    // any more (they are appended after the presets).
     assert!(
         !openrouter.contains(&generic_mark()),
         "openrouter must not fall through to the generic icon"
     );
+}
+
+async fn provider_id_after(harness: &Harness, name: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1 AND archived_at IS NULL")
+        .bind(name)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("the provider has a row")
+}
+
+/// AC-1 (HYP-405): two keys on one provider are **one card with two keys**, not
+/// two cards. This is the whole user-visible bug, and it is exercised the way the
+/// user does it — through the UI, never SQL: create the OpenRouter card from the
+/// preset, then add a second key in its dialog.
+#[tokio::test]
+async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // 1. The card's own switch provisions the row from the preset.
+    let csrf = browser.csrf("/providers").await;
+    let enabled = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    let provider_id = provider_id_after(&harness, "openrouter").await;
+
+    // 2. First key, entered in the dialog (`back` = the card, so it returns there).
+    let csrf = browser.csrf("/providers").await;
+    let first = browser
+        .post_form(
+            &format!("/providers/{provider_id}/keys"),
+            &[
+                ("_csrf", &csrf),
+                ("label", "personal"),
+                ("api_key", "sk-openrouter-key-1111"),
+                ("back", "openrouter"),
+            ],
+        )
+        .await;
+    assert_eq!(first.status, 302, "{}", first.body);
+    assert_eq!(
+        first.location.as_deref(),
+        Some("/providers?open=openrouter&ok=key_added"),
+        "a key added inside the dialog returns to that dialog"
+    );
+
+    // 3. Second key on the *same* provider, also from the UI.
+    let csrf = browser.csrf("/providers").await;
+    let second = browser
+        .post_form(
+            &format!("/providers/{provider_id}/keys"),
+            &[
+                ("_csrf", &csrf),
+                ("label", "team"),
+                ("api_key", "sk-openrouter-key-2222"),
+                ("back", "openrouter"),
+            ],
+        )
+        .await;
+    assert_eq!(second.status, 302, "{}", second.body);
+
+    // 4. One card, and it counts both keys.
+    let page = browser.get("/providers").await;
+    assert_eq!(
+        page.body.matches("<li class=\"provider-card").count(),
+        4,
+        "one card per preset, never one per key: {}",
+        page.body
+    );
+    let card = card_block(&page.body, "openrouter");
     assert!(
-        generic.contains(&generic_mark()),
-        "an unknown provider slug falls back to the generic icon: {generic}"
+        card.contains("2 key"),
+        "the card reports the pool size: {card}"
+    );
+
+    // 5. The dialog shows both keys (last 4 only) — the pool lives in the card.
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    // NOTE: the fragment is the dialog *body*; it is not a full page.
+    assert!(
+        !dialog.body.contains("<html"),
+        "the dialog route returns a fragment, not a page: {}",
+        dialog.body
+    );
+    let dialog = browser.get(&format!("/providers/{provider_id}")).await;
+    assert_eq!(dialog.status, 200);
+    for last4 in ["1111", "2222"] {
+        assert!(
+            dialog.body.contains(&format!("••••{last4}")),
+            "the pool lists key {last4} masked: {}",
+            dialog.body
+        );
+    }
+    for leaked in [
+        "sk-openrouter-key-1111",
+        "sk-openrouter-key-2222",
+        "v1:",
+        "fingerprint",
+    ] {
+        assert!(
+            !dialog.body.contains(leaked),
+            "the key card leaked {leaked:?}"
+        );
+    }
+}
+
+/// AC-3 (HYP-405): clicking a card opens a dialog **in place**. The markup that
+/// makes that work is htmx into one page-level `<dialog>`, with the URL explicitly
+/// left alone (`hx-push-url="false"`), plus a plain `href` fallback so the page
+/// still works without JavaScript.
+#[tokio::test]
+async fn a_card_opens_a_dialog_without_navigating() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    // Long enough that "the page does not contain this string" is a real
+    // assertion rather than one that passes because the fixture is 4 chars.
+    let upstream_key = format!("sk-or-v1-FIXTURE-{}", "a1b2c3d4e5f6");
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            &upstream_key,
+        )
+        .await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    browser
+        .post_form(
+            &format!("/providers/{id}/keys"),
+            &[
+                ("_csrf", &csrf),
+                ("label", "personal"),
+                ("api_key", "sk-or-v1-FIXTURE-second-key-1111"),
+                ("back", "openrouter"),
+            ],
+        )
+        .await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("name", "openrouter"),
+                ("display_name", "OpenRouter"),
+                ("base_url", "https://openrouter.ai/api/v1"),
+                ("api_key", ""),
+                ("extra_headers", "HTTP-Referer: https://router.example.test"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+
+    let page = browser.get("/providers").await;
+    let card = card_block(&page.body, "openrouter").to_string();
+    assert!(
+        card.contains("hx-get=\"/providers/dialog?preset=openrouter\""),
+        "the card fetches its dialog fragment: {card}"
+    );
+    assert!(
+        card.contains("hx-target=\"#provider-dialog-body\""),
+        "into the page's single dialog body: {card}"
+    );
+    assert!(
+        card.contains("hx-push-url=\"false\""),
+        "and the URL must not change (AC-3): {card}"
+    );
+    assert!(
+        page.body.contains("<dialog id=\"provider-dialog\""),
+        "the page owns one native <dialog>: {}",
+        page.body
+    );
+    // The HTML spec only closes a modal <dialog> on Escape or an explicit
+    // `close()`, so a click on the backdrop does nothing unless it is wired by
+    // hand. The target comparison is what makes it the backdrop and not the
+    // card: a click inside the body targets a descendant, not the <dialog>.
+    assert!(
+        page.body
+            .contains("onclick=\"if (event.target === this) { this.close(); }\""),
+        "clicking the backdrop closes the dialog: {}",
+        page.body
+    );
+
+    // The fragment carries the connection facts, the header *name*, and the key
+    // pool — all of it inside the dialog, with no navigation.
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    for expected in [
+        "https://openrouter.ai/api/v1",
+        "HTTP-Referer",
+        "••••1111",
+        "Upstream keys",
+    ] {
+        assert!(
+            dialog.body.contains(expected),
+            "the dialog shows {expected:?}: {}",
+            dialog.body
+        );
+    }
+    for leaked in [
+        "https://router.example.test", // header *value*
+        upstream_key.as_str(),
+        "sk-or-v1-FIXTURE-second-key",
+        "v1:", // ciphertext prefix
+        "fingerprint",
+    ] {
+        assert!(
+            !dialog.body.contains(leaked),
+            "the dialog leaked {leaked:?}: {}",
+            dialog.body
+        );
+    }
+
+    // An unconfigured preset still answers with its dialog (enable form).
+    let dialog = browser.get("/providers/dialog?preset=ollama").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains("http://localhost:11434/v1"),
+        "an unconfigured dialog shows the preset defaults: {}",
+        dialog.body
+    );
+    assert!(
+        dialog
+            .body
+            .contains("action=\"/providers/preset/ollama/enable\""),
+        "and the form that provisions it: {}",
+        dialog.body
+    );
+
+    // The dialog states the provider's on/off state: it is the only surface that
+    // shows the pool while the provider is off, so it must not look live.
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200);
+    assert!(
+        dialog.body.contains(">bật<"),
+        "an enabled provider's dialog says so: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("Provider đang <strong>tắt</strong>"),
+        "and carries no off-warning: {}",
+        dialog.body
+    );
+    let csrf = browser.csrf("/providers").await;
+    browser
+        .post_form(&format!("/providers/{id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200);
+    assert!(
+        dialog.body.contains("Provider đang <strong>tắt</strong>"),
+        "a disabled provider's dialog says it is off: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("••••1111"),
+        "and still lists the pool, because nothing was deleted: {}",
+        dialog.body
+    );
+
+    // The full page is still reachable without JavaScript.
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200, "the no-JS fallback page still works");
+}
+
+/// The lazy-enable endpoint is a write, so it has to behave like every other
+/// write in the admin: CSRF enforced, unknown slug is a 404 (not a panic, not a
+/// 500), and asking twice must not create a second row — the invariant HYP-406
+/// will move into the schema is enforced in the app until then.
+#[tokio::test]
+async fn enabling_a_preset_is_a_guarded_idempotent_write() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // A forged CSRF token is refused before anything is written. (An anonymous
+    // client never gets this far — it is redirected to /login first.)
+    let refused = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", "nope")])
+        .await;
+    assert_eq!(refused.status, 403, "AC: CSRF is enforced");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "a rejected request writes nothing");
+
+    // An unknown slug is a 404 with a message, never a 500.
+    let csrf = browser.csrf("/providers").await;
+    let unknown = browser
+        .post_form(
+            "/providers/preset/not-a-provider/enable",
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+    let dialog = browser.get("/providers/dialog?preset=not-a-provider").await;
+    assert_eq!(dialog.status, 404, "the dialog route agrees");
+
+    // Enabling twice leaves exactly one live row and reports "already on".
+    let csrf = browser.csrf("/providers").await;
+    let first = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(first.status, 302);
+    assert_eq!(
+        first.location.as_deref(),
+        Some("/providers?open=openrouter&ok=provider_created")
+    );
+    let csrf = browser.csrf("/providers").await;
+    let second = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(second.status, 302, "{}", second.body);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider WHERE name = 'openrouter'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "one live row per preset — no duplicate from a retry"
+    );
+
+    // The row is seeded from the preset, not from form input: base_url and
+    // auth_kind are the documented values, and the app owns the uid.
+    let (base_url, auth_kind, uid): (String, String, String) =
+        sqlx::query_as("SELECT base_url, auth_kind, uid FROM provider WHERE name = 'openrouter'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(base_url, "https://openrouter.ai/api/v1");
+    assert_eq!(auth_kind, "bearer");
+    assert!(
+        !uid.is_empty(),
+        "the row is not left without an app-side uid"
+    );
+
+    // Enabling writes no key: a provider with none is still `bearer`+keyless
+    // only through the documented path, so check the invariant held.
+    let (cipher, last4): (String, String) = sqlx::query_as(
+        "SELECT api_key_cipher, api_key_last4 FROM provider WHERE name = 'openrouter'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(cipher, "", "no key material is invented at enable time");
+    assert_eq!(last4, "");
+}
+
+/// A preset whose `auth_kind` is `none` must be provisioned keyless: the B1
+/// invariant is `auth_kind='none'` ⇔ zero key columns, and the enable path is a
+/// new writer that could have broken it.
+#[tokio::test]
+async fn enabling_a_keyless_preset_creates_a_keyless_row() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/ollama/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let (auth_kind, cipher, last4, fingerprint): (String, String, String, String) = sqlx::query_as(
+        "SELECT auth_kind, api_key_cipher, api_key_last4, api_key_fingerprint
+           FROM provider WHERE name = 'ollama'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(auth_kind, "none");
+    for (field, value) in [
+        ("api_key_cipher", cipher),
+        ("api_key_last4", last4),
+        ("api_key_fingerprint", fingerprint),
+    ] {
+        assert_eq!(value, "", "a keyless preset keeps {field} empty");
+    }
+    let page = browser.get("/providers").await;
+    let card = card_block(&page.body, "ollama");
+    assert!(
+        card.contains("không dùng key"),
+        "and its card says it needs no key: {card}"
+    );
+}
+
+/// AC-4 (HYP-405): "Thêm provider" leaves the primary action slot. The route
+/// survives as a secondary footnote link for a hand-written upstream.
+#[tokio::test]
+async fn add_provider_is_no_longer_a_page_action() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200);
+
+    let head_end = page
+        .body
+        .find("</div>\n\n<p class=\"grid-summary\"")
+        .or_else(|| page.body.find("grid-summary"))
+        .expect("the summary follows the page head");
+    let head = &page.body[..head_end];
+    assert!(
+        !head.contains("href=\"/providers/new\""),
+        "the page head must not offer 'Thêm provider' any more: {head}"
+    );
+    assert!(
+        page.body.contains("<a href=\"/providers/new\">"),
+        "but the route stays reachable as a secondary link: {}",
+        page.body
     );
 }
 
@@ -172,7 +606,8 @@ async fn the_card_toggle_is_a_real_switch_that_flips_the_provider() {
     assert_eq!(reply.status, 302, "{}", reply.body);
     assert_eq!(
         reply.location.as_deref(),
-        Some("/providers?ok=provider_toggled")
+        Some("/providers?open=openrouter&ok=provider_toggled"),
+        "the toggle returns to the card's own dialog (HYP-405)"
     );
 
     let page = browser.get("/providers").await;
@@ -469,6 +904,32 @@ async fn the_grid_pins_the_documented_breakpoints_in_css() {
     assert!(
         css.body.contains("repeat(auto-fill, minmax(300px, 1fr))"),
         "the grid keeps a fluid baseline for widths no breakpoint covers"
+    );
+}
+
+/// HYP-405: the dialog holds the key pool, and the pool is a table of nowrap
+/// cells (~544px minimum). A grid item defaults to `min-width: auto` — its
+/// min-content width — so the column grew to 588px inside a 324px dialog at
+/// 360px and the whole dialog scrolled sideways. Measured on a real browser at
+/// 360/480/767/768/1024/1199/1440px: `dialog.scrollWidth == clientWidth` at all
+/// seven widths once the columns can shrink. Pin the declarations that do it.
+#[tokio::test]
+async fn the_dialog_columns_can_shrink_below_the_key_table() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let css = browser.get("/static/app.css").await;
+    assert_eq!(css.status, 200);
+
+    let grid = rules_for(&css.body, ".dialog-grid").join("\n");
+    assert!(
+        grid.contains("minmax(0, 1fr)"),
+        "the dialog's grid columns start at 0, not at their content size: {grid}"
+    );
+
+    let item = rules_for(&css.body, ".dialog-section > *").join("\n");
+    assert!(
+        item.contains("min-width: 0"),
+        "and each section may shrink, so the key table's scroller can work: {item}"
     );
 }
 

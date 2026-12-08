@@ -133,7 +133,7 @@ Ghi chú quan trọng: **giảm số cột không phải mục tiêu**. Với ng
 - **HTML đúng ngữ nghĩa**: `table` + `th` + `label` gắn input, `<fieldset>` nhóm. Không có `div` giả bảng.
 - **Không framework, không build step** (`docs/spec.md §2`): vendored htmx, 1 file CSS, `include_str!`. Thiết kế mới giữ nguyên: **1 file CSS, 0 JS mới bắt buộc**.
 - **Server-rendered, submit thường**: form hoạt động khi JS tắt. Phải giữ.
-- **htmx dùng đúng 2 chỗ, không mở rộng**: `providers/list.html:99-102` (nút `Test kết nối` của card, target `#probe-{id}`) và `providers/keys.html:101-104` (test từng key trong pool, target `#key-probe-{id}`). Cả hai là *một request lấy HTML về đắp vào một ô* — không phải JS của app, và form vẫn submit thường khi JS tắt.
+- **htmx dùng đúng 3 chỗ, không mở rộng**: `providers/list.html` (nút `Test kết nối` của card, target `#probe-{id}`), `providers/keys.html` (test từng key trong pool, target `#key-probe-{id}`), và `providers/list.html` (HYP-405 — `hx-get` fragment của card, target `#provider-dialog-body`). Cả ba là *một request lấy HTML về đắp vào một chỗ* — không phải JS của app, không framework, không build step; form vẫn submit thường khi JS tắt (`href` của card trỏ `/providers/{id}` hoặc `/providers/new?preset=…`).
 - **Nội dung tiếng Việt cụ thể, có dấu**: "Request thiếu usage", "phiên này", "vượt mức tối đa"… Đây là tài sản; nhiều test bám vào, và nó đúng hơn thuật ngữ tiếng Anh chung chung.
 
 ---
@@ -634,16 +634,23 @@ thay hoàn toàn; thứ tự thông tin trên card đọc từ trên xuống the
 vận hành cần: đây là upstream nào → nó trỏ đi đâu → pool key/alias còn sống
 không → bật hay tắt, và vào cấu hình ở đâu.
 
+**Grid là *tập cố định*, không phải danh sách row (HYP-405).** Mỗi phần tử của
+`PRESETS` (`src/admin/providers.rs`) có **đúng một card**, có row hay chưa. Lý do:
+provider là *tầng kết nối*, key là *nhiều bên trong* — hai key OpenRouter là một
+kết nối, nên phải là một card. Trước HYP-405 grid render một card cho mỗi row
+`provider`, nên hai key OpenRouter ra hai card và người dùng phải đoán cái nào
+đang chạy.
+
 ```
-PROVIDER                                                      [+ Thêm provider]
-9 provider đang hoạt động · archive không xoá lịch sử usage      ← .grid-summary
+PROVIDER
+4 provider hỗ trợ · bật/tắt ngay trên card, cấu hình trong hộp thoại  ← .grid-summary
 
 ┌ .provider-card ───────────────────────┐ ┌ .provider-card.is-off ───────────────┐
 │ ⌘  OpenRouter              (o) bật    │ │ ⌘  my-gateway            ( ) tắt      │
 │    openrouter                         │ │    my-gateway                        │
 │ https://openrouter.ai/api/v1          │ │ https://gw.local/v1                  │
 │ ────────────────────────────────────  │ │ ──────────────────────────────────── │
-│ Key upstream             1 key bearer │ │ Key upstream       không dùng key …  │
+│ Key upstream             2 key bearer │ │ Key upstream       không dùng key …  │
 │ Alias đang bật                       2 │ │ Alias đang bật                    0  │
 │ Header phụ  HTTP-Referer, X-Title     │ │ Header phụ                        —  │
 │ ────────────────────────────────────  │ │ ──────────────────────────────────── │
@@ -651,7 +658,38 @@ PROVIDER                                                      [+ Thêm provider]
 │              [Test kết nối] [Archive] │ │              [Test kết nối] [Archive] │
 │ ┌ #probe-{id} role=status ──────────┐ │ │ ┌ #probe-{id} role=status ──────────┐ │
 └───────────────────────────────────────┘ └───────────────────────────────────────┘
+┌ .provider-card.is-unconfigured ───────────────────────────────────────────────┐
+│ ⌘  Ollama (local)                    ( ) chưa cấu hình                        │
+│    ollama        http://localhost:11434/v1 · không dùng key                   │
+│    Bấm để cấu hình — card này chưa có kết nối nào.       ← .provider-card-hint│
+└───────────────────────────────────────────────────────────────────────────────┘
 ```
+
+**Ba trạng thái card, phân biệt bằng chữ chứ không chỉ màu:**
+
+| trạng thái | khi nào | class | switch |
+|---|---|---|---|
+| chưa cấu hình | không có row `provider` sống nào cho preset | `.is-unconfigured` | `aria-pressed="false"`, form `POST /providers/preset/{slug}/enable` |
+| tắt | có row, `enabled = 0` | `.is-off` | `aria-pressed="false"`, form `POST /providers/{id}/toggle` |
+| bật | có row, `enabled = 1` | — | `aria-pressed="true"`, form `POST /providers/{id}/toggle` |
+
+**Toggle trên card "chưa cấu hình" = tạo row lười.** `POST /providers/preset/{slug}/enable`
+dựng row `provider` từ preset (uid sinh ở app, `name` = slug, `base_url` +
+`auth_kind` theo preset), bật luôn, rồi 302 về `?open={slug}&ok=provider_created`.
+Không có migration, không seed sẵn: một install mới vẫn chỉ có 0 row nhưng **4
+card**. Bất biến "tối đa 1 row sống mỗi preset" hiện **enforce ở app** (`ux_provider_name_live`
+ở `0001_init.sql` chỉ chặn trùng `name`); gộp row trùng đã có từ trước là
+migration 0004 — **HYP-406**, ngoài phạm vi issue này.
+
+**Ánh xạ row ↔ preset = `provider.name` so với `Preset.slug`, không gì khác**
+(`preset_slug_of_name()`). Tên viết hoa/khoảng trắng được chuẩn hoá; `openrouter-2`
+hay `my-gateway` **không** thuộc preset nào và nhận card riêng ở cuối grid — ẩn
+một provider đang chạy sẽ ẩn luôn traffic thật. Không có nhánh code nào rẽ theo
+tên preset ở tầng proxy.
+
+**"Thêm provider" rời page-head (HYP-405).** Grid cố định đã phủ hết provider hỗ
+trợ, nên nút primary đó chỉ còn dùng cho upstream tự khai; nó hạ thành link
+footnote dưới grid. Route `/providers/new` và form tạo tay **giữ nguyên**.
 
 **Grid.** `.provider-grid` = `repeat(auto-fill, minmax(300px, 1fr))` làm baseline,
 nhưng số cột được chốt tường minh theo breakpoint §7: 4 cột ≥1200, 3 cột
@@ -671,6 +709,53 @@ danh sách.
 4. `.provider-card-foot` — badge `bật`/`tắt` · `cập nhật <updated_display()>` ·
    `Test kết nối` + `Archive` (wrap xuống dòng riêng khi hẹp).
 5. `#probe-{id}` — full-width dưới footer, `role="status"`, `.probe-result`.
+
+### 6.3.1 Hộp thoại cấu hình — `GET /providers/dialog`
+
+Click vào card mở **một `<dialog>` native ngay tại chỗ** (HYP-405): không điều
+hướng trang, không CDN, không framework mới. Đây là chỗ duy nhất trong app dùng
+htmx cho việc *không phải* một ô kết quả — vẫn đúng tinh thần "một request lấy
+HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp thoại.
+
+```html
+<!-- trong providers/list.html, một lần cho cả trang -->
+<dialog id="provider-dialog" class="provider-dialog">
+  <div id="provider-dialog-body"
+       hx-on::after-swap="document.getElementById('provider-dialog').showModal()"></div>
+</dialog>
+```
+
+- Card mang `hx-get="/providers/dialog?preset={slug}"` (hoặc `?id={id}` cho
+  provider tự khai) · `hx-target="#provider-dialog-body"` ·
+  `hx-push-url="false"` — **URL không đổi**, đó là yêu cầu "in-place".
+  `href` fallback trỏ `/providers/{id}` nên tắt JS vẫn vào được trang đầy đủ.
+- **Handler phải là `hx-on::after-swap`, không phải `hx-on:htmx:afterSwap`.**
+  Trình phân tích HTML hạ tên thuộc tính về chữ thường, nên htmx nhận
+  `htmx:afterswap` — một event không bao giờ xảy ra, và fragment rơi vào
+  `<dialog>` đang đóng: click trông như không có gì xảy ra. htmx 2 phát cả
+  `htmx:afterSwap` lẫn alias `htmx:after-swap`, nên dạng kebab-case mới đúng.
+  Xác nhận bằng browser thật (Playwright), không bằng đọc template.
+- `?open={slug}` trên `/providers` làm hộp thoại tự mở (`hx-trigger="load"`), nên
+  mọi POST từ trong hộp thoại redirect về đây và người dùng thấy lại đúng chỗ
+  mình vừa thao tác. Vì vậy form key mang thêm `<input type="hidden" name="back"
+  value="{slug}">`.
+- Fragment trả về **chỉ là thân hộp thoại**, không có `<html>`: header
+  (`.dialog-card-head` với tên + nút đóng `.dialog-close`), rồi 2 cột
+  (`.dialog-grid`, 1 cột ≤1024px) chia "Kết nối" và "Key upstream".
+- Preset chưa cấu hình: banner + `dl` giá trị mặc định + form
+  `POST /providers/preset/{slug}/enable` ngay trong hộp thoại.
+- Preset đã cấu hình: base URL, `auth_kind`, tên header phụ, alias đang bật, nút
+  Test, và **pool key đầy đủ** — hộp thoại `{% include "providers/keys.html" %}`
+  nên thêm/sửa/tắt/xoá/di chuyển key đều làm được tại chỗ.
+- `.provider-dialog::backdrop` dùng `--ink-1` alpha; `Esc` đóng theo hành vi
+  native của `<dialog>`. **Click ra ngoài (backdrop) phải tự nối**, vì spec chỉ
+  đóng `<dialog>` khi `Esc` hoặc `close()` tường minh: template đặt
+  `onclick="if (event.target === this) { this.close(); }"` trên chính `<dialog>`
+  — event target chỉ bằng `<dialog>` khi click trúng backdrop, còn click trong
+  card thì target là phần tử con nên bị bỏ qua. Đo bằng browser thật: click
+  backdrop đóng, click trong nội dung không đóng.
+
+### 6.3.2 Card và switch
 
 **Toggle là switch thật.** Một `<form method="post" action="/providers/{id}/toggle">`
 + `_csrf`, submit bằng `<button class="switch" aria-pressed="true|false"
@@ -698,7 +783,9 @@ thương hiệu, không wordmark, không asset copy từ repo nào, không CDN, 
 font.
 
 **Giữ nguyên hợp đồng** (đổi vỏ, không đổi hành vi): `POST /providers/{id}/toggle`
-(403 khi thiếu `_csrf`, 302 → `/providers?ok=provider_toggled`),
+(403 khi thiếu `_csrf`, 302 → `/providers?ok=provider_toggled`; từ HYP-405 là
+`/providers?open={slug}&ok=provider_toggled` khi row thuộc một preset, để hộp
+thoại của card mở lại đúng chỗ),
 `POST /providers/{id}/test` (`hx-post` + `hx-vals` `_csrf` + `hx-target="#probe-{id}"`
 + `hx-swap="innerHTML"`), `POST /providers/{id}/archive` (form + `confirm()`),
 mọi `name=`/`action=`/`method=`, `{{ base.csrf }}` trên trang, `data-model-count`
