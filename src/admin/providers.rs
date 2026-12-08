@@ -1158,6 +1158,10 @@ struct DialogTemplate {
     extra_header_names: String,
     note: String,
     live_aliases: i64,
+    /// Mirrors the card's switch. The dialog is the only place that shows the
+    /// pool while the provider is off, so it has to say so — otherwise the key
+    /// list looks live when nothing is being served.
+    enabled: bool,
     /// `0` means "no row yet": the dialog then shows the enable form instead of
     /// the key pool, because there is no pool to manage before the row exists.
     provider_id: i64,
@@ -1194,6 +1198,8 @@ impl DialogTemplate {
             extra_header_names: "—".to_string(),
             note: preset.note.to_string(),
             live_aliases: 0,
+            // No row means nothing is being served: the enable form is the point.
+            enabled: false,
             provider_id: 0,
             keys_back: slug.to_string(),
             name: preset.slug.to_string(),
@@ -1264,6 +1270,7 @@ async fn dialog_for_row(
             .map(|slug| preset_by_slug(slug).note.to_string())
             .unwrap_or_default(),
         live_aliases: row.live_aliases,
+        enabled: row.enabled == 1,
         keys_back: back.to_string(),
         provider_id: row.id,
         // The key card is the same markup the detail page uses; it posts with

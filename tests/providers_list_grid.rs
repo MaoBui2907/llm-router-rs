@@ -359,9 +359,158 @@ async fn a_card_opens_a_dialog_without_navigating() {
         dialog.body
     );
 
+    // The dialog states the provider's on/off state: it is the only surface that
+    // shows the pool while the provider is off, so it must not look live.
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200);
+    assert!(
+        dialog.body.contains(">bật<"),
+        "an enabled provider's dialog says so: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("Provider đang <strong>tắt</strong>"),
+        "and carries no off-warning: {}",
+        dialog.body
+    );
+    let csrf = browser.csrf("/providers").await;
+    browser
+        .post_form(&format!("/providers/{id}/toggle"), &[("_csrf", &csrf)])
+        .await;
+    let dialog = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(dialog.status, 200);
+    assert!(
+        dialog.body.contains("Provider đang <strong>tắt</strong>"),
+        "a disabled provider's dialog says it is off: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("••••1111"),
+        "and still lists the pool, because nothing was deleted: {}",
+        dialog.body
+    );
+
     // The full page is still reachable without JavaScript.
     let page = browser.get(&format!("/providers/{id}")).await;
     assert_eq!(page.status, 200, "the no-JS fallback page still works");
+}
+
+/// The lazy-enable endpoint is a write, so it has to behave like every other
+/// write in the admin: CSRF enforced, unknown slug is a 404 (not a panic, not a
+/// 500), and asking twice must not create a second row — the invariant HYP-406
+/// will move into the schema is enforced in the app until then.
+#[tokio::test]
+async fn enabling_a_preset_is_a_guarded_idempotent_write() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // A forged CSRF token is refused before anything is written. (An anonymous
+    // client never gets this far — it is redirected to /login first.)
+    let refused = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", "nope")])
+        .await;
+    assert_eq!(refused.status, 403, "AC: CSRF is enforced");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "a rejected request writes nothing");
+
+    // An unknown slug is a 404 with a message, never a 500.
+    let csrf = browser.csrf("/providers").await;
+    let unknown = browser
+        .post_form(
+            "/providers/preset/not-a-provider/enable",
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+    let dialog = browser.get("/providers/dialog?preset=not-a-provider").await;
+    assert_eq!(dialog.status, 404, "the dialog route agrees");
+
+    // Enabling twice leaves exactly one live row and reports "already on".
+    let csrf = browser.csrf("/providers").await;
+    let first = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(first.status, 302);
+    assert_eq!(
+        first.location.as_deref(),
+        Some("/providers?open=openrouter&ok=provider_created")
+    );
+    let csrf = browser.csrf("/providers").await;
+    let second = browser
+        .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(second.status, 302, "{}", second.body);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider WHERE name = 'openrouter'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "one live row per preset — no duplicate from a retry"
+    );
+
+    // The row is seeded from the preset, not from form input: base_url and
+    // auth_kind are the documented values, and the app owns the uid.
+    let (base_url, auth_kind, uid): (String, String, String) =
+        sqlx::query_as("SELECT base_url, auth_kind, uid FROM provider WHERE name = 'openrouter'")
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(base_url, "https://openrouter.ai/api/v1");
+    assert_eq!(auth_kind, "bearer");
+    assert!(
+        !uid.is_empty(),
+        "the row is not left without an app-side uid"
+    );
+
+    // Enabling writes no key: a provider with none is still `bearer`+keyless
+    // only through the documented path, so check the invariant held.
+    let (cipher, last4): (String, String) = sqlx::query_as(
+        "SELECT api_key_cipher, api_key_last4 FROM provider WHERE name = 'openrouter'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(cipher, "", "no key material is invented at enable time");
+    assert_eq!(last4, "");
+}
+
+/// A preset whose `auth_kind` is `none` must be provisioned keyless: the B1
+/// invariant is `auth_kind='none'` ⇔ zero key columns, and the enable path is a
+/// new writer that could have broken it.
+#[tokio::test]
+async fn enabling_a_keyless_preset_creates_a_keyless_row() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/ollama/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 302, "{}", reply.body);
+    let (auth_kind, cipher, last4, fingerprint): (String, String, String, String) = sqlx::query_as(
+        "SELECT auth_kind, api_key_cipher, api_key_last4, api_key_fingerprint
+           FROM provider WHERE name = 'ollama'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(auth_kind, "none");
+    for (field, value) in [
+        ("api_key_cipher", cipher),
+        ("api_key_last4", last4),
+        ("api_key_fingerprint", fingerprint),
+    ] {
+        assert_eq!(value, "", "a keyless preset keeps {field} empty");
+    }
+    let page = browser.get("/providers").await;
+    let card = card_block(&page.body, "ollama");
+    assert!(
+        card.contains("không dùng key"),
+        "and its card says it needs no key: {card}"
+    );
 }
 
 /// AC-4 (HYP-405): "Thêm provider" leaves the primary action slot. The route

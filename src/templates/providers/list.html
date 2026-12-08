@@ -136,10 +136,15 @@
     it, so the focus trap, Escape and the backdrop are the browser's job and no
     dialog library is needed. `?open=<slug>` (left by a key action taken inside
     the dialog) loads that card's fragment on page load, keeping the admin in the
-    same surface after saving instead of dropping them on the list. #}
+    same surface after saving instead of dropping them on the list.
+
+    The handler MUST be `hx-on::after-swap`. htmx 2 emits `htmx:afterSwap` *and*
+    its kebab-case alias, but HTML attribute names are lowercased by the parser,
+    so `hx-on:htmx:afterSwap` arrives as `htmx:afterswap` and never fires — the
+    fragment lands in a closed `<dialog>` and the click looks dead. #}
 <dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider">
   <div id="provider-dialog-body"
-       hx-on:htmx:afterSwap="const dialog = document.getElementById('provider-dialog'); if (dialog &amp;&amp; !dialog.open) { dialog.showModal(); }"
+       hx-on::after-swap="const dialog = document.getElementById('provider-dialog'); if (dialog &amp;&amp; !dialog.open) { dialog.showModal(); }"
        {% if !open_slug.is_empty() %}
        hx-get="/providers/dialog?preset={{ open_slug }}"
        hx-trigger="load"

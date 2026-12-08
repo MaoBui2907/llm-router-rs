@@ -721,7 +721,7 @@ HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp t
 <!-- trong providers/list.html, một lần cho cả trang -->
 <dialog id="provider-dialog" class="provider-dialog">
   <div id="provider-dialog-body"
-       hx-on:htmx:afterSwap="document.getElementById('provider-dialog').showModal()"></div>
+       hx-on::after-swap="document.getElementById('provider-dialog').showModal()"></div>
 </dialog>
 ```
 
@@ -729,6 +729,12 @@ HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp t
   provider tự khai) · `hx-target="#provider-dialog-body"` ·
   `hx-push-url="false"` — **URL không đổi**, đó là yêu cầu "in-place".
   `href` fallback trỏ `/providers/{id}` nên tắt JS vẫn vào được trang đầy đủ.
+- **Handler phải là `hx-on::after-swap`, không phải `hx-on:htmx:afterSwap`.**
+  Trình phân tích HTML hạ tên thuộc tính về chữ thường, nên htmx nhận
+  `htmx:afterswap` — một event không bao giờ xảy ra, và fragment rơi vào
+  `<dialog>` đang đóng: click trông như không có gì xảy ra. htmx 2 phát cả
+  `htmx:afterSwap` lẫn alias `htmx:after-swap`, nên dạng kebab-case mới đúng.
+  Xác nhận bằng browser thật (Playwright), không bằng đọc template.
 - `?open={slug}` trên `/providers` làm hộp thoại tự mở (`hx-trigger="load"`), nên
   mọi POST từ trong hộp thoại redirect về đây và người dùng thấy lại đúng chỗ
   mình vừa thao tác. Vì vậy form key mang thêm `<input type="hidden" name="back"

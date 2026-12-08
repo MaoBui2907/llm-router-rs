@@ -18,10 +18,25 @@
 <div class="dialog-card-head">
   <h2 class="dialog-card-title">{{ display_name }}</h2>
   <span class="provider-card-slug mono">{{ slug }}</span>
+  {% if provider_id != 0 %}
+    <span class="badge {% if enabled %}ok{% else %}neutral{% endif %}"><span class="badge-dot" aria-hidden="true"></span>{% if enabled %}bật{% else %}tắt{% endif %}</span>
+  {% endif %}
   <button class="dialog-close" type="button"
           hx-on:click="document.getElementById('provider-dialog').close()"
           aria-label="Đóng">×</button>
 </div>
+
+{% if provider_id != 0 && !enabled %}
+  <div class="dialog-body">
+    <div class="banner warn" role="status">
+      <span class="banner-icon" aria-hidden="true">!</span>
+      <div class="banner-body">
+        <p>Provider đang <strong>tắt</strong>. Pool key bên dưới vẫn giữ nguyên, nhưng router không
+        phục vụ alias nào trỏ vào provider này cho tới khi bật lại.</p>
+      </div>
+    </div>
+  </div>
+{% endif %}
 
 {% if provider_id == 0 %}
   <div class="dialog-body">
