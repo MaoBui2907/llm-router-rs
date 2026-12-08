@@ -74,8 +74,9 @@ pub fn routes() -> Router<AppState> {
         .route("/providers/{id}", get(edit_form).post(update))
         .route("/providers/{id}/toggle", post(toggle))
         // HYP-405: the card dialog is server-rendered and swapped into a native
-        // <dialog> by htmx, so the page URL never changes.
-        .route("/providers/{id}/dialog", get(provider_dialog))
+        // <dialog> by htmx, so the page URL never changes. A static segment, so it
+        // cannot be swallowed by the `/providers/{id}` capture.
+        .route("/providers/dialog", get(provider_dialog))
         // Lazy provisioning: the switch on a card whose preset has no row yet.
         .route("/providers/preset/{slug}/enable", post(enable_preset))
         .route("/providers/{id}/test", post(test_connectivity))
@@ -3027,6 +3028,155 @@ mod tests {
         assert_eq!(classify_probe(403), ProbeOutcome::Unauthorized);
         assert_eq!(classify_probe(404), ProbeOutcome::Unreachable);
         assert_eq!(classify_probe(500), ProbeOutcome::Unreachable);
+    }
+
+    fn card_row(name: &str, id: i64) -> ProviderRow {
+        ProviderRow {
+            id,
+            uid: format!("uid-{id}"),
+            name: name.into(),
+            display_name: name.into(),
+            base_url: "https://example.com/v1".into(),
+            auth_kind: "bearer".into(),
+            extra_headers_json: "{}".into(),
+            enabled: 1,
+            created_at: 0,
+            updated_at: 0,
+            live_aliases: 0,
+            live_keys: 1,
+            total_keys: 1,
+            key_strategy: "fill_first".into(),
+            key_sticky_limit: 3,
+        }
+    }
+
+    /// HYP-405 scope §2 — row ↔ preset is `provider.name == Preset.slug`, and
+    /// nothing else. A hand-written name must never be folded into a preset.
+    #[test]
+    fn a_row_belongs_to_a_preset_only_when_the_slug_matches_exactly() {
+        assert_eq!(preset_slug_of_name("openrouter"), Some("openrouter"));
+        assert_eq!(preset_slug_of_name("  OpenRouter "), Some("openrouter"));
+        assert_eq!(preset_slug_of_name("OLLAMA"), Some("ollama"));
+        for other in [
+            "openrouter-2",
+            "my-gateway",
+            "openrouter_2",
+            "",
+            "deepseekx",
+        ] {
+            assert_eq!(preset_slug_of_name(other), None, "{other} is not a preset");
+        }
+    }
+
+    /// The grid is the preset list, in `PRESETS` order, whatever the rows are —
+    /// and a non-preset row is appended rather than dropped, because hiding a live
+    /// provider would hide live traffic.
+    #[test]
+    fn the_grid_is_the_four_presets_whatever_the_rows_are() {
+        let empty = build_cards(&[]);
+        assert_eq!(empty.len(), PRESETS.len());
+        assert_eq!(
+            empty.iter().map(|c| c.slug.as_str()).collect::<Vec<_>>(),
+            vec!["deepseek", "openrouter", "commandcode", "ollama"],
+            "the grid keeps PRESETS order so the layout is stable"
+        );
+        for card in &empty {
+            assert!(!card.configured, "{} has no row", card.slug);
+            assert!(!card.enabled, "{} is not on", card.slug);
+            assert_eq!(card.provider_id, None);
+            assert_eq!(card.state_label(), "chưa cấu hình");
+            assert_eq!(
+                card.toggle_action,
+                format!("/providers/preset/{}/enable", card.slug),
+                "an unconfigured card provisions its row on first use"
+            );
+            assert!(!card.has_probe(), "nothing to probe before the row exists");
+        }
+
+        // One configured preset: still four cards, the row only changes its own.
+        let rows = vec![card_row("openrouter", 7)];
+        let cards = build_cards(&rows);
+        assert_eq!(cards.len(), PRESETS.len(), "a row never adds a card");
+        let openrouter = cards.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert!(openrouter.configured && openrouter.enabled);
+        assert_eq!(openrouter.provider_id, Some(7));
+        assert_eq!(openrouter.state_label(), "bật");
+        assert_eq!(openrouter.toggle_action, "/providers/7/toggle");
+        assert_eq!(openrouter.dialog_url, "/providers/dialog?preset=openrouter");
+        assert_eq!(openrouter.fallback_url, "/providers/7");
+        // The preset's own default base_url is shown only once there is no row.
+        let ollama = cards.iter().find(|c| c.slug == "ollama").unwrap();
+        assert_eq!(ollama.base_url, "http://localhost:11434/v1");
+
+        // A hand-written upstream gets its own card at the end, not a preset slot.
+        let rows = vec![card_row("openrouter", 7), card_row("my-gateway", 9)];
+        let cards = build_cards(&rows);
+        assert_eq!(cards.len(), PRESETS.len() + 1);
+        assert_eq!(cards.last().unwrap().slug, "my-gateway");
+        assert_eq!(cards.last().unwrap().dialog_url, "/providers/dialog?id=9");
+    }
+
+    /// A preset that is configured but switched off is "tắt", not "chưa cấu
+    /// hình": the row exists, so the admin's intent is off, not absent.
+    #[test]
+    fn a_disabled_row_reads_as_off_not_as_unconfigured() {
+        let mut row = card_row("deepseek", 3);
+        row.enabled = 0;
+        let cards = build_cards(&[row]);
+        let card = cards.iter().find(|c| c.slug == "deepseek").unwrap();
+        assert!(card.configured);
+        assert!(!card.enabled);
+        assert_eq!(card.state_label(), "tắt");
+        assert_eq!(card.state_class(), " is-off");
+        assert_eq!(card.toggle_action, "/providers/3/toggle");
+        assert!(card.has_probe(), "a configured row can still be probed");
+    }
+
+    /// The card's key line distinguishes "needs no key" from "has no key yet":
+    /// showing the same word for both would make Ollama look broken.
+    #[test]
+    fn the_key_summary_separates_keyless_from_empty_pool() {
+        let keyless = build_cards(&[])
+            .into_iter()
+            .find(|c| c.slug == "ollama")
+            .unwrap();
+        assert_eq!(keyless.auth_label, "không dùng key");
+        assert_eq!(keyless.key_summary(), "—");
+
+        let mut row = card_row("openrouter", 1);
+        row.total_keys = 0;
+        row.live_keys = 0;
+        let empty = build_cards(&[row]);
+        let card = empty.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert_eq!(card.key_summary(), "chưa có key");
+
+        let mut row = card_row("openrouter", 1);
+        row.total_keys = 2;
+        let two = build_cards(&[row]);
+        let card = two.iter().find(|c| c.slug == "openrouter").unwrap();
+        assert_eq!(card.key_summary(), "2 key");
+    }
+
+    /// `back=<slug>` is what makes a key action inside the dialog return to that
+    /// dialog instead of navigating to the full provider page.
+    #[test]
+    fn a_dialog_action_returns_to_the_card_that_owns_it() {
+        assert_eq!(
+            back_redirect("openrouter", 7, "key_added").as_str(),
+            "/providers?open=openrouter&ok=key_added"
+        );
+        // The detail page's own forms post no `back`: unchanged behaviour.
+        assert_eq!(
+            back_redirect("", 7, "key_added").as_str(),
+            "/providers/7?ok=key_added"
+        );
+        // A hand-written upstream has no fixed card to reopen.
+        assert_eq!(
+            back_redirect("my-gateway", 7, "key_toggled").as_str(),
+            "/providers/7?ok=key_toggled"
+        );
+        assert!(dialog_return("openrouter").is_some());
+        assert!(dialog_return("my-gateway").is_none());
     }
 
     #[test]

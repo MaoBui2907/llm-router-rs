@@ -304,9 +304,28 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
         "provider is archived, not deleted"
     );
 
-    // The archived provider disappears from the live list, and the row survives.
+    // The archived provider's *row* disappears from the live list, and the row
+    // survives. The card cannot disappear any more (HYP-405): the grid is fixed by
+    // preset, so an archived `deepseek` means the card is back to "chưa cấu hình".
     let page = browser.get("/providers").await;
-    assert!(!page.body.contains("deepseek"));
+    assert!(
+        page.body.contains(">chưa cấu hình<"),
+        "the archived preset card goes back to the unconfigured state: {}",
+        page.body
+    );
+    assert!(
+        !page
+            .body
+            .contains(&format!("/providers/{provider_id}/toggle")),
+        "the archived row is no longer behind the switch: {}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("action=\"/providers/preset/deepseek/enable\""),
+        "the card is back to no row at all, so it provisions again on demand: {}",
+        page.body
+    );
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider")
         .fetch_one(&harness.state.pool)
         .await
