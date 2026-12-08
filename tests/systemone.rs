@@ -241,11 +241,12 @@ async fn seed_llm(
         )
         .await;
     assert_eq!(reply.status, 302, "llm alias create: {}", reply.body);
-    let alias_id = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 AND plane = 'llm'")
-        .bind(alias)
-        .fetch_one(&harness.state.pool)
-        .await
-        .expect("the llm alias row exists");
+    let alias_id =
+        sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 AND plane = 'llm'")
+            .bind(alias)
+            .fetch_one(&harness.state.pool)
+            .await
+            .expect("the llm alias row exists");
     (provider_id, alias_id)
 }
 
@@ -350,11 +351,23 @@ async fn ac2_the_upstream_body_differs_from_the_client_body_only_in_model() {
 
     // Spot-check the parts a re-serialiser would quietly normalise, so a future
     // "simplification" to serde_json fails here with a readable reason.
-    assert!(sent.contains(r#""temperature":0.70"#), "float form preserved");
+    assert!(
+        sent.contains(r#""temperature":0.70"#),
+        "float form preserved"
+    );
     assert!(sent.contains(r#"\u00e9"#), "unicode escape preserved");
-    assert!(sent.contains("Khách đòi hoàn tiền 🌏"), "raw UTF-8 preserved");
-    assert!(sent.contains(r#"\"refund today\""#), "escaped quote preserved");
-    assert!(sent.contains(r#""nested":{"list":[1,2.50,null,true"#), "nested kept");
+    assert!(
+        sent.contains("Khách đòi hoàn tiền 🌏"),
+        "raw UTF-8 preserved"
+    );
+    assert!(
+        sent.contains(r#"\"refund today\""#),
+        "escaped quote preserved"
+    );
+    assert!(
+        sent.contains(r#""nested":{"list":[1,2.50,null,true"#),
+        "nested kept"
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&sent).expect("still valid JSON")["model"],
         UPSTREAM,
@@ -374,12 +387,12 @@ async fn ac2_a_decision_alias_whose_upstream_id_equals_the_alias_forwards_the_sa
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
 
-    let body = format!(r#"{{"model":"kev-4b","state":"x","questions":{{"q":{{"type":"noul"}}}}}}"#);
+    let body = r#"{"model":"kev-4b","state":"x","questions":{"q":{"type":"noul"}}}"#;
     let reply = harness
         .client()
         .post_raw(
             "/v1/systemone",
-            body.clone().into_bytes(),
+            body.as_bytes().to_vec(),
             &[
                 ("content-type", "application/json"),
                 ("authorization", &format!("Bearer {key}")),
@@ -428,11 +441,22 @@ async fn ac3_one_usage_row_with_input_tokens_as_prompt_and_zero_completion() {
     assert_eq!(row.alias.as_deref(), Some(ALIAS));
     assert_eq!(row.upstream_model.as_deref(), Some(UPSTREAM));
     assert_eq!(row.prompt_tokens, Some(52), "prompt = usage.input_tokens");
-    assert_eq!(row.completion_tokens, Some(0), "the plane has no output tokens");
-    assert_eq!(row.cached_tokens, Some(0), "no cached-input price on this plane");
+    assert_eq!(
+        row.completion_tokens,
+        Some(0),
+        "the plane has no output tokens"
+    );
+    assert_eq!(
+        row.cached_tokens,
+        Some(0),
+        "no cached-input price on this plane"
+    );
     assert_eq!(row.total_tokens, Some(52));
     assert_eq!(row.cost_micro_usd, 11, "ceil(52 × 0.2 / 1e6) = 11, never 0");
-    assert_eq!(row.usage_source, "upstream", "input_tokens is real usage evidence");
+    assert_eq!(
+        row.usage_source, "upstream",
+        "input_tokens is real usage evidence"
+    );
     assert_eq!(row.status_code, 200);
     assert_eq!(row.outcome, "ok");
     assert_eq!(row.stream, 0);
@@ -731,7 +755,11 @@ async fn ac4_the_same_name_on_both_planes_serves_each_plane_its_own_target() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "the same name on the other plane: {}", reply.body);
+    assert_eq!(
+        reply.status, 302,
+        "the same name on the other plane: {}",
+        reply.body
+    );
 
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
@@ -956,7 +984,11 @@ async fn ac5_a_429_honours_retry_after_and_moves_to_the_next_key() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 200, "AC-5: a 429 on one key retries the sibling: {}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "AC-5: a 429 on one key retries the sibling: {}",
+        reply.body
+    );
 
     let keys = key_cooldowns(&harness, provider_id).await;
     let cooldown = keys[0].2.expect("the rate-limited key is parked");
@@ -1069,7 +1101,11 @@ async fn ac5_a_503_falls_back_to_the_sibling_key() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 200, "AC-5: a 5xx falls back to a sibling key: {}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "AC-5: a 5xx falls back to a sibling key: {}",
+        reply.body
+    );
     assert_eq!(received_in_order(&server).await.len(), 2);
 }
 
@@ -1081,7 +1117,7 @@ async fn ac5_a_non_json_5xx_is_our_own_502_not_a_leaked_html_page() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let server = sequenced_systemone(vec![
-        ResponseTemplate::new(503).set_body_raw("<html>maintenance</html>", "text/html"),
+        ResponseTemplate::new(503).set_body_raw("<html>maintenance</html>", "text/html")
     ])
     .await;
     seed_decision(&harness, &mut browser, &server, ALIAS, UPSTREAM).await;
@@ -1106,7 +1142,10 @@ async fn ac5_a_non_json_5xx_is_our_own_502_not_a_leaked_html_page() {
         "{} — and it must be our JSON envelope",
         reply.body
     );
-    assert!(!reply.body.contains("<html>"), "the HTML never reaches the client");
+    assert!(
+        !reply.body.contains("<html>"),
+        "the HTML never reaches the client"
+    );
 
     let rows = harness.usage_rows().await;
     assert_eq!(rows[0].status_code, 502);
@@ -1160,10 +1199,18 @@ async fn ac5_an_unreachable_decision_upstream_is_a_502_with_no_retry_loop() {
         )
         .await;
     assert_eq!(reply.status, 502, "{}", reply.body);
-    assert!(reply.body.contains("upstream_unavailable"), "{}", reply.body);
+    assert!(
+        reply.body.contains("upstream_unavailable"),
+        "{}",
+        reply.body
+    );
 
     let rows = harness.usage_rows().await;
-    assert_eq!(rows.len(), 1, "one row per client request, however many attempts");
+    assert_eq!(
+        rows.len(),
+        1,
+        "one row per client request, however many attempts"
+    );
     assert_eq!(rows[0].outcome, "upstream_error");
     assert_eq!(rows[0].usage_source, "missing");
     assert_eq!(rows[0].cost_micro_usd, 0);
@@ -1178,7 +1225,11 @@ async fn the_unversioned_path_redirects_once_without_reading_the_body() {
     let harness = Harness::start().await;
     let reply = harness
         .client()
-        .post_raw("/systemone", b"{}".to_vec(), &[("content-type", "application/json")])
+        .post_raw(
+            "/systemone",
+            b"{}".to_vec(),
+            &[("content-type", "application/json")],
+        )
         .await;
     assert_eq!(reply.status, 308, "{}", reply.body);
     assert_eq!(
@@ -1335,7 +1386,11 @@ async fn ac9_models_separates_the_two_planes_and_labels_every_entry() {
         .iter()
         .map(|model| model["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, vec!["ds-flash"], "AC-9: the decision alias is not offered to chat");
+    assert_eq!(
+        ids,
+        vec!["ds-flash"],
+        "AC-9: the decision alias is not offered to chat"
+    );
     assert_eq!(body["data"][0]["plane"], "llm");
 
     // `?plane=decision`: the System One catalogue.
@@ -1411,7 +1466,10 @@ async fn ac9_a_decision_alias_never_cannot_be_served_by_chat_without_a_loud_erro
 #[tokio::test]
 async fn the_unsupported_endpoint_message_names_systemone() {
     let harness = Harness::start().await;
-    let reply = harness.client().post_json("/v1/embeddings", "{}", None).await;
+    let reply = harness
+        .client()
+        .post_json("/v1/embeddings", "{}", None)
+        .await;
     assert_eq!(reply.status, 404, "{}", reply.body);
     assert!(
         reply.body.contains("/v1/systemone"),

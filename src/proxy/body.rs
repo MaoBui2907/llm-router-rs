@@ -240,7 +240,10 @@ mod tests {
         // `"model"` inside a string value at depth 1 must not be matched.
         let body = r#"{"state":"{\"model\":\"trap\"}","model":"real"}"#;
         let patched = patch(body, "upstream").unwrap();
-        assert_eq!(patched, r#"{"state":"{\"model\":\"trap\"}","model":"upstream"}"#);
+        assert_eq!(
+            patched,
+            r#"{"state":"{\"model\":\"trap\"}","model":"upstream"}"#
+        );
     }
 
     #[test]
@@ -266,7 +269,10 @@ mod tests {
         // proxy parses the body as a JSON object before routing and answers
         // `400 invalid_request` otherwise (`docs/api.md §1`). Pinned so the
         // assumption is visible rather than implied.
-        assert_eq!(patch(r#"{"model":"a""#, "b"), Some(r#"{"model":"b""#.into()));
+        assert_eq!(
+            patch(r#"{"model":"a""#, "b"),
+            Some(r#"{"model":"b""#.into())
+        );
     }
 
     #[test]

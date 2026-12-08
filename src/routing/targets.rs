@@ -61,8 +61,8 @@ impl Target {
     ///
     /// The `base_url` already carries the version prefix (`/v1`, `/api/v1`, …), so
     /// this is only the endpoint tail — see `docs/providers.md:41`. Branching on the
-    /// stored plane (not on `preset_slug`, not on the alias name) is what keeps one
-    /// attempt loop serving both shapes.
+    /// stored plane (not on which upstream the provider happens to be, and not on the
+    /// alias name) is what keeps one attempt loop serving both shapes.
     pub fn endpoint_path(&self) -> &'static str {
         match self.plane.as_str() {
             "decision" => "/systemone",

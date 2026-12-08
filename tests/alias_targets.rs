@@ -903,8 +903,12 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
         .await;
     let body = models_json(&harness, &key).await;
 
-    // The exact old shape: `object` + `data[]`, each entry `id`, `object`,
-    // `owned_by`, and `context_window` only when it is set. No target fields.
+    // The exact old shape, plus `plane`: HYP-413 AC-9 requires a decision alias to be
+    // distinguishable from an LLM one, and names `plane` as the way to do it. That is
+    // the single additive field this endpoint has gained (documented in
+    // `docs/api.md §1`), so the rest of the old contract stays pinned: `object` +
+    // `data[]`, each entry `id`, `object`, `owned_by`, `context_window` only when set,
+    // and nothing from the target table.
     assert_eq!(body["object"], "list", "AC-5: top-level shape unchanged");
     assert_eq!(
         sorted_keys(&body),
@@ -917,6 +921,10 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
     assert_eq!(data[0]["object"], "model");
     assert_eq!(data[0]["owned_by"], "primary");
     assert_eq!(data[0]["context_window"], 65_536);
+    assert_eq!(
+        data[0]["plane"], "llm",
+        "HYP-413 AC-9: the plane is labelled"
+    );
 
     assert_eq!(data[1]["id"], "ds-pro");
     assert_eq!(data[1]["object"], "model");
@@ -931,12 +939,12 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
 
     assert_eq!(
         sorted_keys(&data[0]),
-        vec!["context_window", "id", "object", "owned_by"],
-        "AC-5: a model entry carries exactly the old fields"
+        vec!["context_window", "id", "object", "owned_by", "plane"],
+        "AC-5 + HYP-413: a model entry carries the old fields plus `plane`"
     );
     assert_eq!(
         sorted_keys(&data[1]),
-        vec!["id", "object", "owned_by"],
+        vec!["id", "object", "owned_by", "plane"],
         "AC-5: no context_window key when it is unset"
     );
 
