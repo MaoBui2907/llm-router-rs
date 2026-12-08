@@ -77,10 +77,7 @@ pub enum ReconcileError {
         "provider_key #{key_id} (provider #{provider_id}) không giải mã được bằng uid của provider \
          nào sau khi gộp preset — kiểm tra ROUTER_MASTER_KEY; boot dừng thay vì chạy với key không mở được"
     )]
-    UndecryptableKey {
-        key_id: i64,
-        provider_id: i64,
-    },
+    UndecryptableKey { key_id: i64, provider_id: i64 },
     #[error("không đọc được dữ liệu để reconcile migration 0004: {0}")]
     Db(#[from] sqlx::Error),
 }
@@ -157,16 +154,18 @@ pub async fn reconcile_after_merge(
         // Bind to the key's own uid: stable for the lifetime of the row, so no
         // future provider merge can invalidate it (`aad_kind` records which uid
         // was used, so the read path keeps working either way).
-        let bound = crypto::aad_key(AAD_KIND_PROVIDER_KEY_UID, &key.uid)
-            .map_err(|_| ReconcileError::UndecryptableKey {
+        let bound = crypto::aad_key(AAD_KIND_PROVIDER_KEY_UID, &key.uid).map_err(|_| {
+            ReconcileError::UndecryptableKey {
                 key_id: key.id,
                 provider_id: key.provider_id,
-            })?;
-        let resealed = crypto::seal(master, &bound, &plaintext)
-            .map_err(|_| ReconcileError::UndecryptableKey {
+            }
+        })?;
+        let resealed = crypto::seal(master, &bound, &plaintext).map_err(|_| {
+            ReconcileError::UndecryptableKey {
                 key_id: key.id,
                 provider_id: key.provider_id,
-            })?;
+            }
+        })?;
 
         sqlx::query(
             "UPDATE provider_key SET api_key_cipher = ?2, aad_kind = ?3, updated_at = ?4 \
@@ -261,12 +260,14 @@ pub async fn reconcile_after_merge(
             let merged_json = serde_json::to_string(&keep_headers).map_err(|err| {
                 sqlx::Error::Protocol(format!("cannot serialise provider headers: {err}"))
             })?;
-            sqlx::query("UPDATE provider SET extra_headers_json = ?2, updated_at = ?3 WHERE id = ?1")
-                .bind(keep_id)
-                .bind(&merged_json)
-                .bind(now_ms())
-                .execute(pool)
-                .await?;
+            sqlx::query(
+                "UPDATE provider SET extra_headers_json = ?2, updated_at = ?3 WHERE id = ?1",
+            )
+            .bind(keep_id)
+            .bind(&merged_json)
+            .bind(now_ms())
+            .execute(pool)
+            .await?;
         }
 
         // Consume the archived set so a second boot does not adopt it again. The

@@ -65,7 +65,10 @@ async fn pool_at_0003(path: &Path) -> SqlitePool {
 /// Apply `0004` exactly the way `sqlx::migrate!` does: **one** transaction, FK on.
 async fn apply_0004(pool: &SqlitePool) {
     let mut conn = pool.acquire().await.expect("acquire");
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     let outcome = sqlx::raw_sql(M0004).execute(&mut *conn).await;
     match outcome {
         Ok(_) => {
@@ -113,8 +116,7 @@ async fn seed(pool: &SqlitePool) -> Fixture {
         keep_header_plain.as_bytes(),
     )
     .unwrap();
-    let keep_json =
-        serde_json::json!({ "HTTP-Referer": keep_header_cipher.clone() }).to_string();
+    let keep_json = serde_json::json!({ "HTTP-Referer": keep_header_cipher.clone() }).to_string();
 
     fixture.keep_id = insert_provider(
         pool,
@@ -472,7 +474,10 @@ async fn migration_0004_merges_duplicate_preset_rows_without_losing_data() {
         "AC-1: một preset chỉ còn một row live, thấy {:?}",
         live_openrouter
     );
-    assert_eq!(live_openrouter[0].0, fixture.keep_id, "row giữ = id nhỏ nhất");
+    assert_eq!(
+        live_openrouter[0].0, fixture.keep_id,
+        "row giữ = id nhỏ nhất"
+    );
     assert_eq!(live_openrouter[0].2.as_deref(), Some("openrouter"));
 
     // --- AC-1: every key still exists, none deleted. ----------------------
@@ -486,13 +491,12 @@ async fn migration_0004_merges_duplicate_preset_rows_without_losing_data() {
     );
 
     // The duplicate credential is archived, not deleted, and stays queryable.
-    let dup_archived: Option<i64> = sqlx::query_scalar(
-        "SELECT archived_at FROM provider_key WHERE uid = 'k-router-dup'",
-    )
-    .fetch_optional(&pool)
-    .await
-    .unwrap()
-    .flatten();
+    let dup_archived: Option<i64> =
+        sqlx::query_scalar("SELECT archived_at FROM provider_key WHERE uid = 'k-router-dup'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .flatten();
     assert!(
         dup_archived.is_some(),
         "AC-3: key trùng fingerprint bị archive (không hard delete)"
@@ -555,18 +559,21 @@ async fn migration_0004_merges_duplicate_preset_rows_without_losing_data() {
             .unwrap();
     assert_eq!(
         key_ids,
-        vec![Some(fixture.key_a), Some(fixture.key_b), Some(fixture.key_deepseek)],
+        vec![
+            Some(fixture.key_a),
+            Some(fixture.key_b),
+            Some(fixture.key_deepseek)
+        ],
         "AC-1: provider_key_id của mọi dòng usage giữ nguyên"
     );
 
     // --- AC-3: the merged row is archived, not deleted. ------------------
-    let (archived, merged_name, drop_auth): (Option<i64>, String, String) = sqlx::query_as(
-        "SELECT archived_at, name, auth_kind FROM provider WHERE id = ?1",
-    )
-    .bind(fixture.drop_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (archived, merged_name, drop_auth): (Option<i64>, String, String) =
+        sqlx::query_as("SELECT archived_at, name, auth_kind FROM provider WHERE id = ?1")
+            .bind(fixture.drop_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(
         archived.is_some(),
         "AC-3: row bị gộp ở trạng thái archive để còn đường rollback"
@@ -631,9 +638,14 @@ async fn migration_0004_merges_duplicate_preset_rows_without_losing_data() {
         !tables.iter().any(|t| t.starts_with("_m0004")),
         "bảng tạm của migration phải bị dọn: {tables:?}"
     );
-    let fk_violations: Vec<(String, i64, String, i64)> =
-        sqlx::query_as("PRAGMA foreign_key_check").fetch_all(&pool).await.unwrap();
-    assert!(fk_violations.is_empty(), "FK gãy sau gộp: {fk_violations:?}");
+    let fk_violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(
+        fk_violations.is_empty(),
+        "FK gãy sau gộp: {fk_violations:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -658,12 +670,11 @@ async fn reconcile_reseals_every_key_so_it_still_decrypts() {
 
     // AC-2: every live key decrypts to its original plaintext, and every row now
     // binds to its own uid so a future merge cannot break it again.
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT id, uid, aad_kind, api_key_cipher FROM provider_key ORDER BY id",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let rows: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT id, uid, aad_kind, api_key_cipher FROM provider_key ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
 
     let expected = [
         ("k-router-a", KEY_ROUTER_A),
@@ -685,7 +696,10 @@ async fn reconcile_reseals_every_key_so_it_still_decrypts() {
             .iter()
             .find(|(row_uid, _)| row_uid == uid)
             .unwrap_or_else(|| panic!("unexpected key uid {uid}"));
-        assert_eq!(&plaintext, want, "AC-2: key #{id} giải mã ra đúng plaintext");
+        assert_eq!(
+            &plaintext, want,
+            "AC-2: key #{id} giải mã ra đúng plaintext"
+        );
         checked += 1;
     }
     assert_eq!(checked, 5, "AC-2: mọi key còn sống đều được kiểm");
@@ -748,7 +762,10 @@ async fn reconcile_reseals_every_key_so_it_still_decrypts() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(archived_json, "{}", "AC-3: bộ header cũ bị dọn sau khi chép");
+    assert_eq!(
+        archived_json, "{}",
+        "AC-3: bộ header cũ bị dọn sau khi chép"
+    );
     assert!(
         report.cleared_providers.contains(&fixture.drop_id),
         "AC-3: report phải nêu row đã chép header: {:?}",
@@ -927,12 +944,11 @@ async fn a_pre_migration_snapshot_restores_the_exact_previous_state() {
     );
 
     // The restored database still holds the key ciphertext it had before.
-    let sealed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM provider_key WHERE api_key_cipher LIKE 'v1:%'",
-    )
-    .fetch_one(&restored)
-    .await
-    .unwrap();
+    let sealed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider_key WHERE api_key_cipher LIKE 'v1:%'")
+            .fetch_one(&restored)
+            .await
+            .unwrap();
     assert_eq!(sealed, 5, "AC-6: mọi ciphertext còn nguyên sau restore");
     restored.close().await;
 }
