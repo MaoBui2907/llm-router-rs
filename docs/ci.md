@@ -99,6 +99,11 @@ full-match ở cả hai job — key `v0-rust-lint-…` và `v0-rust-test-…`):
 | `cargo clippy` | 1m20s · 1m49s | 1m46s · 2m09s · 2m04s |
 | `cargo test --all-targets` | 4m26s · 6m28s | 5m09s · 6m46s · 8m26s |
 
+Run cuối cùng của PR (head được bàn giao, cấu hình **đã revert** về 1 job):
+[47980989205](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47980989205) `04b4cda8` —
+wall **8m22s**, **8,75 job-min**, 4 job, tất cả xanh. Đúng dải của cấu hình cũ, xác nhận việc revert
+không làm mất gate nào.
+
 **Kết luận: wall time không cải thiện (7m10s vs 7m21s — chênh lệch nhỏ hơn dao động giữa hai run
 cùng cấu hình), job-min tăng ~26%.** Nguyên nhân đúng như issue dự đoán: `Swatinem/rust-cache` key
 theo job id, nên `lint` và `test` mỗi job compile lại dependency graph thay vì dùng chung `target/`.
