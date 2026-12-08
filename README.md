@@ -126,7 +126,7 @@ Số đo thật (xem [`docs/ci.md § Số đo thật`](docs/ci.md) cho bảng đ
 
 | Đường | Trước HYP-402 | Sau HYP-402 | Sau HYP-401 |
 |---|---|---|---|
-| Một run PR | 8m34s, 13,87 job-min, 5 job | 8,5–10,2 phút, 8,9–10,6 job-min, 4 job ([47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min) | **8,4–10,7 phút, 8,8–11,1 job-min, 4 job** — cấu hình job không đổi; HYP-401 bỏ hẳn run trùng (xem dưới). Tách `lint`/`test` đã **thử và revert** vì wall time không đổi mà job-min +26% ([số đo](docs/ci.md)) |
+| Một run PR | 8m34s, 13,87 job-min, 5 job | 8,5–10,2 phút, 8,9–10,6 job-min, 4 job ([47860517950](https://github.com/MaoBui2907/llm-router-rs/actions/runs/47860517950): 9m43s, 10,13 job-min) | **6m04s–10m39s, 6,38–11,12 job-min, 4 job** (5 run 1 job đã đo, head bàn giao `87207541` = 10m39s / 11,12) — cấu hình job không đổi; HYP-401 bỏ hẳn run trùng (xem dưới). Tách `lint`/`test` đã **thử và revert** vì wall time không đổi mà job-min +26% ([số đo](docs/ci.md)) |
 | Một lần merge `main` | 11m45s CI (16,83 job-min) + 2m42s CD (2,75) = **19,58 job-min** | **≈2,5 phút, ≈2,4 job-min**, chỉ build + push | không đổi |
 
 `ci.yml` có `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true` (HYP-401): commit mới
