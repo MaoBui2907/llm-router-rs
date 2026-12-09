@@ -160,6 +160,7 @@ tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 | Compose file resolve được (`env_file`, `build: .`, `image:` interpolation) | ✅ `docker compose config -q` + grep `build: .` + assert image line | — | `docker compose -f docker-compose.yml config -q` |
 | Tag scheme (`sha-*`, `main`/`latest`, semver, `push=true/false`) | ✅ `bash scripts/ci/image-tags.test.sh` | — | cùng lệnh, chỉ cần bash + git |
 | `scripts/issue-gate.mjs` | ✅ `node --test scripts/issue-gate.test.mjs` | — | cùng lệnh |
+| `scripts/review-gate.mjs` (cổng review trước PR, HYP-425) | ⚠️ chưa có job CI riêng — chạy tay | — | `node --test scripts/review-gate.test.mjs` |
 | Hợp đồng UI tĩnh (`docs/ui-v2.md` AC-1: 0 handler inline, `theme.css` chỉ token, không stylesheet thứ hai, byte vendor khớp hash, không CDN, class có rule) | ✅ job `ui`: `node scripts/ci/ui-gate.mjs` + `node --test scripts/ci/ui-gate.test.mjs` (~2 s) | — | cùng lệnh |
 | Không có chuỗi dạng credential trong tree | ✅ `git grep -nE '(sk-[A-Za-z0-9]{20,}\|ghp_\|AKIA\|PRIVATE KEY)'` | — | cùng lệnh |
 | **Image build được** (Dockerfile, `cargo build --release` trong builder stage, copy list) | ❌ **không** | ✅ build trong `cd.yml` — build đỏ là tín hiệu | `docker build -t llm-router:test .` |
@@ -168,6 +169,87 @@ tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 | **Schema WAL + 8 bảng + `VACUUM INTO` backup** | ❌ không | ❌ không | chạy tay sau deploy, xem dưới |
 | Image không mang secret (`ROUTER_MASTER_KEY` trong config env / layer) | ❌ không | ❌ không | `docker inspect` tay, xem dưới |
 | Retention `sha-*` (giữ 5) | — | ✅ job `prune` | `gh api /users/<owner>/packages/container/llm-router-rs/versions` |
+
+## Cổng review trước PR — `scripts/review-gate.mjs` (HYP-425)
+
+Luật HYP-422: **không mở PR / không ghi `done` khi thiếu reviewer PASS trên đúng head SHA**.
+`scripts/issue-gate.mjs` chỉ kiểm *loại reviewer* (CTO/CEO, QA khi `--allow-qa`) và **không**
+kiểm head, nên một PASS cũ vẫn mở được cổng sau khi head đổi. `scripts/review-gate.mjs` là
+cổng nghiêm ngặt cho `done`; `issue-gate.mjs` giữ nguyên hành vi cũ cho các status khác.
+
+### Cách gọi
+
+```bash
+node scripts/review-gate.mjs done --issue <issue-id> \
+  --reviewer <agent-id> [--reviewer <agent-id> ...] \
+  [--code-author <id> ...] [--head <sha>] [--dry-run]
+```
+
+- `--reviewer <agent-id>` (lặp lại được, **bắt buộc**): reviewer hợp lệ theo dòng `Reviewer:`
+  trong brief. Không có reviewer nào được hardcode — thiếu cờ này thì exit 2, không có đường lách.
+- `--code-author <id>` (lặp lại được): người viết code. Mặc định cổng tự lấy `assignee_id`
+  của issue khi assignee là agent. Verdict của người trong danh sách này bị chặn kể cả khi
+  họ có trong `--reviewer` (không ai tự nghiệm thu phần mình viết).
+- `--head <sha>`: head đang xét. Không truyền thì dùng `git rev-parse HEAD` của thư mục đang
+  chạy; output luôn in `head đang xét: <sha> (nguồn: --head | git rev-parse HEAD)`. Không xác
+  định được head → exit 2 (không đoán, không ghi).
+- `--dry-run`: in quyết định, không ghi gì.
+
+| Exit | Nghĩa | Có ghi trạng thái? |
+|---|---|---|
+| `0` | Qua cổng: verdict gần nhất là PASS của reviewer hợp lệ, không phải người viết code, trên đúng head | có, đúng **một** lần (trừ `--dry-run`) |
+| `1` | Bị chặn — không gọi lệnh ghi nào | không |
+| `2` | Không kết luận được: sai tham số, không đọc được comment/issue/head, hoặc platform từ chối lệnh ghi | không retry |
+
+Mã quyết định in trên dòng đầu (`<code>→allow|block`):
+
+| Code | Nghĩa |
+|---|---|
+| `NONE` | chưa có verdict nào |
+| `UNVERIFIED` | verdict gần nhất do agent không nằm trong `--reviewer` |
+| `SELF_REVIEW` | verdict do người viết code viết |
+| `FAIL` | verdict gần nhất không phải `PASS` (`FAIL` hoặc `BLOCKED`) |
+| `NO_HEAD_SHA` | verdict thiếu dòng `Head SHA:` → **không được tính** |
+| `HEAD_MISMATCH` | PASS ghi `Head SHA` khác head đang xét (head đã đổi sau khi review) |
+| `PASS` | đủ điều kiện |
+
+Luật dùng verdict **gần nhất theo thời gian**, không phải "PASS gần nhất": một `FAIL`/`BLOCKED`
+sau PASS khoá cổng, và một verdict của agent khác đăng sau PASS hợp lệ cũng khoá cổng (không
+lặng lẽ bỏ qua). Verdict ghi sha ngắn (≥7 ký tự hex) được chấp nhận khi là tiền tố của head
+đầy đủ.
+
+### Định dạng verdict bắt buộc
+
+```
+## QA — PASS            (hoặc ## QA — FAIL / ## QA — BLOCKED; ## Duyệt CTO — PASS/FAIL)
+Head SHA: <sha đầy đủ hoặc ≥7 ký tự hex>
+Branch: <branch>
+```
+
+- `Head SHA:` là dòng **bắt buộc** (AC-1). Thiếu dòng này thì verdict không được tính và cổng
+  chặn với `NO_HEAD_SHA`. Dòng phải bắt đầu ở đầu dòng (không nằm trong trích dẫn `>`); chấp
+  nhận `**Head SHA:**`, backtick quanh sha, và chữ hoa/thường.
+- Verdict phải là một heading ở đầu dòng (`##`…`######`), nhãn `CTO`/`QA`, gạch `—`/`–`/`-`;
+  nhắc tới verdict trong câu văn hoặc trích dẫn không được tính.
+- Reviewer phải kiểm trên **đúng head SHA của nhánh task**; verdict cũ trên head khác không
+  mở được cổng.
+- Cổng đọc comment bằng `multica issue comment list <id> --full --output json` (đọc cả reply,
+  không fold thread đã resolve) — cùng lý do như `issue-gate.mjs` (HYP-354).
+
+### Test
+
+```bash
+node --test scripts/review-gate.test.mjs   # 34 case, không mạng, không gọi multica thật
+node --test scripts/issue-gate.test.mjs    # 36 case cũ — vẫn xanh
+```
+
+Mutation check đã chạy trên nhánh task: tắt từng lớp kiểm trong `scripts/lib/issue-gate.mjs`
+thì test tương ứng đỏ (tắt so khớp head → 3 test đỏ; tắt bắt buộc `Head SHA` → 2 đỏ; tắt chặn
+tự duyệt → 3 đỏ; tắt kiểm reviewer → 3 đỏ).
+
+**Khoảng trống đã biết:** job `issue-gate` trong `.github/workflows/ci.yml` hiện chỉ chạy
+`node --test scripts/issue-gate.test.mjs`. Đưa `scripts/review-gate.test.mjs` vào CI là thay
+đổi `.github/workflows/ci.yml` — nằm ngoài phạm vi file được phép của HYP-425, cần CTO duyệt.
 
 ## Lớp kiểm đã bỏ — và cách kiểm tay thay thế
 

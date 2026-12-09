@@ -113,6 +113,19 @@ test('AC-2: verdict gần nhất là FAIL → block (kể cả khi trước đó
   assert.match(decision.reason, /FAIL/);
 });
 
+test('BLOCKED của reviewer chặn cổng, không rơi về PASS cũ', () => {
+  const decision = decideReview(
+    [
+      verdict('QA', 'PASS', QA, '2026-12-09T20:00:00+07:00'),
+      verdict('QA', 'BLOCKED', QA, '2026-12-09T21:00:00+07:00'),
+    ],
+    BASE,
+  );
+  assert.equal(decision.outcome, 'block');
+  assert.equal(decision.code, 'FAIL');
+  assert.match(decision.reason, /BLOCKED/);
+});
+
 test('AC-2: PASS nhưng Head SHA khác head đang xét → HEAD_MISMATCH, block', () => {
   const decision = decideReview(
     [verdict('QA', 'PASS', QA, '2026-12-09T20:00:00+07:00', OTHER_HEAD)],
@@ -314,6 +327,19 @@ test('AC-2 (CLI): PASS trên head khác → exit 1, không ghi', () => {
   assert.equal(run.statusCalls.length, 0, `đã ghi: ${run.statusCalls.join(' | ')}`);
   assert.match(run.stderr, /HEAD_MISMATCH|head đã đổi/);
   assert.match(run.stdout, /HEAD_MISMATCH→block/);
+});
+
+test('AC-2 (CLI): BLOCKED gần nhất → exit 1, không ghi', () => {
+  const run = runGate({
+    comments: [
+      verdict('QA', 'PASS', QA, '2026-12-09T20:00:00+07:00'),
+      verdict('QA', 'BLOCKED', QA, '2026-12-09T21:00:00+07:00'),
+    ],
+    args: ARGS,
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stderr, /BLOCKED/);
 });
 
 test('AC-1 (CLI): verdict thiếu Head SHA → exit 1, không ghi', () => {

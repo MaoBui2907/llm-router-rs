@@ -32,14 +32,18 @@ export const STATUSES = Object.freeze([
  * ngang `—`/`–`/`-`: cùng một verdict nhưng markdown hay bị viết khác nhau.
  * Chỉ khớp ở *đầu dòng* như một heading, nên câu văn nhắc tới verdict (kể cả
  * trích dẫn trong thân comment, vốn bắt đầu bằng `>`) không bị tính.
+ *
+ * `BLOCKED` được nhận diện cùng `PASS`/`FAIL` (HYP-425): reviewer kết luận
+ * "chưa review được" thì cổng phải chặn, không được lặng lẽ bỏ qua verdict đó
+ * rồi lấy PASS cũ.
  */
 const VERDICT_LINE =
-  /^ {0,3}#{1,6}[ \t]*\*{0,2}[ \t]*(?:Duyệt[ \t]+)?(CTO|QA)[ \t]*\*{0,2}[ \t]*[—–-][ \t]*\*{0,2}[ \t]*(PASS|FAIL)(?![A-Za-z])/iu;
+  /^ {0,3}#{1,6}[ \t]*\*{0,2}[ \t]*(?:Duyệt[ \t]+)?(CTO|QA)[ \t]*\*{0,2}[ \t]*[—–-][ \t]*\*{0,2}[ \t]*(PASS|FAIL|BLOCKED)(?![A-Za-z])/iu;
 
 /**
  * @typedef {object} Verdict
  * @property {string} kind        'CTO' | 'QA' — nhãn trên heading
- * @property {'PASS'|'FAIL'} verdict
+ * @property {'PASS'|'FAIL'|'BLOCKED'} verdict
  * @property {string} authorId
  * @property {string} commentId
  * @property {string} createdAt   RFC3339, nguyên văn từ API
@@ -69,7 +73,7 @@ export function parseVerdicts(comments) {
       if (!match) continue;
       found.push({
         kind: /** @type {'CTO'|'QA'} */ (match[1].toUpperCase()),
-        verdict: /** @type {'PASS'|'FAIL'} */ (match[2].toUpperCase()),
+        verdict: /** @type {'PASS'|'FAIL'|'BLOCKED'} */ (match[2].toUpperCase()),
         authorId: String(comment.author_id ?? ''),
         commentId: String(comment.id ?? ''),
         createdAt: String(comment.created_at ?? ''),
@@ -202,7 +206,7 @@ function idList(value) {
  * 2. verdict gần nhất do agent không nằm trong `reviewers` → `UNVERIFIED`;
  * 3. verdict gần nhất do **người viết code** viết → `SELF_REVIEW` (kể cả khi
  *    agent đó có trong `reviewers` — không ai được tự nghiệm thu phần mình viết);
- * 4. verdict gần nhất là `FAIL` → `FAIL`;
+ * 4. verdict gần nhất không phải `PASS` (`FAIL` hoặc `BLOCKED`) → `FAIL`;
  * 5. verdict gần nhất thiếu dòng `Head SHA:` → `NO_HEAD_SHA` (AC-1: không được tính);
  * 6. `Head SHA` của verdict khác head đang xét → `HEAD_MISMATCH`;
  * 7. còn lại → `PASS` / `allow`.
@@ -250,10 +254,10 @@ export function decideReview(comments, options = {}) {
     );
   }
 
-  if (latest.verdict === 'FAIL') {
+  if (latest.verdict !== 'PASS') {
     return block(
       'FAIL',
-      `verdict gần nhất là FAIL (${latest.createdAt}) — sửa xong và được review lại trước khi ghi trạng thái`,
+      `verdict gần nhất là ${latest.verdict} (${latest.createdAt}) — sửa xong và được review lại trước khi ghi trạng thái`,
     );
   }
 
@@ -378,10 +382,10 @@ export function decide(comments, options = {}) {
     );
   }
 
-  if (latest.verdict === 'FAIL') {
+  if (latest.verdict !== 'PASS') {
     return release(
       'FAIL',
-      `verdict gần nhất là FAIL (${latest.createdAt}, ${authorLabel(latest.authorId)}) — sửa xong và được review lại trước khi ghi trạng thái`,
+      `verdict gần nhất là ${latest.verdict} (${latest.createdAt}, ${authorLabel(latest.authorId)}) — sửa xong và được review lại trước khi ghi trạng thái`,
     );
   }
 
