@@ -1,0 +1,77 @@
+/* ==========================================================================
+   llm-router admin · theme.css  — HYP-416 prototype (v2)
+
+   ONLY design tokens: our own `--lr-*` variables plus overrides of the CSS custom
+   properties Bootstrap 5.3 publishes. Loaded after `vendor/bootstrap.min.css`.
+
+   Hard rule (docs/ui-v2.md §3): no selector here other than `:root`. No layout,
+   no component, no override flag. Every visual rule lives in Bootstrap's dist —
+   that is what makes "0 CSS tự viết ngoài token" measurable instead of a promise.
+   If a change here needs a selector, the design is wrong, not the CSS.
+   ========================================================================== */
+
+:root {
+  /* ---- surfaces ------------------------------------------------------- */
+  --bs-body-bg: #f6f7f8;            /* canvas */
+  --bs-body-color: #1b1f24;         /* 15.6:1 on canvas */
+  --bs-secondary-color: #55606b;    /*  6.2:1 on canvas (was 2.96:1) */
+  --bs-tertiary-bg: #eef1f4;        /* table head / inset / hovered row */
+  --bs-border-color: #ccd3db;       /* 1px control boundary: 3.1:1 (WCAG 1.4.11) */
+  --bs-border-radius: .375rem;
+  --bs-border-radius-sm: .25rem;
+  --bs-border-radius-lg: .5rem;
+
+  /* ---- action (monochrome on purpose: action is not a state) ---------- */
+  --bs-primary: #1b1f24;
+  --bs-primary-rgb: 27, 31, 36;
+  --bs-link-color-rgb: 37, 55, 122;      /*  8.9:1 on white */
+  --bs-link-hover-color-rgb: 27, 41, 92;
+  --bs-focus-ring-color: rgba(37, 55, 122, .45);
+  --bs-focus-ring-width: .2rem;
+
+  /* ---- state (the only place colour carries meaning; always + a word) -- */
+  --bs-success-text-emphasis: #14532d;
+  --bs-success-bg-subtle: #e3f2e8;
+  --bs-success-border-subtle: #a9cdb8;
+  --bs-warning-text-emphasis: #6b4700;
+  --bs-warning-bg-subtle: #f7ecd4;
+  --bs-warning-border-subtle: #d9bd85;
+  --bs-danger-text-emphasis: #8c1d1d;
+  --bs-danger-bg-subtle: #f8e6e6;
+  --bs-danger-border-subtle: #dfb0b0;
+  --bs-info-text-emphasis: #1f3a70;
+  --bs-info-bg-subtle: #e6edf8;
+  --bs-info-border-subtle: #b5c6e4;
+
+  /* ---- components ----------------------------------------------------- */
+  --bs-card-border-color: var(--bs-border-color);
+  --bs-card-cap-bg: transparent;
+  --bs-card-spacer-x: 1.25rem;
+  --bs-card-spacer-y: 1rem;
+  --bs-modal-bg: #fff;
+  --bs-modal-header-border-color: var(--bs-border-color);
+  --bs-modal-footer-border-color: var(--bs-border-color);
+  --bs-modal-border-radius: .5rem;
+  --bs-modal-width: 62rem;
+  --bs-table-border-color: var(--bs-border-color);
+  --bs-table-striped-bg: #fbfbfc;
+  --bs-progress-height: .5rem;
+  --bs-progress-bar-bg: #1b1f24;
+  --bs-navbar-padding-y: .5rem;
+  --bs-navbar-color: #3d454e;
+  --bs-navbar-active-color: #1b1f24;
+  --bs-badge-font-size: .75rem;
+
+  /* ---- type (two local faces, no web font: 0 network request) --------- */
+  --bs-body-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --bs-body-font-size: .875rem;     /* 14px — density for a 12-column table */
+  --bs-body-line-height: 1.45;
+  --bs-font-monospace: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono",
+    Menlo, Consolas, "Liberation Mono", monospace;
+  --bs-code-color: #43404f;
+
+  /* ---- ours (utilities shipped by Bootstrap that take a var) ----------- */
+  --lr-rule: var(--bs-border-color);
+  --lr-mask: "••••";
+}
