@@ -1,0 +1,140 @@
+{#- `/keys` table — the swap target of every action taken on a key row.
+
+    Rendered twice: `{% include %}`d by `keys/list.html`, and on its own as the
+    answer to `POST /keys/{id}/revoke` and `POST /keys/{id}/rotate`. That is why
+    it has no `extends` and no page chrome: an htmx answer swaps it over
+    `#keys-region` (`outerHTML`, so the root element carries the id).
+
+    The rotate answer also carries the one-time reveal of the new secret: the
+    plaintext lives only in this response (and in the operator's clipboard after
+    they copy it). The database holds argon2id and the last 4 characters, never
+    the secret.
+
+    Hard rule: the only place plaintext may appear is inside `reveal_plaintext`,
+    which is non-empty exactly once — the rotate/create answer. Every other
+    render carries an empty string. -#}
+{%- import "macros.html" as ui -%}
+<div id="keys-region">
+  {% if !reveal_plaintext.is_empty() %}
+    {#- The one-time reveal: a Bootstrap alert wrapping a code block. The
+        plaintext is in a readonly `<input>` so the operator can select and copy
+        with the keyboard (Ctrl/Cmd+A, Ctrl/Cmd+C) — no JS copy button needed. -#}
+    <div class="alert alert-warning d-flex align-items-start gap-2 mb-3" role="alert">
+      <span aria-hidden="true">⚠</span>
+      <div class="flex-grow-1">
+        <p class="fw-semibold mb-1">Secret mới của <span class="font-monospace">{{ reveal_public_id }}</span> — chỉ hiện <strong>một lần</strong> này</p>
+        <p class="small mb-2">DB chỉ lưu hash argon2id. Sao chép ngay — chuyển trang đi rồi quay lại sẽ không còn.</p>
+        <div class="input-group">
+          <input id="plaintext-key" class="form-control font-monospace" type="text"
+                 value="{{ reveal_plaintext }}" readonly autocomplete="off" spellcheck="false"
+                 aria-label="Secret vừa tạo">
+        </div>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if !flash_text.is_empty() %}
+    <div class="alert {% if flash_level == "danger" %}alert-danger{% else %}alert-success{% endif %} d-flex align-items-center gap-2 mb-3"
+         role="{% if flash_level == "danger" %}alert{% else %}status{% endif %}">
+      <span aria-hidden="true">{% if flash_level == "danger" %}!{% else %}✓{% endif %}</span>
+      <div>{{ flash_text }}</div>
+    </div>
+  {% endif %}
+
+  {% if keys.is_empty() %}
+    {% call ui::empty_state("Chưa có client key nào", "Key là thứ client gửi trong Authorization: Bearer sk-lr-…. Secret chỉ hiện một lần khi tạo.") %}
+  {% else %}
+  <p class="text-body-secondary small mb-2">{{ self.summary_line() }}</p>
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0" id="keys-table">
+        <caption class="px-3">{{ keys.len() }} client key · số đã dùng là của kỳ hiện tại (micro-USD)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Key</th>
+            <th scope="col">Kỳ / hạn mức</th>
+            <th scope="col">Đã dùng</th>
+            <th scope="col" class="text-end">Request</th>
+            <th scope="col" class="text-end">Rate limit</th>
+            <th scope="col">Hạn dùng</th>
+            <th scope="col">Trạng thái</th>
+            <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for k in keys %}
+          <tr>
+            <td>
+              <a class="fw-semibold d-block" href="/keys/{{ k.row.id }}">{{ k.row.label }}</a>
+              <span class="d-block small text-body-secondary font-monospace">{{ k.row.public_id() }} · {{ k.row.last_used_display() }}</span>
+            </td>
+            <td>
+              <span class="d-block">{{ k.row.period().label() }} · {{ k.row.quota_display() }}</span>
+              {% if k.row.quota_limit_micro_usd.is_some() %}
+                <span class="d-block small text-body-secondary">cảnh báo ở {{ k.warn_at() }}%</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if k.row.quota_limit_micro_usd.is_some() %}
+                <div class="d-flex align-items-center gap-2">
+                  <div class="progress flex-grow-1" role="progressbar"
+                       aria-valuenow="{{ k.used_percent() }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar{% if k.used_percent() >= 100 %} bg-danger{% else if k.used_percent() >= k.warn_at() %} bg-warning{% endif %}">{{ k.used_percent() }}%</div>
+                  </div>
+                  <span class="small text-body-secondary text-nowrap">{{ k.used_display() }}</span>
+                </div>
+              {% else %}
+                <span class="small text-body-secondary">{{ k.used_display() }}</span>
+              {% endif %}
+            </td>
+            <td class="text-end font-monospace">{{ k.usage.used_requests }}</td>
+            <td class="text-end font-monospace">{{ k.row.rpm_display() }}</td>
+            <td class="font-monospace small">{{ k.row.expires_display() }}</td>
+            <td>
+              {% if k.status == "active" %}
+                {% if k.used_percent() >= 100 %}
+                  {% call ui::badge("danger", "vượt hạn mức") %}
+                {% else if k.warning %}
+                  {% call ui::badge("warning", "gần hạn mức") %}
+                {% else %}
+                  {% call ui::badge("success", "hoạt động") %}
+                {% endif %}
+              {% else if k.status == "revoked" %}
+                {% call ui::badge("secondary", "đã thu hồi") %}
+              {% else %}
+                {% call ui::badge("secondary", "hết hạn") %}
+              {% endif %}
+            </td>
+            <td class="text-end">
+              <div class="d-flex gap-1 justify-content-end">
+                <form method="post" action="/keys/{{ k.row.id }}/rotate"
+                      hx-post="/keys/{{ k.row.id }}/rotate"
+                      hx-target="#keys-region" hx-swap="outerHTML"
+                      {% if !k.row.revoked_at.is_some() %}hx-trigger="confirmed"{% endif %}
+                      {% if !k.row.revoked_at.is_some() %}data-confirm="Rotate key {{ k.row.label }}? Secret cũ mất hiệu lực ngay."{% endif %}>
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <button class="btn btn-sm btn-outline-secondary" type="submit"
+                          data-focus-id="rotate-{{ k.row.id }}"{% if k.row.revoked_at.is_some() %} disabled{% endif %}>Rotate</button>
+                </form>
+                {% if k.row.revoked_at.is_none() %}
+                <form method="post" action="/keys/{{ k.row.id }}/revoke"
+                      hx-post="/keys/{{ k.row.id }}/revoke"
+                      hx-target="#keys-region" hx-swap="outerHTML"
+                      hx-trigger="confirmed"
+                      data-confirm="Thu hồi key {{ k.row.label }}? Client dùng key này sẽ nhận 401 ngay.">
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <button class="btn btn-sm btn-outline-danger" type="submit"
+                          data-focus-id="revoke-{{ k.row.id }}">Thu hồi</button>
+                </form>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <p class="text-body-secondary small mt-2 mb-0">1 USD = 1.000.000 micro-USD, đúng header <code>x-quota-used-micro-usd</code>. Key đã thu hồi vẫn xem được hạn mức nhưng mọi request trả <code>401 key_revoked</code>.</p>
+  {% endif %}
+</div>

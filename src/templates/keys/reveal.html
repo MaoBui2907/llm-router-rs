@@ -1,46 +1,49 @@
 {% extends "base.html" %}
 {% block title %}Client key vừa tạo{% endblock %}
 {% block content %}
-<div class="page-head">
+<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
   <div>
-    <span class="eyebrow">Vừa tạo · chỉ hiện một lần</span>
-    <h1>Client key vừa tạo</h1>
-    <p class="lede">Nhãn <strong>{{ label }}</strong> · <span class="mono">{{ public_id }}</span></p>
+    <p class="text-uppercase small text-body-secondary mb-1">Vừa tạo · chỉ hiện một lần</p>
+    <h1 class="h3 mb-1">Client key vừa tạo</h1>
+    <p class="text-body-secondary mb-0">Nhãn <strong>{{ label }}</strong> · <span class="font-monospace">{{ public_id }}</span></p>
   </div>
-  <div class="toolbar">
-    <a class="button secondary" href="/keys">Xong</a>
-  </div>
-</div>
-
-<div class="banner warn" role="alert">
-  <span class="banner-icon" aria-hidden="true">!</span>
-  <div class="banner-body">
-    <p>Đây là lần <strong>duy nhất</strong> secret hiển thị. Tải lại trang này sẽ không còn.</p>
-    <p class="hint">DB chỉ lưu hash argon2id — không có cách nào xem lại. Sao chép ngay và cất an toàn.</p>
+  <div class="d-flex gap-2 flex-shrink-0">
+    <a class="btn btn-outline-secondary btn-sm" href="/keys">Xong</a>
   </div>
 </div>
 
-<div class="card">
-  <div class="field">
-    <label for="plaintext-key">Authorization: Bearer</label>
+<div class="alert alert-warning d-flex align-items-start gap-2 mb-3" role="alert">
+  <span aria-hidden="true">⚠</span>
+  <div>
+    <p class="fw-semibold mb-1">Đây là lần <strong>duy nhất</strong> secret hiển thị. Tải lại trang này sẽ không còn.</p>
+    <p class="small text-body-secondary mb-0">DB chỉ lưu hash argon2id — không có cách nào xem lại. Sao chép ngay và cất an toàn.</p>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+    <label class="form-label" for="plaintext-key">Authorization: Bearer</label>
     {#- The wrapper keeps the id and the value on the same tag, in that order:
         tests/common/mod.rs reads exactly that pair for 55 call sites. -#}
-    <div class="secret-once"><input id="plaintext-key" type="text"
-           value="{{ plaintext }}" readonly
-           autocomplete="off" spellcheck="false" aria-describedby="reveal-hint"></div>
-    <p class="hint">Bấm vào ô rồi Ctrl/Cmd+C — không có nút sao chép, nên không cần thêm JS.</p>
-    <span class="hint" id="reveal-hint">Client gửi header <code>Authorization: Bearer &lt;key&gt;</code>. Key gồm <code>key_id</code> (công khai) và secret (bí mật).</span>
+    <div class="input-group">
+      <input id="plaintext-key" class="form-control font-monospace" type="text"
+             value="{{ plaintext }}" readonly
+             autocomplete="off" spellcheck="false" aria-describedby="reveal-hint">
+    </div>
+    <div class="form-text" id="reveal-hint">Bấm vào ô rồi Ctrl/Cmd+C — không có nút sao chép, nên không cần thêm JS. Client gửi header <code>Authorization: Bearer &lt;key&gt;</code>.</div>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>Cấu hình client</h2></div>
-  <pre class="code-block"><code>export OPENAI_BASE_URL=https://<router-của-bạn>
+  <div class="card-header"><h2 class="h6 mb-0">Cấu hình client</h2></div>
+  <div class="card-body">
+    <pre class="bg-body-tertiary border rounded p-3 mb-3"><code>export OPENAI_BASE_URL=https://&lt;router-của-bạn&gt;
 export OPENAI_API_KEY=&lt;key vừa tạo&gt;
 curl -s "$OPENAI_BASE_URL/v1/chat/completions" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
   -H 'content-type: application/json' \
   -d '{"model":"ds-flash","messages":[{"role":"user","content":"ping"}]}'</code></pre>
-  <p class="footnote">Mọi request đều mang <code>x-request-id</code>; xem quota trong response header <code>x-quota-*</code> và rate limit trong <code>x-ratelimit-*</code>.</p>
+    <p class="text-body-secondary small mb-0">Mọi request đều mang <code>x-request-id</code>; xem quota trong response header <code>x-quota-*</code> và rate limit trong <code>x-ratelimit-*</code>.</p>
+  </div>
 </div>
 {% endblock %}

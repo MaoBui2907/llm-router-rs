@@ -184,6 +184,7 @@ pub fn flash_ok(code: &str) -> Option<&'static str> {
         "target_archived" => "Đã archive target — alias không còn gọi tới target này.",
         "key_updated" => "Đã lưu client key.",
         "key_revoked" => "Đã thu hồi client key — request tiếp theo sẽ 401.",
+        "key_rotated" => "Đã rotate key — secret cũ mất hiệu lực ngay.",
         "key_created" => "Đã tạo client key.",
         "settings_saved" => "Đã lưu cài đặt — áp dụng ngay cho request kế tiếp.",
         "session_revoked" => "Đã thu hồi phiên admin.",
