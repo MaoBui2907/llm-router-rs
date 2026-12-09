@@ -63,7 +63,7 @@ async fn seed(harness: &Harness, base_url: &str, alias: &str) -> (String, i64, i
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
     let alias_id =
         sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 ORDER BY id DESC LIMIT 1")
             .bind(alias)
@@ -504,7 +504,7 @@ async fn the_stream_response_has_the_sse_headers_and_no_length() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(created.status, 302, "alias create: {}", created.body);
+    assert_eq!(created.status, 303, "alias create: {}", created.body);
     let (key, key_id) = harness
         .create_key(&mut browser, &KeyFields::default().quota(1_000_000))
         .await;

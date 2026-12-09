@@ -566,8 +566,8 @@ async fn add_provider_is_no_longer_a_page_action() {
 
     let head_end = page
         .body
-        .find("</div>\n\n<p class=\"grid-summary\"")
-        .or_else(|| page.body.find("grid-summary"))
+        .find("</div>\n\n<p class=\"small text-body-secondary\"")
+        .or_else(|| page.body.find("small text-body-secondary"))
         .expect("the summary follows the page head");
     let head = &page.body[..head_end];
     assert!(
@@ -748,7 +748,7 @@ async fn a_card_shows_pool_size_alias_count_and_header_names_but_never_a_secret(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
 
     // And static attribution headers, whose *names* the card must show.
     let csrf = browser.csrf(&format!("/providers/{id}")).await;

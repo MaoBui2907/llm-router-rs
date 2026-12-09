@@ -178,7 +178,7 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
 
     for spec in [
@@ -186,7 +186,7 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
         target(backup, "deepseek/deepseek-chat", 300_000),
     ] {
         let reply = add_target(&mut browser, alias_id, &spec).await;
-        assert_eq!(reply.status, 302, "{}", reply.body);
+        assert_eq!(reply.status, 303, "{}", reply.body);
         assert_eq!(
             reply.location.as_deref(),
             Some(format!("/models/{alias_id}?ok=target_added").as_str())
@@ -237,7 +237,7 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
 
     // AC-1: ↓ on the first target swaps it with the second.
     let reply = move_target(&mut browser, alias_id, targets[0].id, 1).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let moved = live_targets(&harness, alias_id).await;
     assert_eq!(
         moved
@@ -255,7 +255,7 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
 
     // ↑ puts it back at the top.
     let reply = move_target(&mut browser, alias_id, targets[0].id, -1).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let restored = live_targets(&harness, alias_id).await;
     assert_eq!(
         restored
@@ -272,9 +272,9 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
 
     // A no-op at either end is a redirect, not an error (a stale tab can post it).
     let head = move_target(&mut browser, alias_id, restored[0].id, -1).await;
-    assert_eq!(head.status, 302, "{}", head.body);
+    assert_eq!(head.status, 303, "{}", head.body);
     let tail = move_target(&mut browser, alias_id, restored[2].id, 1).await;
-    assert_eq!(tail.status, 302, "{}", tail.body);
+    assert_eq!(tail.status, 303, "{}", tail.body);
     assert_eq!(
         live_targets(&harness, alias_id).await[0].id,
         restored[0].id,
@@ -339,7 +339,7 @@ async fn the_catalogue_follows_the_first_target_and_its_reorder() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
 
     let reply = add_target(
@@ -353,7 +353,7 @@ async fn the_catalogue_follows_the_first_target_and_its_reorder() {
         },
     )
     .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
@@ -382,7 +382,7 @@ async fn the_catalogue_follows_the_first_target_and_its_reorder() {
     // Push the backup target to the top: the catalogue must follow.
     let targets = live_targets(&harness, alias_id).await;
     let reply = move_target(&mut browser, alias_id, targets[1].id, -1).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let body = models_json(&harness, &key).await;
     assert_eq!(
@@ -409,7 +409,7 @@ async fn the_catalogue_follows_the_first_target_and_its_reorder() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let body = models_json(&harness, &key).await;
     assert_eq!(
         body["data"][0]["owned_by"], "primary",
@@ -445,7 +445,7 @@ async fn an_alias_with_no_live_target_cannot_be_left_that_way() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
     let only = live_targets(&harness, alias_id).await;
     assert_eq!(only.len(), 1);
@@ -511,7 +511,7 @@ async fn an_alias_with_no_live_target_cannot_be_left_that_way() {
             ],
         )
         .await;
-    assert_eq!(edited.status, 302, "{}", edited.body);
+    assert_eq!(edited.status, 303, "{}", edited.body);
     let row = stored_alias(&harness, "ds-flash").await;
     assert_eq!(row.price_in, 210_000, "the mirror followed the edit");
     assert_eq!(row.context_window, Some(65_536));
@@ -523,7 +523,7 @@ async fn an_alias_with_no_live_target_cannot_be_left_that_way() {
         &target(provider_id, "deepseek-reasoner", 550_000),
     )
     .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
     let archived = browser
         .post_form(
@@ -531,7 +531,7 @@ async fn an_alias_with_no_live_target_cannot_be_left_that_way() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(archived.status, 302, "{}", archived.body);
+    assert_eq!(archived.status, 303, "{}", archived.body);
     let remaining = live_targets(&harness, alias_id).await;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].upstream_model, "deepseek-reasoner");
@@ -623,7 +623,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let row = stored_alias(&harness, "ds-flash").await;
     assert_eq!(row.target_strategy, "round_robin");
     assert_eq!(row.sticky_limit, 3, "AC-3: sticky_limit round-trips");
@@ -683,7 +683,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let row = stored_alias(&harness, "ds-flash").await;
     assert_eq!(row.target_strategy, "fallback");
     assert_eq!(row.sticky_limit, 1);
@@ -703,7 +703,7 @@ async fn round_robin_and_sticky_limit_are_saved_and_bounded() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let row = stored_alias(&harness, "ds-flash").await;
     assert_eq!(row.target_strategy, "round_robin");
     assert_eq!(row.sticky_limit, 1, "default when the field is left empty");
@@ -737,7 +737,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
 
     // Same provider, same upstream model → refused, with an explanation.
@@ -766,7 +766,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
         &target(provider_id, "deepseek-reasoner", 550_000),
     )
     .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     assert_eq!(live_targets(&harness, alias_id).await.len(), 2);
 
     // Editing a target onto a pair another target already holds is refused; from
@@ -806,7 +806,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
             ],
         )
         .await;
-    assert_eq!(same_pair.status, 302, "{}", same_pair.body);
+    assert_eq!(same_pair.status, 303, "{}", same_pair.body);
     assert_eq!(live_targets(&harness, alias_id).await[1].price_in, 560_000);
 
     // Archiving frees the pair: the unique index is partial on `archived_at`.
@@ -817,7 +817,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(archived.status, 302, "{}", archived.body);
+    assert_eq!(archived.status, 303, "{}", archived.body);
     let reply = add_target(
         &mut browser,
         alias_id,
@@ -825,7 +825,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
     )
     .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "AC-4: an archived pair is free again: {}",
         reply.body
     );
@@ -868,7 +868,7 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let flash_id = stored_alias(&harness, "ds-flash").await.id;
     sqlx::query("UPDATE model_alias_target SET context_window = 65536 WHERE model_alias_id = ?1")
         .bind(flash_id)
@@ -888,7 +888,7 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
             2_190_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let pro_id = stored_alias(&harness, "ds-pro").await.id;
     let reply = add_target(
         &mut browser,
@@ -896,7 +896,7 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
         &target(backup, "backup-reasoner", 600_000),
     )
     .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
@@ -988,7 +988,7 @@ async fn targets_are_scoped_to_their_alias() {
                 800_000,
             )
             .await;
-        assert_eq!(reply.status, 302, "{}", reply.body);
+        assert_eq!(reply.status, 303, "{}", reply.body);
     }
     let flash_id = stored_alias(&harness, "ds-flash").await.id;
     let pro_id = stored_alias(&harness, "ds-pro").await.id;
@@ -1070,7 +1070,7 @@ async fn concurrent_target_creates_never_share_a_priority() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
 
     // One CSRF token can be captured up front: it belongs to the session, not to
@@ -1125,7 +1125,7 @@ async fn concurrent_target_creates_never_share_a_priority() {
 
     let accepted = statuses
         .iter()
-        .filter(|status| status.as_u16() == 302)
+        .filter(|status| status.as_u16() == 303)
         .count();
     assert_eq!(
         accepted,
@@ -1163,7 +1163,7 @@ async fn concurrent_target_creates_never_share_a_priority() {
 /// hoà `priority`.
 ///
 /// Nhánh tie-break cũ cộng `delta*10` vào row *kia*, tức đẩy nó ra **sau** row
-/// vừa chuyển — đọc `(priority, id)` vẫn ra thứ tự cũ, mà handler vẫn trả 302
+/// vừa chuyển — đọc `(priority, id)` vẫn ra thứ tự cũ, mà handler vẫn trả 303
 /// "đã đổi thứ tự". Tệ hơn, phép ↑ tạo thêm một chỗ hoà mới. Hệ quả: một cặp
 /// hoà `priority` vĩnh viễn không đổi chỗ được qua UI.
 ///
@@ -1193,11 +1193,11 @@ async fn reordering_works_even_when_priorities_tie() {
             800_000,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
     for model in ["model-b", "model-a"] {
         let reply = add_target(&mut browser, alias_id, &target(provider_id, model, 200_000)).await;
-        assert_eq!(reply.status, 302, "{}", reply.body);
+        assert_eq!(reply.status, 303, "{}", reply.body);
     }
 
     // Force the tie the review reproduced: rows 2 and 3 share priority 10.
@@ -1224,7 +1224,7 @@ async fn reordering_works_even_when_priorities_tie() {
     // ↓ on the middle row must really move it below its tied neighbour.
     let moved = before[1].id;
     let reply = move_target(&mut browser, alias_id, moved, 1).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let after_down = live_targets(&harness, alias_id).await;
     assert_eq!(
         order(&after_down),
@@ -1235,7 +1235,7 @@ async fn reordering_works_even_when_priorities_tie() {
 
     // ↑ on the tail must put it back above its tied neighbour.
     let reply = move_target(&mut browser, alias_id, moved, -1).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let after_up = live_targets(&harness, alias_id).await;
     assert_eq!(
         order(&after_up),

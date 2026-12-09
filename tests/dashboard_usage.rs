@@ -976,7 +976,7 @@ async fn warn_ratio_default_governs_the_next_request() {
             800_000,
         )
         .await;
-    assert_eq!(created.status, 302, "alias create: {}", created.body);
+    assert_eq!(created.status, 303, "alias create: {}", created.body);
 
     let body = r#"{"model":"warn-alias","max_tokens":10,
                    "messages":[{"role":"user","content":"hi"}]}"#;

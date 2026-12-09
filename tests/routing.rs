@@ -298,7 +298,7 @@ async fn add_target(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "target create: {}", reply.body);
+    assert_eq!(reply.status, 303, "target create: {}", reply.body);
     sqlx::query_scalar(
         "SELECT id FROM model_alias_target WHERE model_alias_id = ?1 ORDER BY priority DESC, id DESC LIMIT 1",
     )
@@ -324,7 +324,7 @@ async fn set_alias_strategy(browser: &mut Browser, alias_id: i64, strategy: &str
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "alias edit: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias edit: {}", reply.body);
 }
 
 async fn alias_id(harness: &Harness, alias: &str) -> i64 {
@@ -355,7 +355,7 @@ async fn provider_and_alias(
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
     (provider_id, alias_id(harness, alias).await)
 }
 

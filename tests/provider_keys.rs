@@ -925,7 +925,7 @@ async fn the_key_with_the_smallest_priority_is_the_one_sent_upstream() {
             .create_alias(&mut browser, "ds-flash", a, "mock-model", 100, None, 200)
             .await
             .status,
-        302
+        303
     );
 
     let (client_key, _) = harness

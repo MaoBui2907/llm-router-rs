@@ -99,7 +99,7 @@ async fn seed_route(harness: &Harness, browser: &mut Browser, server: &MockServe
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
 }
 
 fn chat_body(alias: &str) -> String {
@@ -392,7 +392,7 @@ async fn switching_the_period_on_the_first_of_the_month_creates_two_distinct_row
             &KeyFields::default().period("day").label("daily"),
         )
         .await;
-    assert_eq!(updated.status, 302, "{}", updated.body);
+    assert_eq!(updated.status, 303, "{}", updated.body);
 
     let reply = harness
         .client()
@@ -544,7 +544,7 @@ async fn the_documented_extremes_do_not_overflow_or_panic() {
         )
         .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "a price of exactly 1e9 is allowed: {}",
         reply.body
     );
