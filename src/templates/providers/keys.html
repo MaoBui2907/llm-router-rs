@@ -116,7 +116,7 @@
                   <button class="tiny secondary" type="submit">{% if k.row.enabled() %}Tắt{% else %}Bật{% endif %}</button>
                 </form>
                 <form class="inline-form" method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/archive"
-                      onsubmit="return confirm('Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ.');">
+                      data-confirm="Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ.">
                   <input type="hidden" name="_csrf" value="{{ base.csrf }}">
                   {#- HYP-405: inside the card dialog this is the preset slug, so the
                       redirect reopens the same dialog; empty on the full page. #}

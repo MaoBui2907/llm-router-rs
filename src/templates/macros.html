@@ -1,8 +1,70 @@
-{#- Shared fragments. Keep every macro free of secret material: badges and
-    prices only, never a key, never a header value. -#}
+{#- Shared component macros — the vocabulary every screen renders with.
+
+    Contract (HYP-416 `docs/ui-v2.md §4`): only classes that exist in the
+    Bootstrap 5.3.3 dist. A macro here replaces a hand-written block so the 8
+    screens cannot drift apart. Nothing in this file may carry secret material:
+    badges and prices only, never a key, never a header value. -#}
 
 {%- macro micro(value) -%}{{ value }}{%- endmacro -%}
 
 {%- macro enabled_badge(enabled) -%}
-  {% if enabled %}<span class="badge ok">bật</span>{% else %}<span class="badge">tắt</span>{% endif %}
+  {% if enabled %}<span class="badge text-bg-success">bật</span>{% else %}<span class="badge text-bg-secondary">tắt</span>{% endif %}
+{%- endmacro -%}
+
+{#- A state badge: the word is always inside, colour never carries meaning
+    alone (`docs/ui-v2.md §3`). -#}
+{%- macro badge(kind, text) -%}
+  <span class="badge text-bg-{{ kind }}">{{ text }}</span>
+{%- endmacro -%}
+
+{#- Inline alert. `level` accepts the server's flash levels (`ok` / `error`) and
+    the Bootstrap variants (success / warning / danger / info / secondary); the
+    mapping lives here so no template picks its own colour. `role` is alert only
+    when the copy reports a failure. -#}
+{%- macro alert(level, text) -%}
+  <div class="alert alert-{% if level == "ok" %}success{% else if level == "error" %}danger{% else %}{{ level }}{% endif %} d-flex align-items-center gap-2 mb-3" role="{% if level == "error" || level == "danger" %}alert{% else %}status{% endif %}">
+    <span aria-hidden="true">{% if level == "error" || level == "danger" %}!{% else if level == "info" %}i{% else %}✓{% endif %}</span>
+    <div>{{ text }}</div>
+  </div>
+{%- endmacro -%}
+
+{#- The one region an htmx answer writes its flash into. Rendered once in the
+    layout, outside every swap target, so a swap can never take it away. -#}
+{#- ONE flash region per page, and it must stay out of the document flow.
+    Measured in a real browser: an in-flow banner appearing above the form
+    pushed the page down 54px and the browser re-anchored the scroll, so a save
+    nobody scrolled moved the page by 72px — exactly the "nhảy scroll" AC-2
+    forbids. Fixed, bottom-right: a swap can now move nothing. -#}
+{%- macro flash_region() -%}
+  <div class="toast-container position-fixed bottom-0 end-0 p-3" data-flash-region aria-live="polite"></div>
+{%- endmacro -%}
+
+{#- ONE confirm dialog for the whole page: `app.js` shows it for every
+    `[data-confirm]`, so `window.confirm()` never runs. -#}
+{%- macro confirm_dialog() -%}
+  <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" id="confirm-dialog-title">Xác nhận</h2>
+          <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Đóng"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-0" data-confirm-text>—</p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Huỷ</button>
+          <button class="btn btn-danger" type="button" data-bs-dismiss="modal" data-confirm-accept>Xác nhận</button>
+        </div>
+      </div>
+    </div>
+  </div>
+{%- endmacro -%}
+
+{#- Empty state for a list with no rows yet (`docs/ui-v2.md §9` AC-UI-5). -#}
+{%- macro empty_state(title, text) -%}
+  <div class="card"><div class="card-body text-center py-5">
+    <p class="fw-semibold mb-1">{{ title }}</p>
+    <p class="text-body-secondary mb-0">{{ text }}</p>
+  </div></div>
 {%- endmacro -%}

@@ -378,16 +378,21 @@ async fn static_assets_are_served_from_the_binary() {
     let harness = Harness::start().await;
     let mut browser = harness.client();
 
-    let css = browser.get("/static/app.css").await;
+    // `theme.css` is the only stylesheet we own: `:root` tokens over Bootstrap.
+    // The 2.758-line hand-written `app.css` was deleted with the rebuild
+    // (HYP-417 AC-1), so a stale reference now 404s instead of serving dead CSS.
+    let css = browser.get("/static/theme.css").await;
     assert_eq!(css.status, 200);
     assert_eq!(css.header("content-type"), Some("text/css; charset=utf-8"));
-    assert!(css.body.contains("--accent"));
+    assert!(css.body.contains("--bs-"));
+    assert!(!css.body.contains("!important"));
+    assert_eq!(browser.get("/static/app.css").await.status, 404);
 
     let htmx = browser.get("/static/htmx.min.js").await;
     assert_eq!(htmx.status, 200);
     assert!(htmx.body.contains("htmx"));
 
-    // No path traversal surface: only the two known names exist.
+    // No path traversal surface: only the known names exist.
     for path in ["/static/../Cargo.toml", "/static/base.html", "/static/nope"] {
         let reply = browser.get(path).await;
         assert_eq!(reply.status, 404, "{path}");

@@ -17,7 +17,7 @@
 //! proxy/usage/ the batched usage_log writer
 //! admin/       login/session/CSRF + provider/alias/key CRUD (askama templates)
 //! templates/   askama sources compiled into the binary
-//! static/      htmx (vendored) + app.css, embedded with include_str!
+//! static/      htmx + Bootstrap (vendored) + theme.css + app.js, embedded with include_str!
 //! ```
 //!
 //! T1 (HYP-305) delivered the platform layer plus `/healthz`/`/readyz`. T2

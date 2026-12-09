@@ -1,64 +1,27 @@
 {% extends "base.html" %}
 {% block title %}Phiên đăng nhập{% endblock %}
 {% block content %}
-<div class="page-head">
+<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
   <div>
-    <span class="eyebrow">Bảo mật tài khoản</span>
-    <h1>Phiên đăng nhập</h1>
-    <p class="lede">Các phiên admin còn hiệu lực. Thu hồi xong là trình duyệt đó bị đẩy về <code>/login</code> ngay ở request kế tiếp.</p>
+    <p class="text-uppercase small text-body-secondary mb-1">Bảo mật tài khoản</p>
+    <h1 class="h3 mb-1">Phiên đăng nhập</h1>
+    <p class="text-body-secondary mb-0">Các phiên admin còn hiệu lực. Thu hồi xong là trình duyệt đó bị đẩy về <code>/login</code> ngay ở request kế tiếp.</p>
   </div>
-  <div class="toolbar">
-    <a class="button secondary" href="/settings">Cài đặt</a>
+  <div class="d-flex gap-2 flex-shrink-0">
+    <a class="btn btn-outline-secondary btn-sm" href="/settings">Cài đặt</a>
   </div>
 </div>
 
 {% if sessions.is_empty() %}
-  <div class="empty">
-    <p class="empty-title">Không có phiên nào còn hiệu lực</p>
-    <p class="empty-text">Phiên chỉ tồn tại sau khi đăng nhập; job dọn phiên chạy mỗi 15 phút.</p>
-  </div>
+  <div class="card"><div class="card-body text-center py-5">
+    <p class="fw-semibold mb-1">Không có phiên nào còn hiệu lực</p>
+    <p class="text-body-secondary mb-0">Phiên chỉ tồn tại sau khi đăng nhập; job dọn phiên chạy mỗi 15 phút.</p>
+  </div></div>
 {% else %}
-<div class="table-wrap">
-  <table class="table-sticky-first">
-    <caption>{{ sessions.len() }} phiên còn hiệu lực · cột "phiên" là hash SHA-256 của token, không dùng lại được để đăng nhập</caption>
-    <thead>
-      <tr>
-        <th scope="col">Tài khoản</th>
-        <th scope="col">Thiết bị</th>
-        <th scope="col">IP</th>
-        <th scope="col">Đăng nhập</th>
-        <th scope="col">Dùng gần nhất</th>
-        <th scope="col">Hết hạn</th>
-        <th scope="col"><span class="sr-only">Hành động</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for s in sessions %}
-      <tr>
-        <td>
-          <span class="cell-primary">{{ s.email }}</span>
-          <span class="cell-sub">{{ s.role }}{% if s.is_current %} · <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>phiên này</span>{% endif %}</span>
-        </td>
-        <td class="mono wrap-any">{{ s.user_agent }}</td>
-        <td class="mono">{{ s.ip }}</td>
-        <td class="mono">{{ s.created }}</td>
-        <td class="mono">{{ s.last_seen }}</td>
-        <td class="mono">{{ s.expires }}</td>
-        <td>
-          {#- The form stays on every row (the row's hash is part of the markup the
-              session tests read); the current session's button is disabled so a
-              stray click cannot log the operator out mid-review. -#}
-          <form class="inline-form" method="post" action="/sessions/{{ s.token_hash }}/revoke"
-                onsubmit="return confirm('Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.');">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny danger" type="submit"{% if s.is_current %} disabled{% endif %}>Thu hồi</button>
-          </form>
-          {% if s.is_current %}<span class="hint">Đây là phiên bạn đang dùng.</span>{% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+  <div class="card">
+    <div class="table-responsive">
+      {% include "sessions/table.html" %}
+    </div>
+  </div>
 {% endif %}
 {% endblock %}

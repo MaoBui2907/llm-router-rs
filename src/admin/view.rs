@@ -157,44 +157,55 @@ fn flash_text(query: &HashMap<String, String>) -> &'static str {
         query.get("ok").map(String::as_str),
         query.get("err").map(String::as_str),
     ) {
-        (Some(code), _) => match code {
-            "provider_created" => "Đã tạo provider. Key upstream đã được mã hoá at-rest.",
-            "provider_updated" => "Đã lưu provider.",
-            "provider_toggled" => "Đã đổi trạng thái bật/tắt provider.",
-            "provider_archived" => "Đã archive provider.",
-            "alias_created" => "Đã tạo model alias.",
-            "alias_updated" => "Đã lưu model alias.",
-            "alias_toggled" => "Đã đổi trạng thái bật/tắt alias.",
-            "alias_archived" => "Đã archive alias.",
-            "target_added" => "Đã thêm target vào alias — nằm cuối danh sách ưu tiên.",
-            "target_updated" => "Đã lưu target.",
-            "target_moved" => "Đã đổi thứ tự target — áp dụng ngay cho request kế tiếp.",
-            "target_toggled" => "Đã đổi trạng thái bật/tắt target.",
-            "target_archived" => "Đã archive target — alias không còn gọi tới target này.",
-            "key_updated" => "Đã lưu client key.",
-            "key_revoked" => "Đã thu hồi client key — request tiếp theo sẽ 401.",
-            "key_created" => "Đã tạo client key.",
-            "settings_saved" => "Đã lưu cài đặt — áp dụng ngay cho request kế tiếp.",
-            "session_revoked" => "Đã thu hồi phiên admin.",
-            _ => "",
-        },
-        (None, Some(code)) => match code {
-            "provider_in_use" => {
-                "Không archive được: provider còn alias đang hoạt động. Archive các alias đó trước."
-            }
-            "provider_not_found" => "Không tìm thấy provider.",
-            "alias_not_found" => "Không tìm thấy alias.",
-            "alias_in_use" => "Alias đã tồn tại ở một hàng đang hoạt động.",
-            "key_not_found" => "Không tìm thấy client key, hoặc key đã bị thu hồi trước đó.",
-            "invalid" => "Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.",
-            "settings_invalid" => "Cài đặt không hợp lệ — kiểm tra lại các ô được đánh dấu.",
-            "session_not_found" => {
-                "Không tìm thấy phiên admin (có thể đã hết hạn hoặc bị thu hồi)."
-            }
-            _ => "",
-        },
+        (Some(code), _) => flash_ok(code).unwrap_or(""),
+        (None, Some(code)) => flash_err(code).unwrap_or(""),
         _ => "",
     }
+}
+
+/// Copy for a successful write, keyed by the code the redirect used to carry.
+///
+/// The htmx path names the same codes through [`admin::hx_flash`], so a message
+/// exists once: the redirect and the fragment cannot drift apart.
+pub fn flash_ok(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "provider_created" => "Đã tạo provider. Key upstream đã được mã hoá at-rest.",
+        "provider_updated" => "Đã lưu provider.",
+        "provider_toggled" => "Đã đổi trạng thái bật/tắt provider.",
+        "provider_archived" => "Đã archive provider.",
+        "alias_created" => "Đã tạo model alias.",
+        "alias_updated" => "Đã lưu model alias.",
+        "alias_toggled" => "Đã đổi trạng thái bật/tắt alias.",
+        "alias_archived" => "Đã archive alias.",
+        "target_added" => "Đã thêm target vào alias — nằm cuối danh sách ưu tiên.",
+        "target_updated" => "Đã lưu target.",
+        "target_moved" => "Đã đổi thứ tự target — áp dụng ngay cho request kế tiếp.",
+        "target_toggled" => "Đã đổi trạng thái bật/tắt target.",
+        "target_archived" => "Đã archive target — alias không còn gọi tới target này.",
+        "key_updated" => "Đã lưu client key.",
+        "key_revoked" => "Đã thu hồi client key — request tiếp theo sẽ 401.",
+        "key_created" => "Đã tạo client key.",
+        "settings_saved" => "Đã lưu cài đặt — áp dụng ngay cho request kế tiếp.",
+        "session_revoked" => "Đã thu hồi phiên admin.",
+        _ => return None,
+    })
+}
+
+/// Copy for a refused write, keyed by the code the redirect used to carry.
+pub fn flash_err(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "provider_in_use" => {
+            "Không archive được: provider còn alias đang hoạt động. Archive các alias đó trước."
+        }
+        "provider_not_found" => "Không tìm thấy provider.",
+        "alias_not_found" => "Không tìm thấy alias.",
+        "alias_in_use" => "Alias đã tồn tại ở một hàng đang hoạt động.",
+        "key_not_found" => "Không tìm thấy client key, hoặc key đã bị thu hồi trước đó.",
+        "invalid" => "Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.",
+        "settings_invalid" => "Cài đặt không hợp lệ — kiểm tra lại các ô được đánh dấu.",
+        "session_not_found" => "Không tìm thấy phiên admin (có thể đã hết hạn hoặc bị thu hồi).",
+        _ => return None,
+    })
 }
 
 /// Constant-time-ish token comparison for CSRF values.

@@ -512,100 +512,15 @@ async fn a_failing_upstream_keeps_the_documented_outcomes() {
     );
 }
 
-/// The body of every rule whose selector list starts with `selector`.
-fn rules_for<'a>(css: &'a str, selector: &str) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(rel) = css[from..].find(selector) {
-        let at = from + rel;
-        // `selector` must start a selector, not sit inside a longer identifier.
-        let starts_rule = at == 0
-            || matches!(
-                css.as_bytes()[at - 1],
-                b'\n' | b'}' | b',' | b' ' | b'\t' | b'\r'
-            );
-        let body = if starts_rule {
-            css[at..].find('{').map(|i| at + i)
-        } else {
-            None
-        };
-        match body {
-            Some(open) => {
-                let mut depth = 0usize;
-                let mut end = css.len();
-                for (i, ch) in css[open..].char_indices() {
-                    match ch {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                end = open + i + 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                out.push(&css[open..end]);
-                from = end;
-            }
-            None => from = at + selector.len(),
-        }
-    }
-    out
-}
-
-/// HYP-400, found on the 360/768/1440px screenshots rather than in Rust: the
-/// seven-column catalogue overflowed its own grid. Two causes, both invisible
-/// to a markup test —
-///
-///  * a grid/flex child defaults to `min-width: auto` (its min-content width),
-///    so a long `vendor/model:free` id widened its track past the container and
-///    `overflow-x: hidden` on `.model-rows` then **clipped** the last column;
-///  * `.model-pick` is a `<button>`, and the global `button { white-space:
-///    nowrap }` kept the id on one unbreakable line even after the track could
-///    shrink (measured 205px of text in a 161px cell, 31 of 50 rows).
-///
-/// The layout contract is the served stylesheet, so pin it there (same approach
-/// as `tests/providers_list_grid.rs`).
-#[tokio::test]
-async fn the_catalogue_layout_lets_every_cell_shrink_and_wrap() {
-    let harness = Harness::start().await;
-    let mut browser = harness.client();
-    let css = browser.get("/static/app.css").await;
-    assert_eq!(css.status, 200);
-
-    let children = rules_for(&css.body, ".model-row > *").join("\n");
-    assert!(
-        children.contains("min-width: 0"),
-        "every cell may shrink below its content width: {children}"
-    );
-
-    let pick = rules_for(&css.body, ".model-pick").join("\n");
-    assert!(
-        pick.contains("white-space: normal"),
-        "the id button must escape the global `button {{ white-space: nowrap }}`: {pick}"
-    );
-    assert!(
-        pick.contains("min-width: 0"),
-        "and it may shrink inside its track: {pick}"
-    );
-
-    // The CTO pinned the layout split: a table from 768px up, cards below.
-    // Shrinking cells is what makes the table actually fit at 768px, so the
-    // breakpoint must stay exactly there rather than creep upward.
-    assert!(
-        css.body.contains("@media (max-width: 767px)"),
-        "the catalogue stacks below 768px (CTO ruling)"
-    );
-    assert!(
-        !css.body
-            .contains("@media (max-width: 1023px) {\n  .model-row"),
-        "and not at an invented, higher breakpoint"
-    );
-}
-
-/// CTO D2 of HYP-400. The fragment has two mount points: the alias form has an
+/// HYP-400 pinned the catalogue's shrink/wrap behaviour in `app.css`
+/// (`.model-row > * { min-width: 0 }`, `.model-pick`, the 767px stacking point).
+/// That file is gone (HYP-417 AC-1: Bootstrap + `theme.css` tokens only), so those
+/// declarations cannot be asserted any more; what stays testable is the markup
+/// contract stage 3/4 must preserve — see
+/// `a_model_id_is_clickable_only_where_the_field_it_fills_exists` for the
+/// clickable-cell half, and `ui-gate.mjs` for "every class has a rule".
+//
+// CTO D2 of HYP-400. The fragment has two mount points: the alias form has an
 /// `#upstream_model` input to fill, the provider panel does not. The old markup
 /// rendered a `<button class="model-pick">` with
 /// `onclick="…getElementById('upstream_model')…"` in **both**, so on the provider
@@ -769,22 +684,9 @@ async fn an_above_ceiling_price_is_printed_and_never_written_into_the_form() {
         panel.body
     );
 
-    // "không tràn" is the other half of the clause: the wide number must be able
-    // to wrap instead of pushing the row past the container. `.model-cell` is
-    // where a price lands, so pin the rule that breaks the line.
-    let css = include_str!("../src/static/app.css");
-    let cell = rules_for(css, ".model-cell")
-        .into_iter()
-        .find(|rule| rule.contains("width"))
-        .or_else(|| rules_for(css, ".model-cell").into_iter().next())
-        .expect("CSS has a `.model-cell` rule");
-    assert!(
-        cell.contains("overflow-wrap: anywhere"),
-        "an above-ceiling price must be able to break mid-number, or a cell \
-         12 digits wide overflows its column: {cell}"
-    );
-    assert!(
-        cell.contains("min-width: 0"),
-        "and the cell must be allowed to shrink below its content: {cell}"
-    );
+    // "không tràn" used to be pinned in `app.css` (`.model-cell {
+    // overflow-wrap: anywhere }`). That stylesheet is deleted (HYP-417 AC-1), so
+    // the wrap half of this test is now stage 3/4's markup contract; what remains
+    // assertable here is the value itself, above: printed, never clamped, never
+    // written back into a form field.
 }

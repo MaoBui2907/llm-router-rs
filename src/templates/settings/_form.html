@@ -1,0 +1,62 @@
+{#- The settings form. One template, two renderings: the whole page
+    (`settings/form.html` includes it) and the `hx-post /settings` answer, which
+    replaces this element by `outerHTML`. `id="settings-form"` is therefore on
+    the root element — the swap target and the form are the same node. -#}
+<form class="card mb-4" id="settings-form" method="post" action="/settings"
+      hx-post="/settings" hx-target="#settings-form" hx-swap="outerHTML">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+  <div class="card-header"><h2 class="h6 mb-0">Giá trị toàn cục</h2></div>
+  <div class="card-body">
+    <div class="mb-3">
+      <label class="form-label" for="site_name">Tên hiển thị (site name) <span class="text-danger" aria-hidden="true">*</span></label>
+      <input class="form-control{% if !view.site_name_error.is_empty() %} is-invalid{% endif %}" id="site_name" name="site_name" type="text"
+             value="{{ view.site_name }}" required maxlength="60" autocomplete="off"
+             {% if !view.site_name_error.is_empty() %}aria-invalid="true" aria-describedby="site_name_error"{% else %}aria-describedby="site_name_hint"{% endif %}>
+      {% if !view.site_name_error.is_empty() %}
+        <div class="invalid-feedback" id="site_name_error">{{ view.site_name_error }}</div>
+      {% else %}
+        <div class="form-text" id="site_name_hint">Hiện ở tiêu đề tab và thanh trên của dashboard.</div>
+      {% endif %}
+    </div>
+
+    <div class="row g-3">
+      <div class="col-12 col-md-6">
+        <label class="form-label" for="warn_ratio_default">Ngưỡng cảnh báo quota mặc định (%) <span class="text-danger" aria-hidden="true">*</span></label>
+        <input class="form-control{% if !view.warn_ratio_error.is_empty() %} is-invalid{% endif %}" id="warn_ratio_default" name="warn_ratio_default" type="number"
+               value="{{ view.warn_ratio_pct }}" min="1" max="100" step="1" required
+               {% if !view.warn_ratio_error.is_empty() %}aria-invalid="true" aria-describedby="warn_ratio_error"{% else %}aria-describedby="warn_ratio_hint"{% endif %}>
+        {% if !view.warn_ratio_error.is_empty() %}
+          <div class="invalid-feedback" id="warn_ratio_error">{{ view.warn_ratio_error }}</div>
+        {% else %}
+          <div class="form-text" id="warn_ratio_hint">
+            Mặc định {{ view.warn_ratio_default_value }}%. Dùng cho key không đặt ngưỡng riêng; key đặt riêng thì
+            lấy ngưỡng <strong>nhỏ hơn</strong> giữa hai giá trị. Vượt ngưỡng thì response có header
+            <code>x-quota-warning</code>, request vẫn được phục vụ.
+          </div>
+        {% endif %}
+      </div>
+      <div class="col-12 col-md-6">
+        <label class="form-label" for="usage_retention_days">Giữ usage log bao nhiêu ngày <span class="text-danger" aria-hidden="true">*</span></label>
+        <input class="form-control{% if !view.retention_error.is_empty() %} is-invalid{% endif %}" id="usage_retention_days" name="usage_retention_days" type="number"
+               value="{{ view.usage_retention_days }}" min="1" max="3650" step="1" required
+               {% if !view.retention_error.is_empty() %}aria-invalid="true" aria-describedby="retention_error"{% else %}aria-describedby="retention_hint"{% endif %}>
+        {% if !view.retention_error.is_empty() %}
+          <div class="invalid-feedback" id="retention_error">{{ view.retention_error }}</div>
+        {% else %}
+          <div class="form-text" id="retention_hint">
+            Mặc định {{ view.retention_default_value }} ngày. Job dọn dữ liệu chạy trong tiến trình, mỗi ngày một lần,
+            xoá theo lô và không đụng tới <code>quota_window</code> — bộ đếm quota của kỳ đã chốt giữ nguyên.
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="card-footer d-flex gap-2">
+    {#- `data-focus-id` is how focus survives the swap: this whole form is the
+        `hx-target`, so the button is destroyed and `app.js` re-focuses the new
+        one by this stable id. Without it the operator's focus drops to <body>
+        and Tab restarts at the top of the page. -#}
+    <button class="btn btn-dark" type="submit" data-focus-id="settings-save">Lưu cài đặt</button>
+    <a class="btn btn-outline-secondary" href="/settings">Hoàn tác</a>
+  </div>
+</form>

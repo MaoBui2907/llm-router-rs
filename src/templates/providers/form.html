@@ -43,7 +43,7 @@
       <legend>Preset</legend>
       <div class="field">
         <label for="preset">Điền sẵn theo upstream</label>
-        <select id="preset" name="preset" onchange="window.location='/providers/new?preset='+encodeURIComponent(this.value)">
+        <select id="preset" name="preset" data-navigate="/providers/new?preset=">
           {% for p in presets %}
             <option value="{{ p.slug }}" {% if p.slug == selected_preset %}selected{% endif %}>{{ p.display_name }}</option>
           {% endfor %}

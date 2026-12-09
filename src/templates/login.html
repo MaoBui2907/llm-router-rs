@@ -1,46 +1,59 @@
+{%- import "macros.html" as ui -%}
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
+  <meta name="color-scheme" content="light">
   <title>Đăng nhập · {{ site_name }}</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/theme.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Tới nội dung chính</a>
-  <main class="narrow" id="main">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>{{ site_name }} <span class="brand-sub">· admin</span></div>
-    <div class="card">
-      <span class="eyebrow">Bảng điều khiển</span>
-      <h1>Đăng nhập</h1>
+<body class="bg-body-tertiary">
+  <a class="visually-hidden-focusable" href="#main">Tới nội dung chính</a>
+  <main id="main" class="py-5">
+    <div class="container">
+      <div class="row justify-content-center">
+        <div class="col-12 col-md-8 col-lg-5">
+          <div class="navbar-brand d-flex align-items-center gap-2 mb-3">
+            <span class="badge text-bg-dark rounded-1">LR</span>
+            <span class="fw-semibold">{{ site_name }}</span>
+            <span class="text-body-secondary">· admin</span>
+          </div>
+          <div class="card shadow-sm">
+            <div class="card-body p-4">
+              <p class="text-uppercase small text-body-secondary mb-1">Bảng điều khiển</p>
+              <h1 class="h4 mb-3">Đăng nhập</h1>
 
-      {% if !error.is_empty() %}
-        <div class="banner error" role="alert">
-          <span class="banner-icon" aria-hidden="true">!</span>
-          <div class="banner-body"><p>{{ error }}</p></div>
-        </div>
-      {% endif %}
+              {% if !error.is_empty() %}
+                {% call ui::alert("error", error) %}
+              {% endif %}
 
-      <form class="stack" method="post" action="/login" autocomplete="on">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <div class="field">
-          <label for="email">Email <span class="req" aria-hidden="true">*</span></label>
-          <input id="email" name="email" type="email" value="{{ email }}"
-                 autocomplete="username" required autofocus>
+              <form method="post" action="/login" autocomplete="on">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <div class="mb-3">
+                  <label class="form-label" for="email">Email <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control{% if !error.is_empty() %} is-invalid{% endif %}" id="email" name="email" type="email"
+                         value="{{ email }}" autocomplete="username" required autofocus
+                         {% if !error.is_empty() %}aria-invalid="true"{% endif %}>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="password">Mật khẩu <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control" id="password" name="password" type="password"
+                         autocomplete="current-password" required aria-describedby="password-hint">
+                  <div class="form-text" id="password-hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                  <button class="btn btn-dark" type="submit">Đăng nhập</button>
+                  <span class="form-text mb-0">Một tài khoản quản trị duy nhất.</span>
+                </div>
+              </form>
+            </div>
+          </div>
         </div>
-        <div class="field">
-          <label for="password">Mật khẩu <span class="req" aria-hidden="true">*</span></label>
-          <input id="password" name="password" type="password"
-                 autocomplete="current-password" required>
-          <span class="hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</span>
-        </div>
-        <div class="form-actions">
-          <button type="submit">Đăng nhập</button>
-          <span class="actions-note">Một tài khoản quản trị duy nhất.</span>
-        </div>
-      </form>
+      </div>
     </div>
   </main>
 </body>

@@ -62,7 +62,7 @@
               {% if pickable %}
                 <button type="button" class="model-pick" data-model="{{ row.id }}"
                         title="Điền model này vào ô Model upstream"
-                        onclick="var f=document.getElementById('upstream_model');if(f){f.value=this.dataset.model;}">{{ row.id }}</button>
+                        data-fill="#upstream_model">{{ row.id }}</button>
               {% else %}
                 <span class="model-pick is-static">{{ row.id }}</span>
               {% endif %}

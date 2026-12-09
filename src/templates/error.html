@@ -1,29 +1,42 @@
+{%- import "macros.html" as ui -%}
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
+  <meta name="color-scheme" content="light">
   <title>{{ status }} · {{ title }}</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/theme.css">
 </head>
-<body>
-  <a class="skip-link" href="#main">Tới nội dung chính</a>
-  <main class="narrow" id="main">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>{{ site_name }} <span class="brand-sub">· admin</span></div>
-    <div class="card">
-      <span class="eyebrow">HTTP {{ status }}</span>
-      <h1>{{ title }}</h1>
-      <p class="lede">{{ message }}</p>
-      <div class="banner info">
-        <span class="banner-icon" aria-hidden="true">i</span>
-        <div class="banner-body"><p>Đây là trang lỗi của dashboard quản trị, không phải lỗi của <code>/v1</code>.</p></div>
+<body class="bg-body-tertiary">
+  <a class="visually-hidden-focusable" href="#main">Tới nội dung chính</a>
+  <main id="main" class="py-5">
+    <div class="container">
+      <div class="row justify-content-center">
+        <div class="col-12 col-md-8 col-lg-6">
+          <div class="navbar-brand d-flex align-items-center gap-2 mb-3">
+            <span class="badge text-bg-dark rounded-1">LR</span>
+            <span class="fw-semibold">{{ site_name }}</span>
+            <span class="text-body-secondary">· admin</span>
+          </div>
+          <div class="card">
+            <div class="card-body">
+              <p class="text-uppercase small text-body-secondary mb-1">HTTP {{ status }}</p>
+              <h1 class="h4 mb-2">{{ title }}</h1>
+              <p class="text-body-secondary">{{ message }}</p>
+              {% call ui::alert("info", "Đây là trang lỗi của dashboard quản trị, không phải lỗi của /v1.") %}
+              <div class="d-flex gap-2">
+                <a class="btn btn-dark btn-sm" href="/">Về tổng quan</a>
+                <a class="btn btn-outline-secondary btn-sm" href="/login">Đăng nhập lại</a>
+              </div>
+              <p class="small text-body-secondary mt-3 mb-0">Mã lỗi HTTP {{ status }}.</p>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="actions">
-        <a class="button" href="/">Về tổng quan</a>
-      </div>
-      <p class="footnote">Mã lỗi HTTP {{ status }}.</p>
     </div>
   </main>
 </body>

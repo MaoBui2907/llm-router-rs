@@ -152,6 +152,29 @@ jobs:
       - name: node --test scripts/issue-gate.test.mjs
         run: node --test scripts/issue-gate.test.mjs
 
+  # Static contract for the rebuilt UI (`docs/ui-v2.md`). Cheap on purpose: no
+  # browser, no build, ~2 s of Node. It is the job that keeps the rebuild from
+  # drifting back into hand-written CSS — every AC-1 claim (no inline handlers in
+  # *any* template, tokens-only theme.css, no second stylesheet, pinned vendor
+  # bytes, no CDN, one class per Bootstrap rule) is one rule here, and each rule
+  # has a test that proves it fires (`scripts/ci/ui-gate.test.mjs`).
+  ui:
+    name: ui-gate (static contract + node --test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: ui-gate
+        run: node scripts/ci/ui-gate.mjs
+
+      - name: node --test scripts/ci/ui-gate.test.mjs
+        run: node --test scripts/ci/ui-gate.test.mjs
+
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest

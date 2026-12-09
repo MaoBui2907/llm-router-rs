@@ -1,0 +1,47 @@
+{#- `/sessions` table. Rendered twice: inside `sessions/list.html` and on its own
+    as the answer to `hx-post /sessions/{hash}/revoke`. The `id` is the single
+    swap target, so a revoke updates the caption count as well as the rows. -#}
+{%- import "macros.html" as ui -%}
+<table class="table table-sm table-hover align-middle mb-0" id="sessions-table">
+  <caption class="px-3">{{ sessions.len() }} phiên còn hiệu lực · cột "phiên" là hash SHA-256 của token, không dùng lại được để đăng nhập</caption>
+  <thead>
+    <tr>
+      <th scope="col">Tài khoản</th>
+      <th scope="col">Thiết bị</th>
+      <th scope="col">IP</th>
+      <th scope="col">Đăng nhập</th>
+      <th scope="col">Dùng gần nhất</th>
+      <th scope="col">Hết hạn</th>
+      <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for s in sessions %}
+    <tr>
+      <td>
+        <span class="fw-semibold">{{ s.email }}</span>
+        <span class="d-block small text-body-secondary">{{ s.role }}{% if s.is_current %} · {% call ui::badge("success", "phiên này") %}{% endif %}</span>
+      </td>
+      <td class="font-monospace text-break">{{ s.user_agent }}</td>
+      <td class="font-monospace">{{ s.ip }}</td>
+      <td class="font-monospace">{{ s.created }}</td>
+      <td class="font-monospace">{{ s.last_seen }}</td>
+      <td class="font-monospace">{{ s.expires }}</td>
+      <td class="text-end">
+        {#- The form stays on every row (the row's hash is part of the markup the
+            session tests read); the current session's button is disabled so a
+            stray click cannot log the operator out mid-review. One click = one
+            request: `data-confirm` opens the shared dialog, then htmx posts. -#}
+        <form method="post" action="/sessions/{{ s.token_hash }}/revoke"
+              hx-post="/sessions/{{ s.token_hash }}/revoke"
+              hx-target="#sessions-table" hx-swap="outerHTML" hx-trigger="confirmed"
+              data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+          <button class="btn btn-sm btn-outline-danger" type="submit" data-focus-id="revoke-{{ s.token_hash }}"{% if s.is_current %} disabled{% endif %}>Thu hồi</button>
+        </form>
+        {% if s.is_current %}<span class="d-block small text-body-secondary">Đây là phiên bạn đang dùng.</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

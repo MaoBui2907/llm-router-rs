@@ -104,16 +104,65 @@ function expandIfs(text) {
 }
 
 /** Mọi class token (tĩnh) trong một template. */
+/**
+ * Mọi giá trị `class="…"` trong template, đọc bằng scanner chứ không bằng regex
+ * `class="([^"]*)"`.
+ *
+ * Lý do: một attribute có thể chứa dấu `"` **bên trong** tag askama
+ * (`class="alert alert-{% if level == "ok" %}success{% endif %}"`). Regex đơn giản
+ * dừng ở dấu `"` đầu tiên trong `{% %}`, rồi tự nhận nhầm phần còn lại thành một
+ * `class="…"` mới — đúng lỗi làm gate báo class rác `if`, `kind`, `level`.
+ */
+function classValues(source) {
+  const out = [];
+  let i = 0;
+  while ((i = source.indexOf('class=', i)) >= 0) {
+    let j = i + 'class='.length;
+    while (source[j] === ' ') j += 1;
+    const quote = source[j];
+    if (quote !== '"' && quote !== "'") {
+      i = j;
+      continue;
+    }
+    j += 1;
+    let value = '';
+    while (j < source.length) {
+      const ch = source[j];
+      if (ch === '{' && (source[j + 1] === '%' || source[j + 1] === '{')) {
+        const close = source[j + 1] === '%' ? '%}' : '}}';
+        const end = source.indexOf(close, j + 2);
+        if (end < 0) break;
+        value += source.slice(j, end + 2);
+        j = end + 2;
+        continue;
+      }
+      if (ch === quote) break;
+      value += ch;
+      j += 1;
+    }
+    out.push(value);
+    i = j + 1;
+  }
+  return out;
+}
+
 function templateClasses(source) {
   const out = new Map(); // class -> tổng số lần gặp
-  for (const m of source.matchAll(/class="([^']*?|[^"]*)"/g)) {
+  for (const value of classValues(source)) {
     // `{% block x %}…{% endblock %}` trong attribute: giá trị mặc định chính là
     // nội dung khối, nên bỏ hai tag đó và giữ phần giữa.
-    const stripped = m[1].replace(/\{%-?\s*(block\b[^%]*|endblock)\s*-?%\}/g, '');
+    const stripped = value.replace(/\{%-?\s*(block\b[^%]*|endblock)\s*-?%\}/g, '');
     for (const variant of expandIfs(stripped)) {
-      for (const token of variant.split(/\s+/)) {
+      // Sau khi bung nhánh: xoá mọi phần động còn lại (`{{ kind }}`, `{% block %}`)
+      // bằng một sentinel, để token dính phần động bị bỏ — và **không** sinh ra
+      // token rác từ chính tên biến bên trong (`kind`, `level`).
+      const staticOnly = variant
+        .replace(/\{\{[\s\S]*?\}\}/g, '\u0000')
+        .replace(/\{%[\s\S]*?%\}/g, '\u0000');
+      for (const token of staticOnly.split(/\s+/)) {
         const t = token.trim();
         if (!t) continue;
+        if (t.includes('\u0000')) continue;
         if (t.includes('{{') || t.includes('{%') || t.includes('}}') || t.includes('%}')) continue;
         if (!/^-?[A-Za-z_][\w-]*$/.test(t)) continue;
         out.set(t, (out.get(t) ?? 0) + 1);
@@ -124,24 +173,32 @@ function templateClasses(source) {
 }
 
 const args = process.argv.slice(2);
-let cssPath = 'src/static/app.css';
+// Repeatable: a template is checked against every stylesheet the page loads
+// (Bootstrap dist + the project's own classes). The union is what a class may
+// resolve to. Default stays `app.css` so old invocations keep working.
+const cssPaths = [];
 const templates = [];
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--css') {
-    cssPath = args[i + 1];
+    cssPaths.push(args[i + 1]);
     i += 1;
   } else {
     templates.push(args[i]);
   }
 }
+if (cssPaths.length === 0) cssPaths.push('src/static/app.css');
 if (templates.length === 0) {
-  console.error('usage: node scripts/ci/class-rules.mjs [--css <file>] <template> [...]');
+  console.error('usage: node scripts/ci/class-rules.mjs [--css <file>]... <template> [...]');
   process.exit(2);
 }
 
-const known = cssClasses(readFileSync(cssPath, 'utf8'));
+const known = new Set();
+for (const cssPath of cssPaths) {
+  const classes = cssClasses(readFileSync(cssPath, 'utf8'));
+  console.log(`css: ${cssPath} (${classes.size} class có rule)`);
+  for (const cls of classes.keys()) known.add(cls);
+}
 let missingTotal = 0;
-console.log(`css: ${cssPath} (${known.size} class có rule)`);
 for (const file of templates) {
   const classes = templateClasses(readFileSync(file, 'utf8'));
   const missing = [...classes.keys()].filter((c) => !known.has(c)).sort();
