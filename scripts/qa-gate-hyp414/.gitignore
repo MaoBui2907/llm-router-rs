@@ -1,0 +1,4 @@
+# Runtime artefacts of the HYP-414 gate: disposable on every run.
+out/
+data/
+upgrade/
