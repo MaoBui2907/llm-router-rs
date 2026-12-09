@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta name="color-scheme" content="light">
+<title>llm-router admin v2 — prototype (Bootstrap 5.3)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<body class="bg-body-tertiary">
+
+<!-- ==========================================================================
+     HYP-416 — prototype v2, cổng duyệt trước khi Engineer chạm `src/**`.
+
+     Mở trực tiếp bằng `file://`, không cần server, không CDN. Mọi thứ nạp từ
+     `vendor/` (Bootstrap 5.3.3 + htmx 2.0.4 đã vendor, MIT/0BSD).
+
+     Quy ước đọc file này:
+       * `[data-screen="…"]` = một màn render đầy đủ như askama sẽ xuất ra;
+       * `[data-flow="…"]`   = một luồng "bấm nút" bấm được thật, có bộ đếm
+                               request ngay trên màn để chứng minh không reload;
+       * mọi secret ở đây là `••••` + 4 ký tự cuối, không có key thật.
+
+     Bảng component theo màn + ngưỡng số đo: `docs/ui-v2.md`.
+     ========================================================================== -->
+
+<nav class="navbar navbar-expand bg-white border-bottom sticky-top" aria-label="Prototype">
+  <div class="container-xxl">
+    <span class="navbar-brand mb-0 small text-body-secondary text-uppercase">Prototype HYP-416</span>
+    <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto small">
+      <li class="nav-item"><a class="nav-link py-1" href="#s01">01 login</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s02">02 dashboard</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s03">03 providers</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s04">04 dialog</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s05">05 models</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s06">06 keys</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s07">07 reveal</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s08">08 sessions</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s09">09 usage</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s10">10 settings</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s11">11 error</a></li>
+      <li class="nav-item"><a class="nav-link py-1 fw-semibold" href="#f1">5 luồng</a></li>
+    </ul>
+    <span class="small text-body-secondary">
+      request <span data-request-log class="font-monospace" aria-live="polite">request: 0</span>
+    </span>
+  </div>
+</nav>
+
+<main>
+
+<!-- ============================================================ 01 LOGIN -->
+<section class="border-bottom pb-5" id="s01">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S01</strong> login — trạng thái lỗi (sai mật khẩu), không có topbar</p>
+  <div data-screen="login" class="bg-body py-5">
+    <div class="container">
+      <div class="row justify-content-center">
+        <div class="col-12 col-md-8 col-lg-5">
+          <a class="navbar-brand d-flex align-items-center gap-2 mb-3" href="#s02">
+            <span class="badge text-bg-dark rounded-1">LR</span>
+            <span class="fw-semibold">llm-router</span>
+            <span class="text-body-secondary">· admin</span>
+          </a>
+          <div class="card shadow-sm">
+            <div class="card-body p-4">
+              <p class="text-uppercase small text-body-secondary mb-1">Bảng điều khiển</p>
+              <h1 class="h4 mb-3">Đăng nhập</h1>
+
+              <div class="alert alert-danger d-flex gap-2" role="alert">
+                <span aria-hidden="true">!</span>
+                <div>
+                  <p class="mb-1">Email hoặc mật khẩu không đúng.</p>
+                  <p class="small mb-0">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</p>
+                </div>
+              </div>
+
+              <form method="post" action="/login" autocomplete="on">
+                <input type="hidden" name="_csrf" value="csrf-placeholder">
+                <div class="mb-3">
+                  <label class="form-label" for="email">Email <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control is-invalid" id="email" name="email" type="email"
+                         value="mao@example.com" autocomplete="username" required aria-invalid="true"
+                         aria-describedby="email-error">
+                  <div class="invalid-feedback" id="email-error">Sai địa chỉ hoặc mật khẩu.</div>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="password">Mật khẩu <span class="text-danger" aria-hidden="true">*</span></label>
+                  <input class="form-control" id="password" name="password" type="password"
+                         autocomplete="current-password" required aria-describedby="password-hint">
+                  <div class="form-text" id="password-hint">Sai 5 lần liên tiếp sẽ tạm khoá tài khoản 15 phút.</div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                  <button class="btn btn-dark" type="submit">Đăng nhập</button>
+                  <span class="form-text mb-0">Một tài khoản quản trị duy nhất.</span>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== 02 DASHBOARD -->
+<section class="border-bottom pb-5" id="s02">
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S02</strong> dashboard <code>/</code> — có traffic · 4 số liệu chính · 3 bảng</p>
+  <div data-screen="dashboard" class="bg-body">
+    <header class="navbar navbar-expand bg-white border-bottom">
+      <div class="container-xxl">
+        <a class="navbar-brand d-flex align-items-center gap-2" href="#s02">
+          <span class="badge text-bg-dark rounded-1">LR</span>
+          <span class="fw-semibold">llm-router</span><span class="text-body-secondary">· admin</span>
+        </a>
+        <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+          <li class="nav-item"><a class="nav-link active" href="#s02" aria-current="page">Tổng quan</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s09">Usage</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s03">Provider</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s05">Model alias</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s06">Client key</a></li>
+        </ul>
+        <ul class="navbar-nav d-flex flex-row gap-1">
+          <li class="nav-item"><a class="nav-link" href="#s10">Cài đặt</a></li>
+          <li class="nav-item"><a class="nav-link" href="#s08">Phiên</a></li>
+        </ul>
+        <div class="d-flex align-items-center gap-3 ms-3">
+          <span class="small text-body-secondary"><strong class="text-body">mao@example.com</strong> · admin</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="csrf-placeholder">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <div class="container-xxl py-4">
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
+        <div>
+          <p class="text-uppercase small text-body-secondary mb-1">14 ngày gần nhất · 24/11 → 08/12</p>
+          <h1 class="h3 mb-1">Tổng quan</h1>
+          <p class="text-body-secondary mb-0">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
+        </div>
+        <div class="d-flex gap-2">
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Usage chi tiết</a>
+          <a class="btn btn-outline-secondary btn-sm" href="#s09">Export CSV</a>
+        </div>
+      </div>
+
+      <div class="alert alert-warning d-flex gap-2" role="alert">
+        <span aria-hidden="true">!</span>
+        <div>
+          <p class="mb-1"><strong>2 client key</strong> đã chạm ngưỡng cảnh báo hạn mức của kỳ hiện tại.</p>
+          <p class="form-text mb-1">Ngưỡng hiệu lực = min(ngưỡng của key, <code>warn_ratio_default</code> = 80%). Request vẫn được phục vụ; vượt 100% mới trả <code>429 quota_exceeded</code>.</p>
+          <p class="mb-0"><a href="#s06">Xem key trong Client key</a></p>
+        </div>
+      </div>
+
+      <div class="row row-cols-1 row-cols-md-2 row-cols-xl-4 g-3 mb-4">
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Chi phí 14 ngày</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">3.421869 <span class="fs-6 text-body-secondary">USD</span></p>
+            <p class="small text-body-secondary mb-0">1.842 request · 7 lỗi</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Token</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">4.186.204</p>
+            <p class="small text-body-secondary mb-0">prompt + completion, token upstream báo về</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Đang giữ chỗ</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">0.041200 <span class="fs-6 text-body-secondary">USD</span></p>
+            <p class="small text-body-secondary mb-0">pending, chưa settle</p>
+          </div></div>
+        </div>
+        <div class="col">
+          <div class="card h-100"><div class="card-body">
+            <p class="text-uppercase small text-body-secondary mb-1">Thiếu usage</p>
+            <p class="display-6 lh-1 mb-1 font-monospace">3</p>
+            <p class="mb-0"><span class="badge text-bg-warning">3 request upstream không trả usage</span></p>
+          </div></div>
+        </div>
+      </div>
+
+      <div class="card mb-4">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Theo ngày</h2>
+          <span class="small text-body-secondary">Múi giờ UTC · 14 dòng</span>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+            <thead class="table-group-divider">
+              <tr>
+                <th scope="col">Ngày</th>
+                <th scope="col" class="text-end">Request</th>
+                <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">Thiếu usage</th>
+                <th scope="col" class="text-end">Lỗi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="font-monospace">2026-12-08</td><td class="text-end font-monospace">214</td><td class="text-end font-monospace">612.004</td><td class="text-end font-monospace">98.221</td><td class="text-end font-monospace">0.481203</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">1</td></tr>
+              <tr><td class="font-monospace">2026-12-07</td><td class="text-end font-monospace">402</td><td class="text-end font-monospace">1.104.882</td><td class="text-end font-monospace">201.400</td><td class="text-end font-monospace">0.912880</td><td class="text-end font-monospace"><span class="badge text-bg-warning">2</span></td><td class="text-end font-monospace">4</td></tr>
+              <tr><td class="font-monospace">2026-12-06</td><td class="text-end font-monospace">388</td><td class="text-end font-monospace">998.120</td><td class="text-end font-monospace">184.006</td><td class="text-end font-monospace">0.844011</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">2</span></td></tr>
+              <tr><td class="font-monospace">2026-12-05</td><td class="text-end font-monospace">241</td><td class="text-end font-monospace">701.338</td><td class="text-end font-monospace">120.884</td><td class="text-end font-monospace">0.530770</td><td class="text-end font-monospace">1</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-04</td><td class="text-end font-monospace">597</td><td class="text-end font-monospace">769.860</td><td class="text-end font-monospace">149.320</td><td class="text-end font-monospace">0.653005</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</div>
+      </div>
+
+      <div class="row g-3 mb-4">
+        <div class="col-12 col-xl-7">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Top 5 key theo chi phí</h2>
+              <a class="small" href="#s09">Xem toàn bộ usage</a>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+                <thead><tr>
+                  <th scope="col">Key</th>
+                  <th scope="col" class="text-end">Request</th>
+                  <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                </tr></thead>
+                <tbody>
+                  <tr><td><a href="#s06" class="fw-semibold">laptop</a><span class="d-block small text-body-secondary font-monospace">ck_9f21</span></td><td class="text-end font-monospace">1.102</td><td class="text-end font-monospace">2.041880</td></tr>
+                  <tr><td><a href="#s06" class="fw-semibold">ci-runner</a><span class="d-block small text-body-secondary font-monospace">ck_4b07</span></td><td class="text-end font-monospace">588</td><td class="text-end font-monospace">1.132004</td></tr>
+                  <tr><td><a href="#s06" class="fw-semibold">team-thao</a><span class="d-block small text-body-secondary font-monospace">ck_77ac</span></td><td class="text-end font-monospace">152</td><td class="text-end font-monospace">0.247985</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-xl-5">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Cấu hình hiện tại</h2>
+              <span class="small text-body-secondary">4 provider · 6 alias · 3 key</span>
+            </div>
+            <div class="card-body">
+              <dl class="row mb-0 small">
+                <dt class="col-5 text-body-secondary fw-normal">Provider</dt>
+                <dd class="col-7 mb-2"><strong>4</strong> hoạt động, <strong>2</strong> đang bật</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Model alias</dt>
+                <dd class="col-7 mb-2"><strong>6</strong> đang bật</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Client key còn hiệu lực</dt>
+                <dd class="col-7 mb-2"><strong>3</strong> còn hiệu lực, <strong>2</strong> có hạn mức</dd>
+                <dt class="col-5 text-body-secondary fw-normal">Proxy</dt>
+                <dd class="col-7 mb-0 font-monospace">POST /v1/chat/completions · GET /v1/models</dd>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Provider</h2>
+          <a class="small" href="#s03">Quản lý provider</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Provider đang hoạt động</caption>
+            <thead><tr>
+              <th scope="col">Provider</th>
+              <th scope="col">Base URL</th>
+              <th scope="col">Key upstream</th>
+              <th scope="col" class="text-end">Alias <span class="small text-body-secondary">đang bật</span></th>
+              <th scope="col">Trạng thái</th>
+            </tr></thead>
+            <tbody>
+              <tr>
+                <td><a class="fw-semibold" href="#s03">DeepSeek API</a><span class="d-block small text-body-secondary font-monospace">deepseek</span></td>
+                <td class="font-monospace">https://api.deepseek.com/v1</td>
+                <td><span class="font-monospace">••••9f2c</span> <span class="small text-body-secondary">· key #1</span></td>
+                <td class="text-end font-monospace">4</td>
+                <td><span class="badge text-bg-success">bật</span></td>
+              </tr>
+              <tr>
+                <td><a class="fw-semibold" href="#s03">OpenRouter</a><span class="d-block small text-body-secondary font-monospace">openrouter</span></td>
+                <td class="font-monospace">https://openrouter.ai/api/v1</td>
+                <td><span class="badge text-bg-secondary">không dùng key</span></td>
+                <td class="text-end font-monospace">0</td>
+                <td><span class="badge text-bg-secondary">chưa cấu hình</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

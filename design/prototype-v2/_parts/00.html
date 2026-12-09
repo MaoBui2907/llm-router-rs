@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta name="color-scheme" content="light">
+<title>llm-router admin v2 — prototype (Bootstrap 5.3)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<!-- `hx-ext="mock"` là DUY NHẤT thứ chỉ có ở prototype: nó trả lời htmx bằng
+     fragment trong `<template data-mock>` để trang chạy được với file://.
+     Bản thật bỏ attribute này, mọi thứ còn lại giữ nguyên. -->
+<body class="bg-body-tertiary" hx-ext="mock">
+
+<!-- ==========================================================================
+     HYP-416 — prototype v2, cổng duyệt trước khi Engineer chạm `src/**`.
+
+     Mở trực tiếp bằng `file://`, không cần server, không CDN: mọi thứ nạp từ
+     `vendor/` (Bootstrap 5.3.3 MIT + htmx 2.0.4 0BSD, đã vendor).
+
+     Quy ước đọc file này:
+       * `[data-screen="…"]` = một màn render đầy đủ như askama sẽ xuất ra;
+       * `[data-flow="…"]`   = một luồng "bấm nút" bấm được thật, có bộ đếm
+                               request ở thanh trên để chứng minh không reload;
+       * mọi secret ở đây là `••••` + 4 ký tự cuối — không có key thật.
+
+     Bảng component theo màn + ngưỡng số đo + license: `docs/ui-v2.md`.
+     ========================================================================== -->
+
+<nav class="navbar navbar-expand bg-white border-bottom sticky-top" aria-label="Prototype">
+  <div class="container-xxl">
+    <span class="navbar-brand mb-0 small text-body-secondary text-uppercase">Prototype HYP-416</span>
+    <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto small">
+      <li class="nav-item"><a class="nav-link py-1" href="#s01">01 login</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s02">02 dashboard</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s03">03 providers</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s04">04 dialog</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s05">05 models</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s06">06 keys</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s07">07 reveal</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s08">08 sessions</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s09">09 usage</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s10">10 settings</a></li>
+      <li class="nav-item"><a class="nav-link py-1" href="#s11">11 error</a></li>
+      <li class="nav-item"><a class="nav-link py-1 fw-semibold" href="#f1">5 luồng</a></li>
+    </ul>
+    <span class="small text-body-secondary">
+      <span data-request-log class="font-monospace" aria-live="polite">request: 0</span>
+    </span>
+  </div>
+</nav>
+
+<main>
