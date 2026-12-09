@@ -40,6 +40,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::admin::provider_keys::{demote_to_none, promote_none_to_bearer, replace_pool};
+use crate::admin::provider_quota::{self, QuotaAdapter, QuotaBlock, QuotaOutcome};
 use crate::admin::view::{self, Base, Nav};
 use crate::admin::{AdminError, AdminSession};
 use crate::crypto;
@@ -84,6 +85,9 @@ pub fn routes() -> Router<AppState> {
         // Lazy provisioning: the switch on a card whose preset has no row yet.
         .route("/providers/preset/{slug}/enable", post(enable_preset))
         .route("/providers/{id}/test", post(test_connectivity))
+        // HYP-434: read-only quota fragment. A static-free sibling of
+        // `/providers/{id}`, so it cannot be swallowed by that capture.
+        .route("/providers/{id}/quota", get(quota_fragment))
         .route("/providers/{id}/models", get(model_suggestions))
         .route("/providers/{id}/archive", post(archive))
         // T8 — the upstream key pool (`docs/routing.md §11.1`).
@@ -1335,6 +1339,10 @@ pub struct ProviderCard {
     pub updated_display: String,
     /// GET that renders this card's dialog fragment (`providers/dialog.html`).
     pub dialog_url: String,
+    /// HYP-434: GET that renders this provider's quota fragment
+    /// (`providers/quota.html`). Empty for a card that has no row yet — there is
+    /// no credential to read quota with before the provider exists.
+    pub quota_url: String,
     /// The no-JavaScript destination of the whole-card link.
     pub fallback_url: String,
     /// What the switch posts: the row toggle for a configured preset, the
@@ -1406,6 +1414,11 @@ impl ProviderCard {
     /// ever reached for a card [`ProviderCard::has_probe`] already excluded.
     pub fn probe_id(&self) -> i64 {
         self.provider_id.unwrap_or(0)
+    }
+
+    /// Whether this card has somewhere to read quota from (HYP-434).
+    pub fn has_quota(&self) -> bool {
+        !self.quota_url.is_empty()
     }
 }
 
@@ -1494,6 +1507,9 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             note: preset.note.to_string(),
             updated_display: row.map(ProviderRow::updated_display).unwrap_or_default(),
             dialog_url: format!("/providers/dialog?preset={}", preset.slug),
+            quota_url: row
+                .map(|row| format!("/providers/{}/quota", row.id))
+                .unwrap_or_default(),
             fallback_url: match row {
                 Some(row) => format!("/providers/{}", row.id),
                 None => format!("/providers/new?preset={}", preset.slug),
@@ -1523,6 +1539,7 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             note: String::new(),
             updated_display: row.updated_display(),
             dialog_url: format!("/providers/dialog?id={}", row.id),
+            quota_url: format!("/providers/{}/quota", row.id),
             fallback_url: format!("/providers/{}", row.id),
             toggle_action: format!("/providers/{}/toggle", row.id),
         });
@@ -3182,6 +3199,202 @@ async fn probe_one_key(
         detail: format!("HTTP {authenticated_status} (không auth: {anonymous_status})"),
         public_models: outcome == ProbeOutcome::Ok && (200..=299).contains(&anonymous_status),
     }
+}
+
+// ---------------------------------------------------------------------------
+// HYP-434 — read-only upstream quota (`GET /providers/{id}/quota`)
+// ---------------------------------------------------------------------------
+
+static BALANCE_ADAPTER: provider_quota::balance::Adapter = provider_quota::balance::Adapter;
+static KEY_USAGE_ADAPTER: provider_quota::key_usage::Adapter = provider_quota::key_usage::Adapter;
+static SESSION_ONLY_ADAPTER: provider_quota::session_only::Adapter =
+    provider_quota::session_only::Adapter;
+
+/// Shown when no adapter knows this upstream. A provider without a quota adapter
+/// is a normal state, not an error: the fragment says so instead of rendering an
+/// empty card or crashing.
+const NO_ADAPTER_MESSAGE: &str =
+    "Provider này chưa có adapter đọc quota — upstream không công bố quota qua API key.";
+
+/// Which adapter reads this provider's quota.
+///
+/// The preset identity comes first (a row created from a preset card), then the
+/// host of `base_url` (a hand-written row pointing at the same upstream). Adding
+/// a new upstream is one adapter module plus one line here — the fragment itself
+/// never branches on a provider name.
+pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter> {
+    if let Some(slug) = row_preset(row) {
+        match slug {
+            "deepseek" => return Some(&BALANCE_ADAPTER),
+            "openrouter" => return Some(&KEY_USAGE_ADAPTER),
+            "commandcode" => return Some(&SESSION_ONLY_ADAPTER),
+            _ => {}
+        }
+    }
+
+    let host = reqwest::Url::parse(row.base_url.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()));
+    match host.as_deref() {
+        Some(host) if host == "api.deepseek.com" || host.ends_with(".deepseek.com") => {
+            Some(&BALANCE_ADAPTER)
+        }
+        Some(host) if host == "openrouter.ai" || host.ends_with(".openrouter.ai") => {
+            Some(&KEY_USAGE_ADAPTER)
+        }
+        Some(host) if host == "api.commandcode.ai" || host.ends_with(".commandcode.ai") => {
+            Some(&SESSION_ONLY_ADAPTER)
+        }
+        _ => None,
+    }
+}
+
+/// The fragment (`providers/quota.html`). Generic by construction: it renders
+/// `blocks`, and a block is a title + status + message + metrics. No provider
+/// name, no secret, no ciphertext — a key is identified by its label and its
+/// last four characters only.
+#[derive(Template)]
+#[template(path = "providers/quota.html")]
+struct QuotaTemplate {
+    provider_name: String,
+    display_name: String,
+    base_url: String,
+    adapter_id: String,
+    evidence: String,
+    key_count: usize,
+    blocks: Vec<QuotaBlock>,
+}
+
+/// Provider-level block: which adapter answers for this upstream, at what
+/// evidence level, and how many live keys it can read with.
+fn provider_block(
+    row: &ProviderRow,
+    adapter: Option<&'static dyn QuotaAdapter>,
+    live_keys: usize,
+) -> QuotaBlock {
+    let (status, message) = match adapter {
+        None => ("unsupported", NO_ADAPTER_MESSAGE.to_string()),
+        Some(adapter) if !adapter.usable_with_api_key() => {
+            ("unsupported", adapter.unsupported_reason())
+        }
+        Some(adapter) if live_keys == 0 => (
+            "unsupported",
+            "Provider chưa có key khả dụng — chưa có credential để đọc quota.".to_string(),
+        ),
+        Some(adapter) => (
+            "available",
+            format!(
+                "Quota được đọc theo từng key trong pool (adapter `{}`, bằng chứng: {}).",
+                adapter.id(),
+                adapter.evidence()
+            ),
+        ),
+    };
+
+    QuotaBlock {
+        scope: "provider",
+        title: format!("Provider · {}", row.display_name),
+        status,
+        message,
+        metrics: Vec::new(),
+    }
+}
+
+/// Read one pool key's quota. The plaintext key exists only as a local of this
+/// call and is never logged, cached or rendered.
+async fn read_key_quota(
+    state: &AppState,
+    row: &ProviderRow,
+    adapter: &'static dyn QuotaAdapter,
+    key: &crate::admin::provider_keys::ProviderKey,
+) -> QuotaOutcome {
+    if !adapter.usable_with_api_key() {
+        // Known in advance: no upstream call, no fabricated numbers.
+        return QuotaOutcome::Unsupported(adapter.unsupported_reason());
+    }
+
+    let cipher: Option<String> = match sqlx::query_scalar(
+        "SELECT api_key_cipher FROM provider_key WHERE id = ?1 AND provider_id = ?2",
+    )
+    .bind(key.id)
+    .bind(row.id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(cipher) => cipher,
+        Err(err) => {
+            tracing::error!(
+                provider_id = row.id,
+                key_id = key.id,
+                error = %err,
+                "cannot read the stored provider key for the quota read"
+            );
+            return QuotaOutcome::Failed("Không đọc được key đã lưu của provider.".to_string());
+        }
+    };
+    let Some(cipher) = cipher else {
+        return QuotaOutcome::Failed("Không đọc được key đã lưu của provider.".to_string());
+    };
+
+    let plaintext = match crate::admin::provider_keys::open_cipher(
+        state,
+        key.id,
+        &row.uid,
+        &key.uid,
+        &key.aad_kind,
+        &cipher,
+    ) {
+        Ok(plaintext) => plaintext,
+        Err(message) => return QuotaOutcome::Failed(message),
+    };
+
+    let cache_key = format!("{}|{}", row.uid, key.uid);
+    provider_quota::fetch(adapter, &state.http, &row.base_url, &plaintext, &cache_key).await
+}
+
+/// `GET /providers/{id}/quota` — admin-gated, read-only, always `200` for a
+/// provider that exists.
+///
+/// Every failure mode (no adapter, no key, 401/403/404/5xx, timeout, body sai
+/// định dạng) becomes a **displayable state inside the fragment**, never a 5xx:
+/// a quota dialog must not be able to take the dashboard down.
+async fn quota_fragment(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Response, AdminError> {
+    let row = load_provider(&state, id).await?;
+    let adapter = quota_adapter_for(&row);
+
+    let keys = crate::admin::provider_keys::list_keys(&state, row.id, false).await?;
+    let live: Vec<_> = keys.into_iter().filter(|key| key.enabled()).collect();
+
+    let mut blocks = Vec::with_capacity(live.len() + 1);
+    blocks.push(provider_block(&row, adapter, live.len()));
+    for key in &live {
+        let outcome = match adapter {
+            None => QuotaOutcome::Unsupported(NO_ADAPTER_MESSAGE.to_string()),
+            Some(adapter) => read_key_quota(&state, &row, adapter, key).await,
+        };
+        blocks.push(QuotaBlock::new(
+            "key",
+            format!("Key {} · {}", key.label, key.masked()),
+            &outcome,
+        ));
+    }
+
+    let template = QuotaTemplate {
+        provider_name: row.name.clone(),
+        display_name: row.display_name.clone(),
+        base_url: row.base_url.clone(),
+        adapter_id: adapter.map(|adapter| adapter.id()).unwrap_or("none").to_string(),
+        evidence: adapter
+            .map(|adapter| adapter.evidence())
+            .unwrap_or("no adapter")
+            .to_string(),
+        key_count: live.len(),
+        blocks,
+    };
+    Ok(Html(template.render()?).into_response())
 }
 
 #[cfg(test)]

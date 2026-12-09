@@ -20,6 +20,7 @@ pub mod keys;
 pub mod models;
 pub mod provider_keys;
 pub mod provider_models;
+pub mod provider_quota;
 pub mod providers;
 pub mod sessions;
 pub mod settings;
