@@ -16,8 +16,8 @@ use std::sync::Mutex;
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::response::{Html, IntoResponse, Response};
 use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
 use serde::Deserialize;
@@ -725,15 +725,17 @@ async fn list(
         .collect();
 
     let base = Base::load(&state, &session, Nav::Keys, view::flash_from(&query)).await;
-    Ok(Html(ListTemplate {
-        base,
-        keys,
-        flash_level: String::new(),
-        flash_text: String::new(),
-        reveal_plaintext: String::new(),
-        reveal_public_id: String::new(),
-    }
-    .render()?)
+    Ok(Html(
+        ListTemplate {
+            base,
+            keys,
+            flash_level: String::new(),
+            flash_text: String::new(),
+            reveal_plaintext: String::new(),
+            reveal_public_id: String::new(),
+        }
+        .render()?,
+    )
     .into_response())
 }
 

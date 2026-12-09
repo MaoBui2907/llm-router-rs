@@ -227,7 +227,11 @@ async fn revoking_a_key_rejects_the_next_request_with_key_revoked() {
     let reply = browser
         .post_form(&format!("/keys/{key_row_id}/revoke"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 200, "revoke answers a table fragment: {}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "revoke answers a table fragment: {}",
+        reply.body
+    );
     assert!(
         reply.body.contains("Đã thu hồi"),
         "the fragment carries the revoked flash: {}",
@@ -279,7 +283,11 @@ async fn rotating_a_key_invalidates_the_old_secret_immediately() {
     let reply = browser
         .post_form(&format!("/keys/{key_row_id}/rotate"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 200, "rotate answers a table fragment: {}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "rotate answers a table fragment: {}",
+        reply.body
+    );
     let new_key = input_value_by_id(&reply.body, "plaintext-key").expect("new plaintext");
     assert_ne!(new_key, old_key, "rotate produces a different secret");
     let (old_id, _) = assert_key_shape(&old_key);

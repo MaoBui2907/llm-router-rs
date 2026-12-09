@@ -845,11 +845,22 @@ struct TableTemplate {
 
 impl TableTemplate {
     async fn load(state: &AppState, session: &AdminSession) -> Result<Self, AdminError> {
-        let base = Base::load(state, session, Nav::Models, view::flash_from(&std::collections::HashMap::new())).await;
+        let base = Base::load(
+            state,
+            session,
+            Nav::Models,
+            view::flash_from(&std::collections::HashMap::new()),
+        )
+        .await;
         let aliases = sqlx::query_as::<_, AliasRow>(&alias_select("1 = 1 ORDER BY a.alias"))
             .fetch_all(&state.pool)
             .await?;
-        Ok(Self { base, aliases, flash_level: String::new(), flash_text: String::new() })
+        Ok(Self {
+            base,
+            aliases,
+            flash_level: String::new(),
+            flash_text: String::new(),
+        })
     }
 
     fn answer(self, level: &str, text: &str) -> Result<Response, AdminError> {
@@ -1113,12 +1124,16 @@ async fn list(
         .fetch_all(&state.pool)
         .await?;
     let base = Base::load(&state, &session, Nav::Models, view::flash_from(&query)).await;
-    Ok(Html(ListTemplate {
-        base,
-        aliases,
-        flash_level: String::new(),
-        flash_text: String::new(),
-    }.render()?).into_response())
+    Ok(Html(
+        ListTemplate {
+            base,
+            aliases,
+            flash_level: String::new(),
+            flash_text: String::new(),
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 /// The plane the create form opens on (`GET /models/new[?plane=…]`).
@@ -1615,7 +1630,10 @@ async fn add_target(
         upstream_model = %target.upstream_model,
         "alias target added"
     );
-    Ok(form_redirect(&format!("/models/{}?ok=target_added", existing.id)))
+    Ok(form_redirect(&format!(
+        "/models/{}?ok=target_added",
+        existing.id
+    )))
 }
 
 /// `POST /models/{id}/targets/{target_id}` — one target's provider, model, prices
@@ -1691,7 +1709,10 @@ async fn update_target(
         target_id = current.id,
         "alias target updated"
     );
-    Ok(form_redirect(&format!("/models/{}?ok=target_updated", existing.id)))
+    Ok(form_redirect(&format!(
+        "/models/{}?ok=target_updated",
+        existing.id
+    )))
 }
 
 /// `POST /models/{id}/targets/{target_id}/move` — the ↑/↓ buttons.

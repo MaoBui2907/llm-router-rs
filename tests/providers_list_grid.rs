@@ -566,8 +566,8 @@ async fn add_provider_is_no_longer_a_page_action() {
 
     let head_end = page
         .body
-        .find("</div>\n\n<p class=\"small text-body-secondary\"")
-        .or_else(|| page.body.find("small text-body-secondary"))
+        .find("</div>\n\n<p class=\"grid-summary\"")
+        .or_else(|| page.body.find("grid-summary"))
         .expect("the summary follows the page head");
     let head = &page.body[..head_end];
     assert!(

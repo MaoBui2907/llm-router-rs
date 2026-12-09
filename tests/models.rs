@@ -489,8 +489,16 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
     let again = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(again.status, 200, "the fragment carries the refusal: {}", again.body);
-    assert!(again.body.contains("đã bị archive"), "the message explains: {}", again.body);
+    assert_eq!(
+        again.status, 200,
+        "the fragment carries the refusal: {}",
+        again.body
+    );
+    assert!(
+        again.body.contains("đã bị archive"),
+        "the message explains: {}",
+        again.body
+    );
 }
 
 // ---------------------------------------------------------------------------
