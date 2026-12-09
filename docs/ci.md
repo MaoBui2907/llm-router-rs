@@ -7,7 +7,7 @@ là mất một số lớp kiểm trước merge; tài liệu này ghi rõ lớp
 
 | Đường | Trigger | Làm gì | Không làm gì |
 |---|---|---|---|
-| **PR** (`.github/workflows/ci.yml`) | `pull_request` **duy nhất** (mọi PR, kể cả từ fork), `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true` | **4 job**, trong đó job `check` (`fmt + clippy + test`) chạy **nối tiếp** `cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test --all-targets`; cộng `workflows` (`actionlint` + `docker compose config` + `image-tags.test.sh`), `issue-gate` test, `secret scan` | không `cargo build --release`, không docker build, không `docker compose up`, không push |
+| **PR** (`.github/workflows/ci.yml`) | `pull_request` **duy nhất** (mọi PR, kể cả từ fork), `concurrency: ci-${{ github.ref }}` + `cancel-in-progress: true` | **5 job**, trong đó job `check` (`fmt + clippy + test`) chạy **nối tiếp** `cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test --all-targets`; cộng `workflows` (`actionlint` + `docker compose config` + `image-tags.test.sh`), `issue-gate` test, `ui` (ui-gate tĩnh, ~2 s), `secret scan` | không `cargo build --release`, không docker build, không `docker compose up`, không push |
 | **main** (`.github/workflows/cd.yml`) | `push` lên `main`, hoặc tag `v*` | build + push image lên GHCR; prune `sha-*` cũ (giữ 5) | không test, không `docker compose up`, không smoke image |
 
 `ci.yml` **không có trigger `push:` nào** — chỉ `pull_request`. Hệ quả:
@@ -160,6 +160,7 @@ tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 | Compose file resolve được (`env_file`, `build: .`, `image:` interpolation) | ✅ `docker compose config -q` + grep `build: .` + assert image line | — | `docker compose -f docker-compose.yml config -q` |
 | Tag scheme (`sha-*`, `main`/`latest`, semver, `push=true/false`) | ✅ `bash scripts/ci/image-tags.test.sh` | — | cùng lệnh, chỉ cần bash + git |
 | `scripts/issue-gate.mjs` | ✅ `node --test scripts/issue-gate.test.mjs` | — | cùng lệnh |
+| Hợp đồng UI tĩnh (`docs/ui-v2.md` AC-1: 0 handler inline, `theme.css` chỉ token, không stylesheet thứ hai, byte vendor khớp hash, không CDN, class có rule) | ✅ job `ui`: `node scripts/ci/ui-gate.mjs` + `node --test scripts/ci/ui-gate.test.mjs` (~2 s) | — | cùng lệnh |
 | Không có chuỗi dạng credential trong tree | ✅ `git grep -nE '(sk-[A-Za-z0-9]{20,}\|ghp_\|AKIA\|PRIVATE KEY)'` | — | cùng lệnh |
 | **Image build được** (Dockerfile, `cargo build --release` trong builder stage, copy list) | ❌ **không** | ✅ build trong `cd.yml` — build đỏ là tín hiệu | `docker build -t llm-router:test .` |
 | **`docker compose up` chạy được** | ❌ **không** (job `compose` đã xoá) | ❌ không | chạy tay sau deploy, xem dưới |
