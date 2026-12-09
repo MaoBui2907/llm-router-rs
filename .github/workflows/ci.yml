@@ -154,10 +154,10 @@ jobs:
 
   # Static contract for the rebuilt UI (`docs/ui-v2.md`). Cheap on purpose: no
   # browser, no build, ~2 s of Node. It is the job that keeps the rebuild from
-  # drifting back into hand-written CSS — every AC-1 claim (no inline handlers,
-  # tokens-only theme.css, frozen app.css, pinned vendor bytes, no CDN) is one
-  # rule here, and each rule has a test that proves it fires
-  # (`scripts/ci/ui-gate.test.mjs`).
+  # drifting back into hand-written CSS — every AC-1 claim (no inline handlers in
+  # *any* template, tokens-only theme.css, no second stylesheet, pinned vendor
+  # bytes, no CDN, one class per Bootstrap rule) is one rule here, and each rule
+  # has a test that proves it fires (`scripts/ci/ui-gate.test.mjs`).
   ui:
     name: ui-gate (static contract + node --test)
     runs-on: ubuntu-latest

@@ -29,6 +29,9 @@ RUN mkdir -p src \
     && rm -rf src
 
 COPY src ./src
+# `src/static/**` — including the vendored Bootstrap/htmx dist — is compiled in by
+# `include_str!`/`include_bytes!` in `src/admin/mod.rs`, so the assets travel in
+# this COPY and the runtime image needs no static directory and no node build.
 COPY migrations ./migrations
 # `sqlx::migrate!` reads migrations/ at compile time **and** `askama.toml` tells
 # askama where the templates live. Both are compile-time inputs, so both have to

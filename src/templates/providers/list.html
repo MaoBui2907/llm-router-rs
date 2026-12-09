@@ -112,7 +112,7 @@
                   hx-target="#probe-{{ card.probe_id() }}"
                   hx-swap="innerHTML">Test kết nối</button>
           <form class="inline-form" method="post" action="/providers/{{ card.probe_id() }}/archive"
-                onsubmit="return confirm('Archive provider {{ card.slug }}? Alias đang trỏ tới nó phải được archive trước.');">
+                data-confirm="Archive provider {{ card.slug }}? Alias đang trỏ tới nó phải được archive trước.">
             <input type="hidden" name="_csrf" value="{{ base.csrf }}">
             <button class="tiny danger" type="submit">Archive</button>
           </form>
@@ -155,7 +155,7 @@
     so `hx-on:htmx:afterSwap` arrives as `htmx:afterswap` and never fires — the
     fragment lands in a closed `<dialog>` and the click looks dead. #}
 <dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
-        onclick="if (event.target === this) { this.close(); }">
+        data-close-on-backdrop>
   <div id="provider-dialog-body"
        hx-on::after-swap="const dialog = document.getElementById('provider-dialog'); if (dialog &amp;&amp; !dialog.open) { dialog.showModal(); }"
        {% if !open_slug.is_empty() %}

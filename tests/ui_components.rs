@@ -102,6 +102,71 @@ fn trigger_text(trigger: &str) -> String {
 }
 
 #[tokio::test]
+async fn every_data_attribute_in_markup_has_a_handler_in_app_js() {
+    // The behaviour of the screens stages 3–4 have not rebuilt yet did not
+    // disappear when their `on*=` attributes were removed — it moved into
+    // `app.js` behind one `data-*` attribute each. That is only honest if the
+    // two halves stay paired: every `data-*` the templates emit must be read by
+    // something, or the control is dead and the gate said nothing.
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+
+    let glue = admin.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    // The templates that still carry these hooks. Read as sources on purpose: the
+    // model-pick button only renders once a provider with a catalogue exists, so
+    // driving every hook through HTTP would mean a fixture per hook. Each source
+    // is also rendered by a route, asserted just below: a hook that only exists in
+    // a template nothing renders would be just as dead.
+    let markup = [
+        include_str!("../src/templates/providers/list.html"),
+        include_str!("../src/templates/providers/form.html"),
+        include_str!("../src/templates/providers/keys.html"),
+        include_str!("../src/templates/providers/models.html"),
+        include_str!("../src/templates/models/list.html"),
+        include_str!("../src/templates/models/form.html"),
+        include_str!("../src/templates/keys/list.html"),
+    ]
+    .concat();
+
+    // The routes below render those templates (with defaults, so a fragment that
+    // needs a fixture is not exercised here — that is each screen's own test).
+    for route in ["/providers", "/providers/new", "/keys", "/models", "/"] {
+        let page = admin.get(route).await;
+        assert_eq!(page.status, 200, "{route}");
+    }
+
+    // Only the interaction hooks this file owns; `data-bs-*` belongs to Bootstrap
+    // and `data-*` view metadata (data-model, data-result, data-fill-value) is
+    // read by the hook that owns it.
+    let hooks = [
+        "data-confirm",
+        "data-fill",
+        "data-navigate",
+        "data-suggest-url",
+        "data-close-on-backdrop",
+    ];
+    for hook in hooks {
+        assert!(markup.contains(hook), "không template nào còn đặt {hook}");
+        assert!(
+            glue.body.contains(hook),
+            "app.js không đọc {hook}, nên control trong markup là nút chết"
+        );
+    }
+
+    // `window.confirm()` blocks the event loop, drops focus and is the mechanism
+    // the old UI used 7 times. The replacing modal is markup + this file.
+    assert!(
+        !glue.body.contains("return confirm("),
+        "không dùng window.confirm"
+    );
+    assert!(
+        glue.body.contains("confirm-dialog"),
+        "modal xác nhận phải được app.js mở, không phải htmx"
+    );
+}
+
+#[tokio::test]
 async fn login_page_is_built_from_the_component_library() {
     let harness = Harness::start().await;
     let mut browser = harness.client();

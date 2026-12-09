@@ -1,7 +1,9 @@
 # llm-router admin — Spec thiết kế v2 ("SỔ CÁI")
 
 Trạng thái: **đã duyệt qua 2 vòng review CTO** (Q1–Q5 đều đã chốt) · Ngày: 03/12/2026 · Issue: HYP-348 (cha: HYP-347)
-Tài liệu liên quan: `docs/spec.md §2` (stack, không build step), `src/static/app.css` (hiện trạng), `design/prototype/` (bản dựng tĩnh để review).
+Tài liệu liên quan: `docs/spec.md §2` (stack, không build step), `docs/ui-v2.md` (hợp đồng component lib — **thay cách dựng** của tài liệu này), `design/prototype/` (bản dựng tĩnh để review).
+
+> **Đã thay một phần bởi HYP-415/HYP-417.** Tài liệu này vẫn đúng về *mục tiêu, typography, mật độ, ngưỡng tương phản*. Cái đã sai là **cách dựng**: toàn bộ CSS tự viết (`.page-head`, `.badge`, `.table-dense`, `.filters`, `.quota`, `.pager`, …) đã bị **xoá** — xem §5.1 và `docs/ui-v2.md §4`. Bảng dưới đây giữ nguyên để đọc lịch sử, đừng dùng làm hợp đồng markup cho màn mới.
 
 Bản dựng kèm theo — **mở trực tiếp bằng trình duyệt, không cần server**:
 
@@ -389,6 +391,8 @@ Nhịp dọc giữa các khối trang: `--sp-8` (32px). Trong khối: `--sp-4`. 
 ## 5. Component & trạng thái
 
 ### 5.1 Danh mục
+
+> **Lịch sử, không phải hợp đồng hiện hành.** Bảng dưới đây là danh mục của design system **tự viết** (`src/static/app.css`, 2.758 dòng) đã bị xoá ở HYP-417. Ba màn dựng lại đầu tiên (login, dashboard, sessions, settings, error) dùng **component của dist Bootstrap 5.3.3** — danh sách class chính xác theo từng màn nằm ở `docs/ui-v2.md §4`. Các màn providers/models/keys/usage còn render class cũ cho tới stage 3–4 (HYP-418, HYP-419); `scripts/ci/ui-gate.mjs` liệt kê chúng trong `LEGACY_UNSTYLED` và **không cho danh sách đó dài thêm**.
 
 | Component | Selector gốc | Trạng thái phải có | Tương tác |
 |---|---|---|---|
@@ -1599,6 +1603,8 @@ EOF
 - `data-result=` trên khối `.probe-result`: **không test nào assert** (xem §9.5). Giữ để debug, đừng coi là hợp đồng.
 
 ## 10. Việc Engineer phải làm (checklist theo tệp)
+
+> **Checklist này đã bị thay bởi HYP-415/HYP-417.** Các bước dưới đây dựng design system **tự viết** — không còn là cách làm hiện hành. Việc thật hiện nay chia theo stage, xem `docs/ui-v2.md`: HYP-417 (nền tảng + 4 màn nhẹ, xong) · HYP-418 (providers) · HYP-419 (keys/models/usage) · HYP-420 (QA). Giữ đoạn này để đọc lịch sử lý do.
 
 Thứ tự có chủ đích: token trước, component sau, màn cuối; test chạy sau mỗi nhóm.
 

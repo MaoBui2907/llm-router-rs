@@ -11,11 +11,12 @@
 // Exit 0 = every rule holds. Exit 1 = at least one violation, printed with the
 // file and the reason. Exit 2 = bad invocation.
 //
-// The legacy list below is the **only** place the old design is allowed to
-// survive. It shrinks stage by stage (HYP-418 providers, HYP-419 keys/models/
-// usage) and disappears when the last screen is rebuilt; until then a legacy
-// screen may keep its inline handlers but may not gain a new one, and a file that
-// is *not* listed may not have any.
+// `LEGACY_UNSTYLED` is the only place the old design is still tolerated, and only
+// for the **class** rule: those screens have not been rebuilt yet (stage 3 is
+// providers, stage 4 is keys/models/usage), so their custom class names have no
+// stylesheet to resolve against. They may not gain an inline handler, and each
+// one must leave this list — and get its classes checked — in the stage that
+// rebuilds it.
 
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -23,21 +24,21 @@ import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/** Screens stage 2 has not rebuilt yet. Count = handlers they ship today. */
-export const LEGACY_INLINE_HANDLERS = new Map([
-  ['src/templates/keys/list.html', 2],
-  ['src/templates/models/form.html', 2],
-  ['src/templates/models/list.html', 1],
-  ['src/templates/providers/form.html', 1],
-  ['src/templates/providers/keys.html', 1],
-  ['src/templates/providers/list.html', 2],
-  ['src/templates/providers/models.html', 1],
+/** Screens stages 3–4 rebuild. Their classes are checked once they migrate. */
+export const LEGACY_UNSTYLED = new Set([
+  'src/templates/keys/form.html',
+  'src/templates/keys/list.html',
+  'src/templates/keys/reveal.html',
+  'src/templates/models/form.html',
+  'src/templates/models/list.html',
+  'src/templates/providers/dialog.html',
+  'src/templates/providers/form.html',
+  'src/templates/providers/icons.html',
+  'src/templates/providers/keys.html',
+  'src/templates/providers/list.html',
+  'src/templates/providers/models.html',
+  'src/templates/usage/list.html',
 ]);
-
-/** `app.css` is frozen at its size on the day the rebuild started: it may shrink
- *  as screens migrate, never grow. The stage that removes the last legacy screen
- *  deletes the file and this rule with it. */
-export const APP_CSS_LINE_BUDGET = 2758;
 
 /** `theme.css` is tokens only — a 150-line file that stays readable in one screen. */
 export const THEME_CSS_LINE_BUDGET = 150;
@@ -48,6 +49,9 @@ const VENDORED = [
   'src/static/vendor/bootstrap.bundle.min.js',
   'src/static/htmx.min.js',
 ];
+
+/** The only scripts/stylesheets we own. */
+const OWN_ASSETS = new Set(['theme.css', 'app.js', 'htmx.min.js']);
 
 const HANDLER_RE =
   /\son(?:click|submit|change|input|load|error|keyup|keydown|focus|blur|mouseover|mouseout|reset|select|toggle)\s*=/gi;
@@ -81,6 +85,15 @@ function countLines(source) {
   return withoutTrailing.split('\n').length;
 }
 
+function exists(file) {
+  try {
+    readFileSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * One rule: (root) → array of { detail } violations.
  *
@@ -90,22 +103,19 @@ function countLines(source) {
 export const RULES = [
   {
     id: 'no-inline-handlers',
-    why: 'không có onclick/onsubmit/style= trong template (AC-1, docs/ui-v2.md §4)',
+    why: 'không có onclick/onsubmit/onchange/style= ở bất kỳ template nào (AC-1)',
     run(root) {
       const errors = [];
       for (const file of templatesOf(root)) {
         const source = readFileSync(join(root, file), 'utf8');
-        const handlers = [...source.matchAll(HANDLER_RE)];
-        const budget = LEGACY_INLINE_HANDLERS.get(file);
-        if (budget === undefined && handlers.length > 0) {
+        // `hx-on::…` is htmx's own attribute, not a DOM handler; it is allowed.
+        const handlers = [...source.matchAll(HANDLER_RE)].filter(
+          (match) => !/hx-on:/i.test(source.slice(Math.max(0, match.index - 6), match.index)),
+        );
+        if (handlers.length > 0) {
           errors.push({
             file,
-            detail: `${handlers.length} inline handler(s) in a migrated template`,
-          });
-        } else if (budget !== undefined && handlers.length > budget) {
-          errors.push({
-            file,
-            detail: `legacy screen grew from ${budget} to ${handlers.length} inline handler(s)`,
+            detail: `${handlers.length} inline handler(s) — chuyển sang data-*/hx-* + app.js`,
           });
         }
         if (INLINE_STYLE_RE.test(source)) {
@@ -117,19 +127,17 @@ export const RULES = [
   },
 
   {
-    id: 'legacy-list-is-real',
-    why: 'mỗi màn legacy còn trong danh sách phải thật sự còn (danh sách không được phình giả)',
+    id: 'no-legacy-stylesheet',
+    why: 'app.css đã bị xoá: chỉ còn Bootstrap + theme.css token (AC-1)',
     run(root) {
-      return [...LEGACY_INLINE_HANDLERS.keys()]
-        .filter((file) => {
-          try {
-            readFileSync(join(root, file));
-            return false;
-          } catch {
-            return true;
-          }
-        })
-        .map((file) => ({ file, detail: 'liệt kê là legacy nhưng không còn tồn tại — xoá khỏi danh sách' }));
+      return exists(join(root, 'src/static/app.css'))
+        ? [
+            {
+              file: 'src/static/app.css',
+              detail: 'stylesheet tự viết quay lại — component + token thay cho nó',
+            },
+          ]
+        : [];
     },
   },
 
@@ -166,29 +174,16 @@ export const RULES = [
   },
 
   {
-    id: 'app-css-is-frozen',
-    why: 'app.css (legacy) chỉ được nhỏ đi, không được lớn thêm',
-    run(root) {
-      const file = 'src/static/app.css';
-      const lines = countLines(readFileSync(join(root, file), 'utf8'));
-      return lines > APP_CSS_LINE_BUDGET
-        ? [{ file, detail: `${lines} dòng > ngân sách ${APP_CSS_LINE_BUDGET} — CSS mới thuộc về component/thẻ Bootstrap` }]
-        : [];
-    },
-  },
-
-  {
     id: 'no-new-stylesheet',
     why: 'không có file CSS/JS tự viết mới ngoài theme.css/app.js (AC-1)',
     run(root) {
-      const allowed = new Set(['app.css', 'theme.css', 'app.js', 'htmx.min.js']);
       const dir = join(root, 'src/static');
       return readdirSync(dir)
         .filter((name) => {
           const full = join(dir, name);
           if (!statSync(full).isFile()) return false;
           if (!/\.(?:css|js)$/.test(name)) return false;
-          return !allowed.has(name);
+          return !OWN_ASSETS.has(name);
         })
         .map((name) => ({
           file: `src/static/${name}`,
@@ -207,7 +202,7 @@ export const RULES = [
           errors.push({ file, detail: 'href/src trỏ ra ngoài origin' });
         }
       }
-      for (const file of ['src/static/theme.css', 'src/static/app.css', 'src/static/app.js']) {
+      for (const file of ['src/static/theme.css', 'src/static/app.js']) {
         if (OFF_ORIGIN_CSS_RE.test(readFileSync(join(root, file), 'utf8'))) {
           errors.push({ file, detail: 'url()/@import trỏ ra ngoài origin' });
         }
@@ -233,13 +228,13 @@ export const RULES = [
       const base = 'src/static/vendor';
       for (const [name, hash] of pinned) {
         const target = slash(new URL(name, `file:///${base}/`).pathname).replace(/^\//, '');
-        try {
-          const actual = sha256(join(root, target));
-          if (actual !== hash) {
-            errors.push({ file: target, detail: `sha256 ${actual} ≠ README ${hash}` });
-          }
-        } catch {
+        if (!exists(join(root, target))) {
           errors.push({ file: target, detail: 'README ghi hash nhưng file không tồn tại' });
+          continue;
+        }
+        const actual = sha256(join(root, target));
+        if (actual !== hash) {
+          errors.push({ file: target, detail: `sha256 ${actual} ≠ README ${hash}` });
         }
       }
       for (const file of VENDORED) {
@@ -267,58 +262,46 @@ export const RULES = [
 
   {
     id: 'asset-load-order',
-    why: 'base.html load app.css → Bootstrap → theme.css; htmx → bundle → app.js',
+    why: 'base.html load Bootstrap → theme.css; htmx → bundle → app.js',
     run(root) {
       const file = 'src/templates/base.html';
       const source = readFileSync(join(root, file), 'utf8');
-      const order = [
-        '/static/app.css',
-        '/static/vendor/bootstrap.min.css',
-        '/static/theme.css',
-      ];
       const errors = [];
-      let cursor = -1;
-      for (const needle of order) {
-        const at = source.indexOf(needle);
-        if (at < 0) {
-          errors.push({ file, detail: `thiếu ${needle}` });
-        } else if (at < cursor) {
-          errors.push({ file, detail: `${needle} sai thứ tự (legacy → Bootstrap → theme)` });
-        } else {
-          cursor = at;
+      const ordered = (needles) => {
+        let cursor = -1;
+        for (const needle of needles) {
+          const at = source.indexOf(needle);
+          if (at < 0) {
+            errors.push({ file, detail: `thiếu ${needle}` });
+          } else if (at < cursor) {
+            errors.push({ file, detail: `${needle} sai thứ tự` });
+          } else {
+            cursor = at;
+          }
         }
-      }
-      const scripts = ['/static/htmx.min.js', '/static/vendor/bootstrap.bundle.min.js', '/static/app.js'];
-      cursor = -1;
-      for (const needle of scripts) {
-        const at = source.indexOf(needle);
-        if (at < 0) {
-          errors.push({ file, detail: `thiếu ${needle}` });
-        } else if (at < cursor) {
-          errors.push({ file, detail: `${needle} sai thứ tự (htmx → bundle → app.js)` });
-        } else {
-          cursor = at;
-        }
-      }
+      };
+      ordered(['/static/vendor/bootstrap.min.css', '/static/theme.css']);
+      ordered([
+        '/static/htmx.min.js',
+        '/static/vendor/bootstrap.bundle.min.js',
+        '/static/app.js',
+      ]);
       return errors;
     },
   },
 
   {
     id: 'classes-have-rules',
-    why: 'mọi class tĩnh trong template phải có rule ở Bootstrap hoặc app.css (AC-1)',
+    why: 'mọi class tĩnh trong template đã migrate phải có rule ở Bootstrap (AC-1)',
     run(root) {
       const script = join(root, 'scripts/ci/class-rules.mjs');
       const css = [];
-      for (const candidate of ['src/static/app.css', 'src/static/vendor/bootstrap.min.css']) {
-        try {
-          readFileSync(join(root, candidate));
-          css.push('--css', candidate);
-        } catch {
-          // A fixture tree may ship only one of them; the rule still holds.
-        }
+      for (const candidate of ['src/static/vendor/bootstrap.min.css', 'src/static/theme.css']) {
+        if (exists(join(root, candidate))) css.push('--css', candidate);
       }
-      const result = spawnSync(process.execPath, [script, ...css, ...templatesOf(root)], {
+      const templates = templatesOf(root).filter((file) => !LEGACY_UNSTYLED.has(file));
+      if (templates.length === 0) return [];
+      const result = spawnSync(process.execPath, [script, ...css, ...templates], {
         cwd: root,
         encoding: 'utf8',
       });
@@ -333,6 +316,19 @@ export const RULES = [
           detail: output || `class-rules.mjs thoát với mã ${result.status}`,
         },
       ];
+    },
+  },
+
+  {
+    id: 'legacy-list-is-real',
+    why: 'mỗi màn legacy còn trong danh sách phải thật sự còn (danh sách chỉ được ngắn đi)',
+    run(root) {
+      return [...LEGACY_UNSTYLED]
+        .filter((file) => !exists(join(root, file)))
+        .map((file) => ({
+          file,
+          detail: 'liệt kê là legacy nhưng không còn tồn tại — xoá khỏi danh sách',
+        }));
     },
   },
 ];

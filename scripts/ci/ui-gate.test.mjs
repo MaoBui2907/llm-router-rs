@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { LEGACY_INLINE_HANDLERS, runGate } from './ui-gate.mjs';
+import { LEGACY_UNSTYLED, RULES, THEME_CSS_LINE_BUDGET, runGate } from './ui-gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const roots = [];
@@ -31,7 +31,6 @@ function write(root, file, body) {
 
 const BASE_HTML = `<!doctype html>
 <html><head>
-  <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/static/theme.css">
 </head><body>
@@ -48,29 +47,25 @@ function fixture() {
   roots.push(root);
 
   write(root, 'src/templates/base.html', BASE_HTML);
-  write(root, 'src/templates/dashboard.html', '{% extends "base.html" %}{% block content %}<div class="card"></div>{% endblock %}');
+  write(
+    root,
+    'src/templates/dashboard.html',
+    '{% extends "base.html" %}{% block content %}<div class="card"></div>{% endblock %}',
+  );
 
-  // Legacy screens: exactly as many inline handlers as the gate's list expects,
-  // so the baseline passes and a "grew by one" test has something to grow.
-  for (const [file, count] of LEGACY_INLINE_HANDLERS) {
-    write(root, file, `${'<button onclick="go()">x</button>'.repeat(count)}\n`);
-  }
+  // Legacy screens still on the old class names: they exist and are listed, which
+  // is all `legacy-list-is-real` asks. Their classes are not resolved yet.
+  for (const file of LEGACY_UNSTYLED) write(root, file, '<div class="card"></div>\n');
 
-  write(root, 'src/static/app.css', '.card { display: flex; }\n');
   write(root, 'src/static/theme.css', ':root {\n  --bs-body-bg: #fff;\n}\n');
   write(root, 'src/static/app.js', 'export {};\n');
   write(root, 'src/static/htmx.min.js', 'var htmx = 1;\n');
-  write(
-    root,
-    'src/static/vendor/bootstrap.min.css',
-    '.container { width: 100%; }\n.card { }\n',
-  );
+  write(root, 'src/static/vendor/bootstrap.min.css', '.container { width: 100%; }\n.card { }\n');
   write(root, 'src/static/vendor/bootstrap.bundle.min.js', '/*! Bootstrap v5.3.3 — MIT */\n');
 
   // README pins the three vendored files by hash; produced the same way the real
   // README is, so the fixture exercises the real comparison.
-  const hash = (file) =>
-    createHash('sha256').update(readFileSync(join(root, file))).digest('hex');
+  const hash = (file) => createHash('sha256').update(readFileSync(join(root, file))).digest('hex');
   write(
     root,
     'src/static/vendor/README.md',
@@ -103,6 +98,7 @@ test('fixture sạch: mọi rule pass', () => {
   const result = runGate(fixture());
   assert.deepEqual(result.errors, []);
   assert.equal(result.ok, true);
+  assert.equal(result.checks, RULES.length);
   assert.equal(result.checks, 10);
 });
 
@@ -118,18 +114,27 @@ test('inline style= bị chặn', () => {
   assert.ok(failing(runGate(root)).includes('no-inline-handlers'));
 });
 
-test('màn legacy thêm handler mới → no-inline-handlers', () => {
+// The rebuild's whole point is that the behaviour moved out of the markup, so a
+// legacy screen may not keep *any* handler either — there is no budget to grow
+// into any more (HYP-417 removed the 11 that `LEGACY_INLINE_HANDLERS` counted).
+test('màn legacy cũng không được có handler → no-inline-handlers', () => {
   const root = fixture();
-  const [file, count] = [...LEGACY_INLINE_HANDLERS][0];
-  write(root, file, `${'<button onclick="go()">x</button>'.repeat(count + 1)}\n`);
+  const file = [...LEGACY_UNSTYLED][0];
+  write(root, file, '<button onclick="go()">x</button>\n');
   assert.ok(failing(runGate(root)).includes('no-inline-handlers'));
 });
 
 test('danh sách legacy trỏ vào file không tồn tại → legacy-list-is-real', () => {
   const root = fixture();
-  const [file] = [...LEGACY_INLINE_HANDLERS][0];
+  const file = [...LEGACY_UNSTYLED][0];
   rmSync(join(root, file));
   assert.ok(failing(runGate(root)).includes('legacy-list-is-real'));
+});
+
+test('app.css quay lại → no-legacy-stylesheet', () => {
+  const root = fixture();
+  write(root, 'src/static/app.css', '.card { display: flex; }\n');
+  assert.ok(failing(runGate(root)).includes('no-legacy-stylesheet'));
 });
 
 test('theme.css có selector ngoài :root → theme-css-is-tokens', () => {
@@ -144,10 +149,11 @@ test('theme.css dùng !important → theme-css-is-tokens', () => {
   assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
 });
 
-test('app.css phình quá ngân sách → app-css-is-frozen', () => {
+test('theme.css vượt ngân sách dòng → theme-css-is-tokens', () => {
   const root = fixture();
-  write(root, 'src/static/app.css', '.card{ }\n'.repeat(3000));
-  assert.ok(failing(runGate(root)).includes('app-css-is-frozen'));
+  const filler = `:root {\n${'  /* pad */\n'.repeat(THEME_CSS_LINE_BUDGET)}\n}\n`;
+  write(root, 'src/static/theme.css', filler);
+  assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
 });
 
 test('stylesheet tự viết mới → no-new-stylesheet', () => {
@@ -158,13 +164,32 @@ test('stylesheet tự viết mới → no-new-stylesheet', () => {
 
 test('asset trỏ ra ngoài origin → no-off-origin-assets', () => {
   const root = fixture();
-  write(root, 'src/templates/base.html', BASE_HTML.replace('/static/theme.css', 'https://cdn.example/theme.css'));
+  write(
+    root,
+    'src/templates/base.html',
+    BASE_HTML.replace('/static/theme.css', 'https://cdn.example/theme.css'),
+  );
   assert.ok(failing(runGate(root)).includes('no-off-origin-assets'));
 });
 
 test('file vendor bị sửa tay → vendored-bytes-pinned', () => {
   const root = fixture();
-  write(root, 'src/static/vendor/bootstrap.min.css', '.container { width: 100%; }\n.card { color: red; }\n');
+  write(
+    root,
+    'src/static/vendor/bootstrap.min.css',
+    '.container { width: 100%; }\n.card { color: red; }\n',
+  );
+  assert.ok(failing(runGate(root)).includes('vendored-bytes-pinned'));
+});
+
+test('file vendor chưa pin hash → vendored-bytes-pinned', () => {
+  const root = fixture();
+  const readme = join(root, 'src/static/vendor/README.md');
+  const lines = readFileSync(readme, 'utf8').split('\n');
+  writeFileSync(
+    readme,
+    lines.filter((line) => !line.includes('bootstrap.bundle.min.js')).join('\n'),
+  );
   assert.ok(failing(runGate(root)).includes('vendored-bytes-pinned'));
 });
 
@@ -180,14 +205,14 @@ test('sai thứ tự load asset → asset-load-order', () => {
     root,
     'src/templates/base.html',
     BASE_HTML.replace(
-      '  <link rel="stylesheet" href="/static/app.css">\n  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">',
-      '  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">\n  <link rel="stylesheet" href="/static/app.css">',
+      '  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">\n  <link rel="stylesheet" href="/static/theme.css">',
+      '  <link rel="stylesheet" href="/static/theme.css">\n  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">',
     ),
   );
   assert.ok(failing(runGate(root)).includes('asset-load-order'));
 });
 
-test('class không có rule ở Bootstrap/app.css → classes-have-rules', () => {
+test('class không có rule ở Bootstrap/theme.css → classes-have-rules', () => {
   const root = fixture();
   write(root, 'src/templates/dashboard.html', '<div class="card khong-ton-tai"></div>\n');
   assert.ok(failing(runGate(root)).includes('classes-have-rules'));

@@ -24,7 +24,10 @@
   // Two entry points, one dialog:
   //   * a plain form with `data-confirm` → intercept `submit`; on accept, submit;
   //   * a button with `data-confirm` + `hx-post` → intercept `click`; on accept,
-  //     fire the custom `confirmed` event the button declares in `hx-trigger`.
+  //     fire the custom `confirmed` event the button declares in `hx-trigger`;
+  //   * a submit button with `data-confirm` + `formaction` (the target rows of a
+  //     single form post to different URLs) → confirm, then let that exact
+  //     submitter go through, keeping its `formaction`/`name`/`value`.
   // Either way `window.confirm()` never runs, so the page keeps its scroll, its
   // focus and its state behind the overlay.
   document.addEventListener('submit', function (event) {
@@ -51,10 +54,25 @@
   document.addEventListener('click', function (event) {
     var elt = event.target.closest('[data-confirm]');
     if (!elt || elt.tagName === 'FORM') return;     // forms go through submit
-    if (!elt.hasAttribute('hx-post')) return;
+    if (elt.dataset.confirmed === '1') {            // second pass: let it go
+      delete elt.dataset.confirmed;
+      return;
+    }
     event.preventDefault();
     askConfirm(elt.getAttribute('data-confirm'), function () {
-      window.htmx.trigger(elt, 'confirmed');
+      if (elt.hasAttribute('hx-post')) {
+        window.htmx.trigger(elt, 'confirmed');
+        return;
+      }
+      if (elt.form) {
+        // `requestSubmit(elt)` keeps the clicked button as the submitter, so the
+        // action really is that button's `formaction` — and the form's own
+        // submit listener runs, which is what a plain browser click would do.
+        elt.form.requestSubmit(elt);
+        return;
+      }
+      elt.dataset.confirmed = '1';
+      elt.click();
     });
   });
 
@@ -130,5 +148,55 @@
     // Content is in place first, then the modal opens: opening before the swap
     // is what made the dialog flicker in the old UI.
     window.bootstrap.Modal.getOrCreateInstance(dialog).show();
+  });
+
+  /* ------------------------- 4. legacy screens, behaviour moved out of markup */
+  // Stage 2's gate (`ui-gate.mjs`) allows **zero** `on*=` attributes in any
+  // template, including the screens stages 3 and 4 have not rebuilt yet. Their
+  // behaviour did not disappear — it moved here, behind one `data-*` attribute
+  // each, so the markup describes *what* and this file decides *how*.
+
+  // `data-fill="#field"` — copy the element's `data-model` into that field
+  // (click a suggested upstream model to use it).
+  document.addEventListener('click', function (event) {
+    var elt = event.target.closest('[data-fill]');
+    if (!elt) return;
+    var field = document.querySelector(elt.getAttribute('data-fill'));
+    if (!field) return;
+    event.preventDefault();
+    field.value = elt.getAttribute('data-model') || elt.getAttribute('data-fill-value') || '';
+    field.focus();
+  });
+
+  // `data-navigate="/providers/new?preset="` — a <select> whose value is the
+  // navigation. A `change` listener keeps the old behaviour exactly.
+  document.addEventListener('change', function (event) {
+    var elt = event.target;
+    if (!elt.matches || !elt.matches('[data-navigate]')) return;
+    window.location = elt.getAttribute('data-navigate') + encodeURIComponent(elt.value);
+  });
+
+  // `data-suggest-url="/providers/{id}/models?pick=1"` — fetch a provider's model
+  // list into `data-suggest-target`, using the id currently in `data-suggest-from`.
+  // `{id}` is substituted here because htmx cannot interpolate a request path.
+  document.addEventListener('click', function (event) {
+    var elt = event.target.closest('[data-suggest-url]');
+    if (!elt) return;
+    var source = document.querySelector(elt.getAttribute('data-suggest-from'));
+    var target = elt.getAttribute('data-suggest-target');
+    if (!source || !source.value || !target) return;
+    event.preventDefault();
+    var url = elt
+      .getAttribute('data-suggest-url')
+      .replace('{id}', encodeURIComponent(source.value));
+    window.htmx.ajax('GET', url, { target: target, swap: 'innerHTML' });
+  });
+
+  // `dialog[data-close-on-backdrop]` — a click on the backdrop (the dialog box
+  // itself, not its content) closes it.
+  document.addEventListener('click', function (event) {
+    if (event.target.matches && event.target.matches('dialog[data-close-on-backdrop]')) {
+      event.target.close();
+    }
   });
 })();

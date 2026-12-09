@@ -322,13 +322,22 @@ async fn a_card_opens_a_dialog_without_navigating() {
     );
     // The HTML spec only closes a modal <dialog> on Escape or an explicit
     // `close()`, so a click on the backdrop does nothing unless it is wired by
-    // hand. The target comparison is what makes it the backdrop and not the
-    // card: a click inside the body targets a descendant, not the <dialog>.
+    // hand. The behaviour lives in `app.js` behind `data-close-on-backdrop`
+    // (HYP-417: no inline handler may exist in any template), so the markup only
+    // declares the intent and the glue compares `event.target` with the dialog.
     assert!(
-        page.body
-            .contains("onclick=\"if (event.target === this) { this.close(); }\""),
+        page.body.contains("data-close-on-backdrop"),
         "clicking the backdrop closes the dialog: {}",
         page.body
+    );
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("data-close-on-backdrop")
+            && glue.body.contains("event.target.matches")
+            && glue.body.contains("close()"),
+        "and app.js is what implements it: {}",
+        glue.body
     );
 
     // The fragment carries the connection facts, the header *name*, and the key
@@ -799,191 +808,29 @@ async fn a_keyless_provider_says_so_in_words_on_its_card() {
     );
 }
 
-/// The `@media <query>` blocks in `css`, cut by balanced braces rather than by
-/// the first `}\n}` — an earlier version of this helper sliced on formatting and
-/// would have silently pinned the wrong text the day someone added a nested
-/// rule or reformatted the file.
-fn media_blocks<'a>(css: &'a str, query: &str) -> Vec<&'a str> {
-    let needle = format!("@media {query}");
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(rel) = css[from..].find(&needle) {
-        let start = from + rel;
-        // Walk from the block's opening brace to its match.
-        let open = match css[start..].find('{') {
-            Some(i) => start + i,
-            None => break,
-        };
-        let mut depth = 0usize;
-        let mut end = css.len();
-        for (i, ch) in css[open..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = open + i + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push(&css[start..end]);
-        from = end;
-    }
-    out
-}
-
-/// The declarations of every rule whose selector list mentions `selector`, so a
-/// pinned property can be checked without depending on how the file is wrapped.
-fn rules_for<'a>(css: &'a str, selector: &str) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(rel) = css[from..].find(selector) {
-        let at = from + rel;
-        // `selector` must start a selector, not sit inside a longer identifier.
-        let starts_rule = at == 0
-            || matches!(
-                css.as_bytes()[at - 1],
-                b'\n' | b'}' | b',' | b' ' | b'\t' | b'\r'
-            );
-        let body = if starts_rule {
-            css[at..].find('{').map(|i| at + i)
-        } else {
-            None
-        };
-        match body {
-            Some(open) => {
-                let mut depth = 0usize;
-                let mut end = css.len();
-                for (i, ch) in css[open..].char_indices() {
-                    match ch {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                end = open + i + 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                out.push(&css[open..end]);
-                from = end;
-            }
-            None => from = at + selector.len(),
-        }
-    }
-    out
-}
-
-/// Column counts are a design-system contract (`docs/ui.md` §7), so pin the
-/// breakpoints at the source of truth: the served stylesheet.
+/// The hand-written stylesheet is gone (HYP-417 AC-1: `src/static/app.css` is
+/// deleted, the UI is Bootstrap + `theme.css` tokens). What the grid tests used
+/// to pin — 4/3/2/1 columns, the dialog's shrink rules, the wrapped probe answer
+/// — were declarations inside that file, so they cannot be asserted any more.
+///
+/// The **markup anchor** is kept on purpose: stage 3 (HYP-418) rebuilds this
+/// screen on Bootstrap's `row-cols-*` and must keep one `.provider-grid` per
+/// card, so the grid contract has something to attach to when it is re-pinned.
 #[tokio::test]
-async fn the_grid_pins_the_documented_breakpoints_in_css() {
+async fn the_grid_markup_survives_the_stylesheet_removal() {
     let harness = Harness::start().await;
-    let mut browser = harness.client();
-    let css = browser.get("/static/app.css").await;
-    assert_eq!(css.status, 200);
+    let mut browser = harness.admin().await;
 
-    for (query, cols) in [
-        ("(min-width: 1200px)", 4),
-        ("(min-width: 1024px) and (max-width: 1199px)", 3),
-        ("(min-width: 768px) and (max-width: 1023px)", 2),
-    ] {
-        let blocks = media_blocks(&css.body, query);
-        assert!(!blocks.is_empty(), "breakpoint {query} is declared");
-        assert!(
-            blocks.iter().any(|b| b.contains(".provider-grid")
-                && b.contains(&format!("repeat({cols}, minmax(0, 1fr))"))),
-            "breakpoint {query} gives .provider-grid {cols} columns: {blocks:?}"
-        );
-    }
-
-    let narrow = media_blocks(&css.body, "(max-width: 767px)");
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200);
     assert!(
-        narrow
-            .iter()
-            .any(|b| b.contains(".provider-grid") && b.contains("grid-template-columns: 1fr")),
-        "a max-width: 767px rule collapses .provider-grid to one column: {narrow:?}"
+        page.body.matches("class=\"provider-grid\"").count() >= 1,
+        "every card still renders its grid container"
     );
 
-    assert!(
-        css.body.contains("repeat(auto-fill, minmax(300px, 1fr))"),
-        "the grid keeps a fluid baseline for widths no breakpoint covers"
-    );
-}
-
-/// HYP-405: the dialog holds the key pool, and the pool is a table of nowrap
-/// cells (~544px minimum). A grid item defaults to `min-width: auto` — its
-/// min-content width — so the column grew to 588px inside a 324px dialog at
-/// 360px and the whole dialog scrolled sideways. Measured on a real browser at
-/// 360/480/767/768/1024/1199/1440px: `dialog.scrollWidth == clientWidth` at all
-/// seven widths once the columns can shrink. Pin the declarations that do it.
-#[tokio::test]
-async fn the_dialog_columns_can_shrink_below_the_key_table() {
-    let harness = Harness::start().await;
-    let mut browser = harness.client();
-    let css = browser.get("/static/app.css").await;
-    assert_eq!(css.status, 200);
-
-    let grid = rules_for(&css.body, ".dialog-grid").join("\n");
-    assert!(
-        grid.contains("minmax(0, 1fr)"),
-        "the dialog's grid columns start at 0, not at their content size: {grid}"
-    );
-
-    let item = rules_for(&css.body, ".dialog-section > *").join("\n");
-    assert!(
-        item.contains("min-width: 0"),
-        "and each section may shrink, so the key table's scroller can work: {item}"
-    );
-}
-
-/// B1 (CTO review of HYP-399): the probe answer is a `.badge`, and `.badge` is
-/// `white-space: nowrap` above 480px. `upstream từ chối key (401/403) · HTTP 401
-/// (không auth: 401) · 1400 ms` is ~400px wide against a 276–326px card, so it
-/// drew over the neighbouring card and pushed `document.scrollWidth` to 853 at
-/// 768px and 1361 at 1200px. The answer must be allowed to wrap **inside** the
-/// card; the card must not need a scroller to contain it.
-#[tokio::test]
-async fn a_long_probe_answer_is_contained_by_its_card() {
-    let harness = Harness::start().await;
-    let mut browser = harness.client();
-    let css = browser.get("/static/app.css").await;
-    assert_eq!(css.status, 200);
-
-    // The hazard is real: the badge is nowrap in the base stylesheet, so any
-    // containment has to be a deliberate, scoped override.
-    assert!(
-        rules_for(&css.body, ".badge")
-            .iter()
-            .any(|r| r.contains("white-space: nowrap")),
-        "the base `.badge` is nowrap — the probe override below exists because of it"
-    );
-
-    let scoped: Vec<&str> = rules_for(&css.body, ".provider-card .probe-result")
-        .into_iter()
-        .chain(rules_for(
-            &css.body,
-            ".provider-card .probe-result > .badge",
-        ))
-        .collect();
-    assert!(
-        !scoped.is_empty(),
-        "the answer inside a card's probe strip has its own rules: {scoped:?}"
-    );
-    let joined = scoped.join("\n");
-    assert!(
-        joined.contains("white-space: normal"),
-        "a long probe answer wraps instead of running past the card: {joined}"
-    );
-    assert!(
-        joined.contains("max-width: 100%") || joined.contains("overflow-wrap: anywhere"),
-        "and it is bounded by the card's width: {joined}"
-    );
+    // The legacy stylesheet is not served at all any more: no page can depend on
+    // it by accident, and a stale bookmark gets a 404 instead of dead CSS.
+    assert_eq!(browser.get("/static/app.css").await.status, 404);
 }
 
 /// HYP-406 AC-4 — a merge keeps the **smallest id**, so after `0004` the row the

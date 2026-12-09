@@ -85,13 +85,13 @@
         <td>
           <div class="cell-actions">
             <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/rotate"
-                  onsubmit="return confirm('Rotate key {{ k.row.label }}? Secret cũ mất hiệu lực ngay.');">
+                  data-confirm="Rotate key {{ k.row.label }}? Secret cũ mất hiệu lực ngay.">
               <input type="hidden" name="_csrf" value="{{ base.csrf }}">
               <button class="tiny secondary" type="submit">Rotate</button>
             </form>
             {% if k.row.revoked_at.is_none() %}
             <form class="inline-form" method="post" action="/keys/{{ k.row.id }}/revoke"
-                  onsubmit="return confirm('Thu hồi key {{ k.row.label }}? Client dùng key này sẽ nhận 401 ngay.');">
+                  data-confirm="Thu hồi key {{ k.row.label }}? Client dùng key này sẽ nhận 401 ngay.">
               <input type="hidden" name="_csrf" value="{{ base.csrf }}">
               <button class="tiny danger" type="submit">Thu hồi</button>
             </form>

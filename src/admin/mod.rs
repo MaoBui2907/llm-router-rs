@@ -725,17 +725,12 @@ async fn logout(
 /// stay read-only (`§8.1`). Only the known front-end files are reachable: no path
 /// traversal surface, and nothing outside this match can be served.
 ///
-/// `app.css` is the **legacy** stylesheet: the screens stage 3–4 have not rebuilt
-/// yet still render their old classes. It is loaded *before* Bootstrap in
-/// `base.html` and is removed by the stage that migrates the last screen
-/// (`scripts/ci/ui-gate.mjs` keeps it from growing in the meantime).
+/// `app.css` was the **legacy** stylesheet. It is deleted (HYP-417 AC-1): the
+/// rebuild ships Bootstrap + `theme.css` tokens only, and this match no longer
+/// has an `app.css` arm, so `/static/app.css` is a 404 instead of dead CSS.
 async fn static_file(Path(path): Path<String>) -> Response {
     let path = path.trim_start_matches('/');
     let (body, content_type): (&[u8], &str) = match path {
-        "app.css" => (
-            include_str!("../static/app.css").as_bytes(),
-            "text/css; charset=utf-8",
-        ),
         "theme.css" => (
             include_str!("../static/theme.css").as_bytes(),
             "text/css; charset=utf-8",

@@ -122,7 +122,7 @@
     </div>
     <div class="form-actions">
       <button type="button" class="button tiny secondary"
-              onclick="var p=document.getElementById('provider_id').value;if(!p){return;}htmx.ajax('GET','/providers/'+encodeURIComponent(p)+'/models?pick=1',{target:'#model-suggestions',swap:'innerHTML'})">
+              data-suggest-from="#provider_id" data-suggest-url="/providers/{id}/models?pick=1" data-suggest-target="#model-suggestions">
         Lấy model gợi ý từ provider
       </button>
       <span class="hint">Liệt kê model mà router gọi được qua <code>/chat/completions</code>, kèm context,
@@ -312,7 +312,7 @@
           </button>
           <button class="tiny danger" type="submit" formnovalidate
                   formaction="/models/{{ alias_id }}/targets/{{ t.row.id }}/archive"
-                  onclick="return confirm('Archive target này? Alias sẽ không gọi tới nó nữa; lịch sử usage vẫn giữ.');">
+                  data-confirm="Archive target này? Alias sẽ không gọi tới nó nữa; lịch sử usage vẫn giữ.">
             Xoá
           </button>
         </div>

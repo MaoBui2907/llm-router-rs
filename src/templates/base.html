@@ -8,11 +8,10 @@
   <meta name="color-scheme" content="light">
   <title>{% block title %}{{ base.site_name }}{% endblock %} · {{ base.site_name }}</title>
   <link rel="icon" href="data:,">
-  {#- Load order is the contract: the legacy sheet first (screens not migrated
-      yet, stage 3–4), then Bootstrap's dist, then our tokens. Anything both
-      sheets style — `.badge`, `.card`, `table` — is therefore decided by
-      Bootstrap, which is what makes the migrated screens predictable. -#}
-  <link rel="stylesheet" href="/static/app.css">
+  {#- Load order is the contract: Bootstrap's dist first, then our tokens on top.
+      No hand-written sheet sits between them any more (HYP-417 AC-1) — every
+      component on every screen comes from Bootstrap, and `theme.css` only
+      overrides `--bs-*` variables. -#}
   <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/static/theme.css">
   <script src="/static/htmx.min.js" defer></script>

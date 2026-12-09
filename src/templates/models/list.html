@@ -86,7 +86,7 @@
               <button class="tiny secondary" type="submit">{% if a.enabled() %}Tắt{% else %}Bật{% endif %}</button>
             </form>
             <form class="inline-form" method="post" action="/models/{{ a.id }}/archive"
-                  onsubmit="return confirm('Archive alias {{ a.alias }}?');">
+                  data-confirm="Archive alias {{ a.alias }}?">
               <input type="hidden" name="_csrf" value="{{ base.csrf }}">
               <button class="tiny danger" type="submit">Archive</button>
             </form>
