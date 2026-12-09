@@ -1,0 +1,124 @@
+{#- `/providers` grid — the swap target of every action taken on a card.
+
+    Rendered twice: `{% include %}`d by `providers/list.html`, and on its own as
+    the answer to `POST /providers/{id}/toggle`, `POST /providers/{id}/archive`
+    and `POST /providers/preset/{slug}/enable`. That is why it has no `extends`
+    and no page chrome: an htmx answer swaps it over `#providers-grid`
+    (`innerHTML`… actually `outerHTML`, so the root element carries the id).
+
+    The card set is the fixed preset grid (HYP-405): one card per preset, whether
+    or not a row exists yet. Every control here is a Bootstrap component; the
+    behaviour lives in `hx-*` attributes and `app.js`, never in `on*=`.
+
+    Hard rule: no secret can reach this fragment. `ProviderCard` has no
+    ciphertext and no plaintext field; the only key-shaped things are the pool
+    *size* and the header *names*.
+-#}
+{% import "macros.html" as ui %}
+{% import "providers/icons.html" as icons %}
+<ul class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 list-unstyled mb-0" id="providers-grid"
+    data-preset-count="{{ preset_count }}">
+  {% for card in cards %}
+  <li class="col" data-provider-card="{{ card.slug }}"
+      data-state="{% if !card.configured %}unconfigured{% else if card.enabled %}on{% else %}off{% endif %}">
+    <div class="card h-100 shadow-sm">
+      <div class="card-header bg-white d-flex align-items-center gap-2">
+        {% call icons::provider_icon(card.slug) %}
+        <div class="flex-grow-1">
+          <div class="fw-semibold lh-sm">{{ card.display_name }}</div>
+          <div class="font-monospace small text-body-secondary">{{ card.slug }}</div>
+        </div>
+        {#- The switch is a real form post (`action=` keeps working with htmx
+            off) that htmx intercepts and swaps the whole grid back. No page
+            reload, no scroll jump, no lost focus: the swapped button carries the
+            same `data-focus-id`, so `app.js` puts focus back on it. -#}
+        <form class="d-flex align-items-center gap-2" method="post" action="{{ card.toggle_action }}"
+              hx-post="{{ card.toggle_action }}" hx-target="#providers-grid" hx-swap="outerHTML"
+              hx-push-url="false">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+          <button class="btn btn-sm {% if card.enabled %}btn-success{% else %}btn-outline-secondary{% endif %}"
+                  type="submit"
+                  aria-pressed="{% if card.enabled %}true{% else %}false{% endif %}"
+                  aria-label="Bật/tắt provider {{ card.slug }}"
+                  data-focus-id="toggle-{{ card.slug }}">
+            {% if card.enabled %}bật{% else %}tắt{% endif %}
+          </button>
+        </form>
+      </div>
+
+      <div class="card-body d-flex flex-column gap-3">
+        <p class="font-monospace small text-body-secondary text-break mb-0">{{ card.base_url }}</p>
+
+        <dl class="row row-cols-2 g-2 small mb-0">
+          <div class="col">
+            <dt class="fw-normal text-body-secondary mb-0">Key upstream</dt>
+            <dd class="mb-0 font-monospace text-break">{{ card.key_summary() }}
+              <span class="d-block text-body-secondary">{{ card.auth_label }}</span>
+            </dd>
+          </div>
+          <div class="col">
+            <dt class="fw-normal text-body-secondary mb-0">Mặt phẳng</dt>
+            {#- HYP-412: capability is a badge on the one card, never a second
+                card. `data-capability` is the machine-readable twin. -#}
+            <dd class="mb-0 font-monospace" data-capability="{{ card.capability_slug() }}">{{ card.capability_label() }}</dd>
+          </div>
+          <div class="col">
+            <dt class="fw-normal text-body-secondary mb-0">Alias đang bật</dt>
+            <dd class="mb-0 font-monospace">{{ card.live_aliases }}</dd>
+          </div>
+          <div class="col">
+            <dt class="fw-normal text-body-secondary mb-0">Header phụ</dt>
+            <dd class="mb-0 font-monospace text-break">{{ card.header_names }}</dd>
+          </div>
+        </dl>
+
+        <div class="mt-auto d-flex flex-wrap align-items-center gap-2">
+          {% if !card.configured %}
+            {% call ui::badge("secondary", "chưa cấu hình") %}
+          {% else if card.enabled %}
+            {% call ui::enabled_badge(true) %}
+          {% else %}
+            {% call ui::enabled_badge(false) %}
+          {% endif %}
+          {% if !card.updated_display.is_empty() %}
+            <span class="font-monospace small text-body-secondary ms-auto">cập nhật {{ card.updated_display }}</span>
+          {% endif %}
+        </div>
+
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          {#- One anchor does both jobs: without JavaScript it is the full
+              configuration page, with htmx it fetches the dialog fragment into
+              the page's single modal (`#provider-dialog-body`). -#}
+          <a class="btn btn-sm btn-primary" href="{{ card.fallback_url }}"
+             hx-get="{{ card.dialog_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
+             hx-push-url="false" data-focus-id="open-{{ card.slug }}">Cấu hình</a>
+          {% if card.has_probe() %}
+            <button class="btn btn-sm btn-outline-secondary" type="button"
+                    hx-post="/providers/{{ card.probe_id() }}/test"
+                    hx-vals='{"_csrf":"{{ base.csrf }}"}'
+                    hx-target="#probe-{{ card.probe_id() }}"
+                    hx-swap="innerHTML">Test kết nối</button>
+            <form class="d-inline" method="post" action="/providers/{{ card.probe_id() }}/archive"
+                  hx-post="/providers/{{ card.probe_id() }}/archive"
+                  hx-target="#providers-grid" hx-swap="outerHTML"
+                  hx-trigger="confirmed"
+                  data-confirm="Archive provider {{ card.slug }}? Alias đang trỏ tới nó phải được archive trước.">
+              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">Archive</button>
+            </form>
+          {% else %}
+            <span class="small text-body-secondary">bật toggle để tạo kết nối</span>
+          {% endif %}
+        </div>
+
+        {#- The probe answer can be a whole sentence, so it owns a full-width
+            strip under the actions, never a table cell. `data-model-count`
+            arrives inside this target. -#}
+        {% if card.has_probe() %}
+          <div id="probe-{{ card.probe_id() }}" class="small text-body-secondary text-break" role="status"></div>
+        {% endif %}
+      </div>
+    </div>
+  </li>
+  {% endfor %}
+</ul>

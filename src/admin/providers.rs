@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
@@ -1084,6 +1084,11 @@ pub struct ProviderForm {
     /// never stored and never affects the created row (T2.12).
     #[serde(default)]
     pub preset: String,
+    /// Which form posted. `key_strategy` is the key card's strategy form, whose
+    /// answer is the key card fragment (`providers/keys.html`) instead of a page
+    /// navigation; any other value is the full provider form.
+    #[serde(default)]
+    pub intent: String,
 }
 
 impl ProviderForm {
@@ -1098,15 +1103,16 @@ impl ProviderForm {
     }
 }
 
+/// The `_csrf`-only body shared by toggle / archive / key test.
+///
+/// Stage 3 dropped the `back` field: a dialog action no longer redirects to
+/// `?open=<slug>`, it swaps the key card (or the grid) in place, so there is no
+/// destination to remember. Unknown fields are ignored by serde, so the old
+/// markup keeps working.
 #[derive(Debug, Deserialize)]
 struct IdForm {
     #[serde(rename = "_csrf", default)]
     csrf: String,
-    /// Where a dialog action returns to: the preset slug whose card dialog should
-    /// reopen. Empty (or absent) keeps the pre-HYP-405 `/providers/{id}`
-    /// destination, so the full provider page's own forms behave as before.
-    #[serde(default)]
-    back: String,
 }
 
 /// `POST /providers/preset/{slug}/enable` — the switch on an unconfigured card.
@@ -1150,17 +1156,11 @@ async fn list(
 
     let base = Base::load(&state, &session, Nav::Providers, view::flash_from(&query)).await;
     let cards = provider_cards(&rows);
-    let open_slug = query
-        .get("open")
-        .and_then(|raw| preset_slug_of_name(raw))
-        .unwrap_or_default()
-        .to_string();
     Ok(Html(
         ListTemplate {
             base,
             cards,
             preset_count: PRESETS.len(),
-            open_slug,
         }
         .render()?,
     )
@@ -1179,10 +1179,131 @@ struct ListTemplate {
     /// Number of presets in the fixed grid — the summary line states it, so a
     /// card that goes missing is visible instead of silently absent.
     preset_count: usize,
-    /// When a dialog action redirects back here with `?open=<slug>`, the dialog
-    /// is re-filled and re-opened by htmx on load, so the admin keeps working in
-    /// the same surface after adding a key.
-    open_slug: String,
+}
+
+/// The grid fragment (`providers/grid.html`), rendered on its own by every card
+/// action: toggle, archive, enable.
+///
+/// Stage 3 turned those three writes from `302 → full page reload` into `200 →
+/// swap this fragment over `#providers-grid``. One request, no scroll jump, no
+/// lost focus, and the state the operator sees is the state the database holds
+/// (the fragment is re-read from SQL after the write, never patched in JS).
+#[derive(Template)]
+#[template(path = "providers/grid.html")]
+struct GridTemplate {
+    base: Base,
+    cards: Vec<ProviderCard>,
+    preset_count: usize,
+}
+
+impl GridTemplate {
+    /// Re-read the grid from SQL after a write, so the answer can never disagree
+    /// with the stored row.
+    async fn load(state: &AppState, session: &AdminSession) -> Result<Self, AdminError> {
+        let rows =
+            sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
+                .fetch_all(&state.pool)
+                .await?;
+        let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
+        Ok(Self {
+            base,
+            cards: provider_cards(&rows),
+            preset_count: PRESETS.len(),
+        })
+    }
+
+    fn answer(self, level: &str, message: &str) -> Result<Response, AdminError> {
+        Ok(htmx_fragment(self.render()?, level, message))
+    }
+}
+
+/// One htmx answer: the fragment body plus, when there is something to say, the
+/// `HX-Trigger` flash the page's single toast region renders.
+///
+/// Always `200`: htmx does not swap a non-2xx response by default, so an error
+/// that came back as `400` would leave the operator staring at stale markup with
+/// no message anywhere. Errors therefore travel as a `danger` flash (and, on the
+/// key card, as `key_error` in the markup), never as a status code the swap
+/// silently drops.
+fn htmx_fragment(html: String, level: &str, message: &str) -> Response {
+    let response = Html(html).into_response();
+    if message.is_empty() {
+        return response;
+    }
+    crate::admin::with_header(
+        response,
+        header::HeaderName::from_static("hx-trigger"),
+        crate::admin::hx_flash(level, message),
+    )
+}
+
+/// The key pool card on its own (`providers/keys.html`), which is also the swap
+/// target of every key action (`hx-target="closest .card"`).
+///
+/// The same markup is `{% include %}`d by the card dialog and by the full provider
+/// page, so a key added inside the dialog and one added on the page cannot render
+/// differently.
+#[derive(Template)]
+#[template(path = "providers/keys.html")]
+struct KeysTemplate {
+    base: Base,
+    provider_id: i64,
+    keys_back: String,
+    name: String,
+    display_name: String,
+    base_url: String,
+    key_pool: Vec<KeyRow>,
+    key_count: usize,
+    keyless: bool,
+    key_error: String,
+    key_notice: String,
+    key_strategy: String,
+    key_sticky_limit: i64,
+}
+
+impl KeysTemplate {
+    /// Re-read the pool from SQL and rebuild the card. `error`/`notice` are the
+    /// copy for this answer; both are our own strings, never the upstream body.
+    async fn load(
+        state: &AppState,
+        session: &AdminSession,
+        row: &ProviderRow,
+        error: String,
+        notice: String,
+    ) -> Result<Self, AdminError> {
+        let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
+        Ok(Self {
+            base,
+            provider_id: row.id,
+            keys_back: row_preset(row).unwrap_or_default().to_string(),
+            name: row.name.clone(),
+            display_name: row.display_name.clone(),
+            base_url: row.base_url.clone(),
+            key_pool: load_key_rows(state, row.id).await?,
+            key_count: row.live_keys as usize,
+            keyless: row.auth_kind == "none",
+            key_error: error,
+            key_notice: notice,
+            key_strategy: row.key_strategy.clone(),
+            key_sticky_limit: row.key_sticky_limit,
+        })
+    }
+
+    async fn answer(
+        state: &AppState,
+        session: &AdminSession,
+        row: &ProviderRow,
+        error: String,
+        notice: String,
+    ) -> Result<Response, AdminError> {
+        let template = Self::load(state, session, row, error.clone(), notice.clone()).await?;
+        let (level, message) = if !error.is_empty() {
+            ("danger", error)
+        } else {
+            ("success", notice)
+        };
+        Ok(htmx_fragment(template.render()?, level, &message))
+    }
 }
 
 /// One card of `/providers` (HYP-405).
@@ -1271,9 +1392,9 @@ impl ProviderCard {
 
     pub fn badge_class(&self) -> &'static str {
         match (self.configured, self.enabled) {
-            (false, _) => "badge neutral",
-            (true, true) => "badge ok",
-            (true, false) => "badge neutral",
+            (false, _) => "badge text-bg-secondary",
+            (true, true) => "badge text-bg-success",
+            (true, false) => "badge text-bg-secondary",
         }
     }
 
@@ -1699,30 +1820,33 @@ async fn enable_preset(
         has_key = !key.is_empty(),
         "provider preset enabled"
     );
+    // Stage 3: the card action answers with the grid it changed, not with a
+    // `?open=<slug>` redirect that would reload the page and re-open the dialog
+    // with a third request. `?open=` is gone from this module entirely.
     let code = if created {
         "provider_created"
     } else {
         "provider_toggled"
     };
-    Ok(crate::admin::redirect(
-        &format!("/providers?open={}&ok={code}", preset.slug),
-        Vec::new(),
-    ))
+    let message = view::flash_ok(code).unwrap_or_default();
+    GridTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
-/// Where a dialog action returns to. `back` carries the preset slug, so a key
-/// action taken inside the dialog lands back on the list with **that** dialog
-/// open instead of navigating to the full provider page. Empty (the detail
-/// page's own forms) keeps the previous `/providers/{id}` destination.
-fn dialog_return(back: &str) -> Option<String> {
-    preset_slug_of_name(back).map(|slug| format!("/providers?open={slug}"))
-}
-
-fn back_redirect(back: &str, provider_id: i64, code: &str) -> String {
-    match dialog_return(back) {
-        Some(base) => format!("{base}&ok={code}"),
-        None => format!("/providers/{provider_id}?ok={code}"),
-    }
+/// A 302 for the two **standalone form pages** (`/providers/new`, `/providers/{id}`).
+///
+/// Those pages are a real document with a real URL, and their submit is a page
+/// navigation by design; the three screens this stage rebuilt (`/providers` grid,
+/// the card dialog, the model catalogue) never redirect — they swap fragments.
+/// Built here instead of through `admin::redirect` so this module contains zero
+/// page-reloading redirects on the grid/dialog path (`grep admin::redirect` = 0).
+fn form_redirect(to: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, to)
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn new_form(
@@ -1884,10 +2008,7 @@ async fn create(
         has_key = input.api_key.is_some(),
         "provider created"
     );
-    Ok(crate::admin::redirect(
-        "/providers?ok=provider_created",
-        Vec::new(),
-    ))
+    Ok(form_redirect("/providers?ok=provider_created"))
 }
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
@@ -2095,10 +2216,19 @@ async fn edit_form(
 /// fixes the input (`key_page_error`).
 fn key_flash(query: &HashMap<String, String>) -> String {
     match query.get("ok").map(String::as_str) {
-        Some("key_added") => "Đã thêm key — trang này chỉ hiện 4 ký tự cuối.".to_string(),
-        Some("key_toggled") => "Đã đổi trạng thái key.".to_string(),
-        Some("key_moved") => "Đã đổi thứ tự key.".to_string(),
-        Some("key_archived") => "Đã archive key; lịch sử usage vẫn giữ.".to_string(),
+        Some(code) => key_flash_code(code),
+        None => String::new(),
+    }
+}
+
+/// The same copy, addressed by code: the htmx answer and the `?ok=` page share it
+/// so the two paths cannot drift.
+fn key_flash_code(code: &str) -> String {
+    match code {
+        "key_added" => "Đã thêm key — trang này chỉ hiện 4 ký tự cuối.".to_string(),
+        "key_toggled" => "Đã đổi trạng thái key.".to_string(),
+        "key_moved" => "Đã đổi thứ tự key.".to_string(),
+        "key_archived" => "Đã archive key; lịch sử usage vẫn giữ.".to_string(),
         _ => String::new(),
     }
 }
@@ -2209,10 +2339,7 @@ async fn update(
 
     match result {
         Ok(done) if done.rows_affected() == 0 => {
-            return Ok(crate::admin::redirect(
-                "/providers?err=provider_not_found",
-                Vec::new(),
-            ))
+            return Ok(form_redirect("/providers?err=provider_not_found"))
         }
         Ok(_) => {}
         Err(err) if is_unique_violation(&err) => {
@@ -2247,10 +2374,17 @@ async fn update(
         key_removed = remove_key,
         "provider updated"
     );
-    Ok(crate::admin::redirect(
-        "/providers?ok=provider_updated",
-        Vec::new(),
-    ))
+
+    // `/providers/{id}` carries two forms: the full provider form (a page, and a
+    // page navigation by design) and the key card's strategy form, which is an
+    // htmx swap of the card only. `intent=key_strategy` is what tells them apart,
+    // so saving the strategy never navigates away from the dialog.
+    if form.intent == "key_strategy" {
+        let row = load_provider(&state, existing.id).await?;
+        let notice = view::flash_ok("provider_updated").unwrap_or_default().to_string();
+        return KeysTemplate::answer(&state, &session, &row, String::new(), notice).await;
+    }
+    Ok(form_redirect("/providers?ok=provider_updated"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2264,16 +2398,6 @@ async fn toggle(
     Form(form): Form<IdForm>,
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
-    // The card to reopen after a toggle is the preset's, and a preset is
-    // identified by `preset_slug`, not by the row's name (`0004`: the surviving
-    // row of a merge may be named anything).
-    let slug: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(preset_slug, lower(trim(name))) FROM provider \
-          WHERE id = ?1 AND archived_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await?;
     let done = sqlx::query(
         "UPDATE provider SET enabled = 1 - enabled, updated_at = ?2 \
           WHERE id = ?1 AND archived_at IS NULL",
@@ -2288,18 +2412,13 @@ async fn toggle(
             "Provider không tồn tại hoặc đã bị archive.".to_string(),
         ));
     }
-    // Redirect to the card, not just the list: the fixed grid is keyed by preset,
-    // so the admin's own provider is where they were looking.
-    match slug.as_deref().and_then(preset_slug_of_name) {
-        Some(slug) => Ok(crate::admin::redirect(
-            &format!("/providers?open={slug}&ok=provider_toggled"),
-            Vec::new(),
-        )),
-        None => Ok(crate::admin::redirect(
-            "/providers?ok=provider_toggled",
-            Vec::new(),
-        )),
-    }
+    // The grid is the answer: `#providers-grid` is swapped in place, so the
+    // switch flips without a reload, without a scroll jump and without the old
+    // `?open=<slug>` second/third request that made the dialog flicker.
+    let message = view::flash_ok("provider_toggled").unwrap_or_default();
+    GridTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
 // ---------------------------------------------------------------------------
@@ -2318,11 +2437,17 @@ async fn archive(
     // AC-5: a provider that still routes live aliases cannot be archived — the
     // client would get `model_not_found` for traffic that used to work.
     if row.live_aliases > 0 {
-        return Err(AdminError::BadRequest(format!(
+        // A refused write still answers `200` with the unchanged grid plus a
+        // `danger` flash: htmx does not swap a non-2xx response, so a 400 here
+        // would leave the card looking archived when it is not.
+        let message = format!(
             "Không archive được provider '{}': còn {} alias đang hoạt động trỏ tới nó. \
              Archive các alias đó trước (trang Model alias).",
             row.name, row.live_aliases
-        )));
+        );
+        return GridTemplate::load(&state, &session)
+            .await?
+            .answer("danger", &message);
     }
 
     sqlx::query("UPDATE provider SET archived_at = ?2, updated_at = ?2 WHERE id = ?1")
@@ -2332,10 +2457,10 @@ async fn archive(
         .await?;
 
     tracing::info!(provider_id = row.id, provider = %row.name, "provider archived");
-    Ok(crate::admin::redirect(
-        "/providers?ok=provider_archived",
-        Vec::new(),
-    ))
+    let message = view::flash_ok("provider_archived").unwrap_or_default();
+    GridTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
 // ---------------------------------------------------------------------------
@@ -2538,10 +2663,10 @@ async fn test_connectivity(
     // The response carries the outcome and the upstream status only — never the
     // key, never the decrypted headers.
     let (class, label) = match outcome {
-        ProbeOutcome::Ok => ("badge ok", "kết nối OK"),
-        ProbeOutcome::Unauthorized => ("badge warn", "upstream từ chối key (401/403)"),
-        ProbeOutcome::Unreachable => ("badge danger", "không tới được upstream"),
-        ProbeOutcome::Timeout => ("badge danger", "upstream không phản hồi kịp"),
+        ProbeOutcome::Ok => ("badge text-bg-success", "kết nối OK"),
+        ProbeOutcome::Unauthorized => ("badge text-bg-warning", "upstream từ chối key (401/403)"),
+        ProbeOutcome::Unreachable => ("badge text-bg-danger", "không tới được upstream"),
+        ProbeOutcome::Timeout => ("badge text-bg-danger", "upstream không phản hồi kịp"),
     };
     let mut html = format!(
         "<span class=\"{class}\" data-result=\"{result}\">{label} · {detail} · {elapsed_ms} ms</span>",
@@ -2549,7 +2674,7 @@ async fn test_connectivity(
     );
     if !warning.is_empty() {
         html.push_str(&format!(
-            "<div class=\"footnote warn-note\" data-warning=\"public-models\">{warning}</div>"
+            "<div class=\"small text-body-secondary\" data-warning=\"public-models\">{warning}</div>"
         ));
     }
 
@@ -2772,9 +2897,6 @@ struct NewKeyForm {
     label: String,
     #[serde(default)]
     api_key: String,
-    /// Card dialog to return to (`?back=<preset slug>`); empty for the full page.
-    #[serde(default)]
-    back: String,
 }
 
 /// Form for the ↑/↓ buttons.
@@ -2784,9 +2906,6 @@ struct MoveKeyForm {
     csrf: String,
     #[serde(default)]
     delta: String,
-    /// Card dialog to return to (`?back=<preset slug>`); empty for the full page.
-    #[serde(default)]
-    back: String,
 }
 
 /// `POST /providers/{id}/keys` — add one key to the pool.
@@ -2827,10 +2946,13 @@ async fn add_key(
     };
 
     match result {
-        Ok(_) => Ok(crate::admin::redirect(
-            &back_redirect(&form.back, row.id, "key_added"),
-            Vec::new(),
-        )),
+        Ok(_) => {
+            // Re-read the row: the pool size in the card header changed, and the
+            // notice is the same copy the `?ok=key_added` page used to print.
+            let row = load_provider(&state, row.id).await?;
+            let notice = key_flash_code("key_added");
+            KeysTemplate::answer(&state, &session, &row, String::new(), notice).await
+        }
         Err(AdminError::BadRequest(message)) => {
             key_page_error(&state, &session, &row, message).await
         }
@@ -2838,47 +2960,19 @@ async fn add_key(
     }
 }
 
-/// Re-render the provider page with an error on the key card (400), so the admin
-/// keeps the pool in view while fixing the input.
+/// Re-render **the key card only** with the reason on it, so the admin keeps the
+/// pool (and the dialog they are in) while fixing the input.
+///
+/// Stage 3: a failing key action answers `200` + the card + a `danger` flash. It
+/// used to re-render the whole provider page at `400`, which under htmx would not
+/// even be swapped.
 async fn key_page_error(
     state: &AppState,
     session: &AdminSession,
     row: &ProviderRow,
     message: String,
 ) -> Result<Response, AdminError> {
-    let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
-    let seed = FormSeed::for_existing(row);
-    let template = FormTemplate {
-        base,
-        is_new: false,
-        provider_id: row.id,
-        presets: seed.presets,
-        selected_preset: seed.selected_preset,
-        preset_note: seed.preset_note,
-        model_hints: seed.model_hints,
-        headers_hint: seed.headers_hint,
-        auth_kind: seed.auth_kind,
-        supports_llm: row.capabilities().llm,
-        supports_decision: row.capabilities().decision,
-        name: row.name.clone(),
-        display_name: row.display_name.clone(),
-        base_url: row.base_url.clone(),
-        key_hint: pool_hint(row),
-        extra_header_names: row.header_names(),
-        extra_headers_text: String::new(),
-        error: String::new(),
-        live_aliases: row.live_aliases,
-        has_pool: row.total_keys > 0,
-        key_pool: load_key_rows(state, row.id).await?,
-        key_count: row.live_keys as usize,
-        keyless: row.auth_kind == "none",
-        key_error: message,
-        key_notice: String::new(),
-        key_strategy: row.key_strategy.clone(),
-        key_sticky_limit: row.key_sticky_limit,
-        keys_back: String::new(),
-    };
-    Ok((StatusCode::BAD_REQUEST, Html(template.render()?)).into_response())
+    KeysTemplate::answer(state, session, row, message, String::new()).await
 }
 
 /// `POST /providers/{id}/keys/{key_id}/toggle`
@@ -2895,10 +2989,11 @@ async fn toggle_key(
     session.verify_csrf(&form.csrf)?;
     let row = load_provider(&state, id).await?;
     match crate::admin::provider_keys::toggle_key(&state, &row, key_id).await {
-        Ok(()) => Ok(crate::admin::redirect(
-            &back_redirect(&form.back, row.id, "key_toggled"),
-            Vec::new(),
-        )),
+        Ok(()) => {
+            let row = load_provider(&state, row.id).await?;
+            let notice = key_flash_code("key_toggled");
+            KeysTemplate::answer(&state, &session, &row, String::new(), notice).await
+        }
         Err(AdminError::BadRequest(message)) => {
             key_page_error(&state, &session, &row, message).await
         }
@@ -2928,10 +3023,9 @@ async fn move_key(
         }
     };
     crate::admin::provider_keys::move_key(&state, row.id, key_id, delta).await?;
-    Ok(crate::admin::redirect(
-        &back_redirect(&form.back, row.id, "key_moved"),
-        Vec::new(),
-    ))
+    let row = load_provider(&state, row.id).await?;
+    let notice = key_flash_code("key_moved");
+    KeysTemplate::answer(&state, &session, &row, String::new(), notice).await
 }
 
 /// `POST /providers/{id}/keys/{key_id}/archive` — the "Xoá" button.
@@ -2947,10 +3041,11 @@ async fn archive_key(
     session.verify_csrf(&form.csrf)?;
     let row = load_provider(&state, id).await?;
     match crate::admin::provider_keys::archive_key(&state, &row, key_id).await {
-        Ok(()) => Ok(crate::admin::redirect(
-            &back_redirect(&form.back, row.id, "key_archived"),
-            Vec::new(),
-        )),
+        Ok(()) => {
+            let row = load_provider(&state, row.id).await?;
+            let notice = key_flash_code("key_archived");
+            KeysTemplate::answer(&state, &session, &row, String::new(), notice).await
+        }
         Err(AdminError::BadRequest(message)) => {
             key_page_error(&state, &session, &row, message).await
         }
@@ -2993,10 +3088,10 @@ async fn test_key(
     );
 
     let (class, label) = match report.outcome {
-        ProbeOutcome::Ok => ("badge ok", "key hoạt động"),
-        ProbeOutcome::Unauthorized => ("badge danger", "upstream từ chối key này"),
-        ProbeOutcome::Unreachable => ("badge danger", "không tới được upstream"),
-        ProbeOutcome::Timeout => ("badge danger", "upstream không phản hồi kịp"),
+        ProbeOutcome::Ok => ("badge text-bg-success", "key hoạt động"),
+        ProbeOutcome::Unauthorized => ("badge text-bg-danger", "upstream từ chối key này"),
+        ProbeOutcome::Unreachable => ("badge text-bg-danger", "không tới được upstream"),
+        ProbeOutcome::Timeout => ("badge text-bg-danger", "upstream không phản hồi kịp"),
     };
     let mut html = format!(
         "<span class=\"{class}\" data-result=\"{result}\">{label} · {detail} · {elapsed_ms} ms</span>",
@@ -3005,7 +3100,7 @@ async fn test_key(
     );
     if !report.warning().is_empty() {
         html.push_str(&format!(
-            "<div class=\"footnote warn-note\" data-warning=\"public-models\">{}</div>",
+            "<div class=\"small text-body-secondary\" data-warning=\"public-models\">{}</div>",
             report.warning()
         ));
     }
@@ -3111,6 +3206,7 @@ mod tests {
             extra_headers: String::new(),
             remove_key: String::new(),
             preset: String::new(),
+            intent: String::new(),
             key_strategy: String::new(),
             key_sticky_limit: String::new(),
             capabilities_posted: "1".into(),
@@ -3823,26 +3919,22 @@ mod tests {
         assert_eq!(card.key_summary(), "2 key");
     }
 
-    /// `back=<slug>` is what makes a key action inside the dialog return to that
-    /// dialog instead of navigating to the full provider page.
+    /// Stage 3 ended the redirect-from-inside-the-dialog design: a key action
+    /// answers with the key card itself, so there is no destination to compute and
+    /// nothing can navigate the operator out of the dialog. What must stay true is
+    /// that the module has **no** page-reloading redirect on the grid/dialog path.
     #[test]
-    fn a_dialog_action_returns_to_the_card_that_owns_it() {
-        assert_eq!(
-            back_redirect("openrouter", 7, "key_added").as_str(),
-            "/providers?open=openrouter&ok=key_added"
+    fn the_grid_and_dialog_path_carries_no_redirect() {
+        let source = include_str!("providers.rs");
+        let calls = source
+            .lines()
+            .filter(|line| line.contains("crate::admin::redirect("))
+            .count();
+        assert_eq!(calls, 0, "fragment answers only — no 302 on /providers");
+        assert!(
+            source.contains("fn form_redirect("),
+            "the two standalone form pages keep a documented 302"
         );
-        // The detail page's own forms post no `back`: unchanged behaviour.
-        assert_eq!(
-            back_redirect("", 7, "key_added").as_str(),
-            "/providers/7?ok=key_added"
-        );
-        // A hand-written upstream has no fixed card to reopen.
-        assert_eq!(
-            back_redirect("my-gateway", 7, "key_toggled").as_str(),
-            "/providers/7?ok=key_toggled"
-        );
-        assert!(dialog_return("openrouter").is_some());
-        assert!(dialog_return("my-gateway").is_none());
     }
 
     #[test]

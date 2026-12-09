@@ -1,8 +1,8 @@
-{#- Model catalogue fragment (HYP-400): the body of `GET /providers/{id}/models`.
+{#- Model catalogue fragment (HYP-400), rebuilt on Bootstrap in stage 3.
 
-    Swapped by htmx into `#model-suggestions` (alias form) or `#provider-models`
-    (provider detail panel) — both mount points print **this** file, so the two
-    cannot drift.
+    Swapped by htmx into `#provider-models` (provider page) or
+    `#model-suggestions` (alias form) — both mount points print **this** file, so
+    the two cannot drift.
 
     Contract kept from T2.15 (`tests/presets.rs`):
       * `data-model-count` — how many models the count line states;
@@ -10,92 +10,114 @@
         and the text `không lấy được danh sách model · …`;
       * a hostile upstream `id`/`name` is escaped by askama, never echoed as markup.
 
+    AC-4 of HYP-418 (inherited from HYP-400, whose three CSS assertions lost their
+    home when `app.css` was deleted): the three layout guarantees are now pinned
+    on markup + Bootstrap classes, and `scripts/ci/ui-gate.mjs` asserts all three:
+
+      1. `table-responsive` — the table may shrink below min-content and scroll
+         instead of pushing the page sideways;
+      2. `text-break` on the model id cell — a long `vendor/model:free` wraps
+         instead of blowing the column out;
+      3. `d-md-table-cell` / `d-none` on the trailing columns — the stack
+         breakpoint is Bootstrap's `md`, i.e. 768px (the 767px decision of
+         HYP-400); no hand-written media query comes back.
+
     The toggle and the pager are server-side (`?free=1&page=N`), so they work with
-    htmx off and no JavaScript is generated in Rust. -#}
+    htmx off and no JavaScript is generated in Rust.
+-#}
+{% import "macros.html" as ui %}
 {% if !ok %}
-  <span class="badge danger" data-result="{{ outcome }}">không lấy được danh sách model · {{ detail }}</span>
+  <span class="badge text-bg-danger" data-result="{{ outcome }}">không lấy được danh sách model · {{ detail }}</span>
 {% else if total == 0 %}
-  <span class="badge warn">upstream không trả model nào dùng được qua /chat/completions</span>
+  <span class="badge text-bg-warning">upstream không trả model nào dùng được qua /chat/completions</span>
 {% else %}
 {#- `data-model-count` is what the count line states (models that matched, i.e.
     the number after the free filter); `data-model-page-rows` is how many were
     printed on this page. They differ only past the first page of 50. -#}
-<div class="model-catalogue" data-model-count="{{ matched }}" data-model-total="{{ total }}"
+<div class="card" data-model-catalogue data-model-count="{{ matched }}" data-model-total="{{ total }}"
      data-model-page-rows="{{ shown }}" data-free="{{ free_filter }}" data-page="{{ page }}">
-  <div class="model-catalogue-head">
-    <span class="footnote">
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <span class="small text-body-secondary">
       <strong>hiển thị {{ shown }}/{{ total }} model</strong> dùng được qua <code>/chat/completions</code>
       {% if free_filter %}· <strong>chỉ model free: {{ matched }}/{{ total }}</strong>{% endif %}
       {% if pages > 1 %}· trang {{ page }}/{{ pages }} ({{ page_size }} model mỗi trang){% endif %}
     </span>
-    <a class="button tiny {% if free_filter %}secondary{% endif %}"
+    <a class="btn btn-sm {% if free_filter %}btn-primary{% else %}btn-outline-secondary{% endif %}"
        href="{{ toggle_href }}" hx-get="{{ toggle_href }}"
-       hx-target="closest .model-catalogue" hx-swap="outerHTML"
+       hx-target="closest [data-model-catalogue]" hx-swap="outerHTML"
        role="switch" aria-checked="{% if free_filter %}true{% else %}false{% endif %}">
       {% if free_filter %}Bỏ lọc free{% else %}Chỉ model free{% endif %}
     </a>
   </div>
 
-  {% if matched == 0 %}
-    <p class="footnote">Không có model free trong danh sách upstream trả về — <a
-       href="{{ clear_href }}" hx-get="{{ clear_href }}"
-       hx-target="closest .model-catalogue" hx-swap="outerHTML">bỏ lọc để xem tất cả {{ total }} model</a>.</p>
-  {% else %}
-    <div class="model-table" role="table" aria-label="Model của provider, lấy từ /models">
-      <div class="model-table-head" role="row" aria-hidden="true">
-        <span role="columnheader">Model</span>
-        <span role="columnheader">Context</span>
-        <span role="columnheader">Output tối đa</span>
-        <span role="columnheader">Giá in</span>
-        <span role="columnheader">Giá out</span>
-        <span role="columnheader">Giá cached</span>
-        <span role="columnheader">Modality</span>
+  <div class="card-body p-0">
+    {% if matched == 0 %}
+      <p class="small text-body-secondary p-3 mb-0">Không có model free trong danh sách upstream trả về —
+        <a href="{{ clear_href }}" hx-get="{{ clear_href }}"
+           hx-target="closest [data-model-catalogue]" hx-swap="outerHTML">bỏ lọc để xem tất cả {{ total }} model</a>.</p>
+    {% else %}
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0" aria-label="Model của provider, lấy từ /models">
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col" class="text-nowrap">Context</th>
+              <th scope="col" class="text-nowrap d-none d-md-table-cell">Output tối đa</th>
+              <th scope="col" class="text-nowrap d-none d-md-table-cell">Giá in</th>
+              <th scope="col" class="text-nowrap d-none d-md-table-cell">Giá out</th>
+              <th scope="col" class="text-nowrap d-none d-lg-table-cell">Giá cached</th>
+              <th scope="col" class="d-none d-md-table-cell">Modality</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr data-model="{{ row.id }}">
+                <td class="text-break">
+                  {#- A `<button>` only where `#upstream_model` exists (the alias
+                      form). On the provider panel the field is absent, so a
+                      button would lie about itself (CTO D2 of HYP-400). -#}
+                  {% if pickable %}
+                    <button type="button" class="btn btn-link btn-sm p-0 text-start text-break"
+                            data-model="{{ row.id }}" title="Điền model này vào ô Model upstream"
+                            data-fill="#upstream_model">{{ row.id }}</button>
+                  {% else %}
+                    <span class="font-monospace text-break">{{ row.id }}</span>
+                  {% endif %}
+                  {% if !row.name.is_empty() %}
+                    <span class="d-block small text-body-secondary">{{ row.name }}</span>
+                  {% endif %}
+                  {% if row.free %}{% call ui::badge("success", "free") %}{% endif %}
+                  {% if row.variable %}{% call ui::badge("warning", "biến động") %}{% endif %}
+                </td>
+                <td class="text-nowrap">{{ row.context }}</td>
+                <td class="text-nowrap d-none d-md-table-cell">{{ row.max_output }}</td>
+                <td class="text-nowrap text-md-end d-none d-md-table-cell">{{ row.price_in }}</td>
+                <td class="text-nowrap text-md-end d-none d-md-table-cell">{{ row.price_out }}</td>
+                <td class="text-nowrap text-md-end d-none d-lg-table-cell">{{ row.price_cached }}</td>
+                <td class="font-monospace text-break d-none d-md-table-cell">{{ row.modality }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
-      <div class="model-rows" role="rowgroup">
-        {% for row in rows %}
-          <div class="model-row" role="row" data-model="{{ row.id }}">
-            <div class="model-id" role="cell">
-              {#- A `<button>` only where `#upstream_model` exists (the alias form).
-                  On the provider panel the field is absent, so a button would
-                  lie about itself: tooltip, pointer cursor and tab stop with an
-                  `onclick` that silently no-ops (CTO D2 of HYP-400). -#}
-              {% if pickable %}
-                <button type="button" class="model-pick" data-model="{{ row.id }}"
-                        title="Điền model này vào ô Model upstream"
-                        data-fill="#upstream_model">{{ row.id }}</button>
-              {% else %}
-                <span class="model-pick is-static">{{ row.id }}</span>
-              {% endif %}
-              {% if !row.name.is_empty() %}<span class="model-name">{{ row.name }}</span>{% endif %}
-              {% if row.free %}<span class="badge ok model-badge">free</span>{% endif %}
-              {% if row.variable %}<span class="badge warn model-badge">biến động</span>{% endif %}
-            </div>
-            <div class="model-cell" role="cell" data-label="Context">{{ row.context }}</div>
-            <div class="model-cell" role="cell" data-label="Output tối đa">{{ row.max_output }}</div>
-            <div class="model-cell num" role="cell" data-label="Giá in">{{ row.price_in }}</div>
-            <div class="model-cell num" role="cell" data-label="Giá out">{{ row.price_out }}</div>
-            <div class="model-cell num" role="cell" data-label="Giá cached">{{ row.price_cached }}</div>
-            <div class="model-cell mono" role="cell" data-label="Modality">{{ row.modality }}</div>
-          </div>
-        {% endfor %}
-      </div>
-    </div>
-    <p class="footnote">Giá là micro-USD / 1M token, quy đổi từ <code>pricing</code> của upstream
-      (USD/token × 1e12); số trong ngoặc là USD / 1M token. Đây là <strong>tham khảo</strong> —
-      giá ghi vào alias vẫn nhập tay (<code>docs/providers.md §5</code>).</p>
-    {% if pages > 1 %}
-      <div class="model-pager">
-        {% if page > 1 %}
-          <a class="button tiny secondary" href="{{ prev_href }}" hx-get="{{ prev_href }}"
-             hx-target="closest .model-catalogue" hx-swap="outerHTML">‹ Trang trước</a>
-        {% endif %}
-        <span class="footnote">trang {{ page }}/{{ pages }}</span>
-        {% if page < pages %}
-          <a class="button tiny secondary" href="{{ next_href }}" hx-get="{{ next_href }}"
-             hx-target="closest .model-catalogue" hx-swap="outerHTML">Trang sau ›</a>
-        {% endif %}
-      </div>
+      <p class="small text-body-secondary px-3 py-2 mb-0 border-top">Giá là micro-USD / 1M token, quy đổi từ <code>pricing</code> của upstream
+        (USD/token × 1e12); số trong ngoặc là USD / 1M token. Đây là <strong>tham khảo</strong> —
+        giá ghi vào alias vẫn nhập tay (<code>docs/providers.md §5</code>).</p>
     {% endif %}
+  </div>
+
+  {% if pages > 1 %}
+    <div class="card-footer d-flex flex-wrap align-items-center gap-2">
+      {% if page > 1 %}
+        <a class="btn btn-sm btn-outline-secondary" href="{{ prev_href }}" hx-get="{{ prev_href }}"
+           hx-target="closest [data-model-catalogue]" hx-swap="outerHTML">‹ Trang trước</a>
+      {% endif %}
+      <span class="small text-body-secondary">trang {{ page }}/{{ pages }}</span>
+      {% if page < pages %}
+        <a class="btn btn-sm btn-outline-secondary" href="{{ next_href }}" hx-get="{{ next_href }}"
+           hx-target="closest [data-model-catalogue]" hx-swap="outerHTML">Trang sau ›</a>
+      {% endif %}
+    </div>
   {% endif %}
 </div>
 {% endif %}

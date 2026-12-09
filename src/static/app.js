@@ -188,11 +188,38 @@
                    target.querySelector('[data-flash]').getAttribute('data-flash'));
     if (carried) flash(carried, 'success');
 
+    // A form that answers with something *other* than the dialog (the enable
+    // action answers with the whole grid, because the card is what the operator
+    // looks at next) closes the modal it lives in. `data-close-modal` on the form
+    // is the only signal; the element is already detached by the swap, which is
+    // fine — `closest` still walks the detached ancestor chain.
+    var origin = event.detail.elt;
+    if (origin && origin.closest && origin.closest('[data-close-modal]')) {
+      var owner = origin.closest('.modal');
+      if (owner) {
+        var instance = window.bootstrap.Modal.getInstance(owner);
+        if (instance) instance.hide();
+      }
+    }
+
     var dialog = target.closest('.modal');
     if (!dialog || dialog.classList.contains('show')) return;
     // Content is in place first, then the modal opens: opening before the swap
-    // is what made the dialog flicker in the old UI.
+    // is what made the dialog flicker in the old UI, and `hx-trigger="load"`
+    // (which opened it with a third request) is gone.
     window.bootstrap.Modal.getOrCreateInstance(dialog).show();
+  });
+
+  // `[data-close-dialog]` — the close button of a swapped-in dialog fragment.
+  // One listener for every dialog in the app, so no template needs `onclick` or
+  // `hx-on:` (stage 3: markup describes *what*, this file decides *how*).
+  document.addEventListener('click', function (event) {
+    var elt = event.target.closest('[data-close-dialog]');
+    if (!elt) return;
+    var dialog = elt.closest('.modal');
+    if (!dialog) return;
+    var instance = window.bootstrap.Modal.getInstance(dialog);
+    if (instance) instance.hide();
   });
 
   /* ------------------------- 4. legacy screens, behaviour moved out of markup */

@@ -1,133 +1,142 @@
-{#- The card dialog fragment (HYP-405). Swapped into `#provider-dialog-body` by
-    htmx; never a full page, so it has no `{% extends %}` and no topbar flash.
+{#- The card dialog fragment (HYP-405), rebuilt on the Bootstrap modal component
+    in stage 3. htmx swaps it into `#provider-dialog-body`; it is never a full
+    page, so it has no `{% extends %}` and no page chrome.
+
+    Why it is a `.modal-content` and not `<dialog>` any more: the stage-2
+    component library is Bootstrap 5.3, its modal already owns the focus trap,
+    Escape, backdrop and scroll lock, and `app.js` opens it *after* the swap —
+    the old `?open=` + `hx-trigger="load"` pair (which opened the dialog with a
+    third request and flickered) is gone.
 
     Two states, one file:
-      * **configured** — the connection settings plus the provider's whole key
-        pool, reusing `providers/keys.html` exactly as the detail page does. Many
-        keys live in one provider, and they are all in this one dialog;
+      * **configured** — connection settings plus the provider's whole key pool,
+        reusing `providers/keys.html` exactly as the detail page does. Many keys
+        live in one provider and they are all in this one dialog (HYP-405/HYP-406);
       * **not configured** — the preset defaults plus the enable form, which is
-        what creates the row (name = preset slug) and switches it on.
+        what creates the row and switches it on.
 
     Hard rules: no plaintext key, no ciphertext, no fingerprint in the markup; a
-    key is only ever `••••` + last4, and header *names* only. The static header
-    block deliberately has no value column, so a secret cannot be echoed back.
-
-    `providers/keys.html` is included rather than nested so it shares this
-    fragment's `base`/CSRF context and the `key_*` fields below.
+    key is only ever `••••` + last4, and header *names* only.
 -#}
-<div class="dialog-card-head">
-  <h2 class="dialog-card-title">{{ display_name }}</h2>
-  <span class="provider-card-slug mono">{{ slug }}</span>
-  {% if provider_id != 0 %}
-    <span class="badge {% if enabled %}ok{% else %}neutral{% endif %}"><span class="badge-dot" aria-hidden="true"></span>{% if enabled %}bật{% else %}tắt{% endif %}</span>
-  {% endif %}
-  <button class="dialog-close" type="button"
-          hx-on:click="document.getElementById('provider-dialog').close()"
-          aria-label="Đóng">×</button>
-</div>
-
-{% if provider_id != 0 && !enabled %}
-  <div class="dialog-body">
-    <div class="banner warn" role="status">
-      <span class="banner-icon" aria-hidden="true">!</span>
-      <div class="banner-body">
-        <p>Provider đang <strong>tắt</strong>. Pool key bên dưới vẫn giữ nguyên, nhưng router không
-        phục vụ alias nào trỏ vào provider này cho tới khi bật lại.</p>
-      </div>
-    </div>
+{% import "macros.html" as ui %}
+<div class="modal-content">
+  <div class="modal-header">
+    <h2 class="modal-title h5 d-flex flex-wrap align-items-center gap-2" id="provider-dialog-title">
+      <span>{{ display_name }}</span>
+      <span class="font-monospace small text-body-secondary">{{ slug }}</span>
+      {% if provider_id != 0 %}
+        {% call ui::enabled_badge(enabled) %}
+      {% endif %}
+    </h2>
+    <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
   </div>
-{% endif %}
 
-{% if provider_id == 0 %}
-  <div class="dialog-body">
-    <div class="banner info" role="status">
-      <span class="banner-icon" aria-hidden="true">i</span>
-      <div class="banner-body">
-        <p>Provider này <strong>chưa được cấu hình</strong>. Bật toggle ngoài card (hoặc nút bên dưới) sẽ tạo kết nối với
-        đúng giá trị preset dưới đây — không cần nhập lại base URL.</p>
-      </div>
-    </div>
-
-    <dl class="dl">
-      <dt>Base URL</dt>
-      <dd class="mono">{{ base_url }}</dd>
-      <dt>Xác thực</dt>
-      <dd>{{ auth_label }}{% if auth_kind == "bearer" %} · key lưu mã hoá at-rest, chỉ hiện 4 ký tự cuối{% endif %}</dd>
-      <dt>Mặt phẳng</dt>
-      <dd>{{ capability_label }}</dd>
-      <dt>Header phụ</dt>
-      <dd class="mono">{{ extra_header_names }}</dd>
-      <dt>Alias</dt>
-      <dd class="mono">0</dd>
-    </dl>
-
-    {% if !note.is_empty() %}
-      <p class="footnote">{{ note }}</p>
+  <div class="modal-body d-flex flex-column gap-3">
+    {% if provider_id != 0 && !enabled %}
+      {% call ui::alert("warning", "Provider đang tắt. Pool key bên dưới vẫn giữ nguyên, nhưng router không phục vụ alias nào trỏ vào provider này cho tới khi bật lại.") %}
     {% endif %}
 
-    <form class="stack" method="post" action="/providers/preset/{{ slug }}/enable">
-      <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-      {% if !keyless %}
-        <fieldset class="fieldset">
-          <legend>Key đầu tiên <span class="opt">(tuỳ chọn — thêm sau cũng được)</span></legend>
-          <div class="field">
-            <label for="preset_key_label">Nhãn</label>
-            <input id="preset_key_label" name="label" type="text" maxlength="40" autocomplete="off"
-                   placeholder="personal, team, key #2…">
-          </div>
-          <div class="field">
-            <label for="preset_api_key">Key upstream</label>
-            <input id="preset_api_key" name="api_key" type="password" autocomplete="new-password"
-                   spellcheck="false" placeholder="chỉ dán key, không dán cả header Bearer">
-            <span class="hint">Mã hoá at-rest ngay khi lưu; sau đó chỉ hiện 4 ký tự cuối.</span>
-          </div>
-        </fieldset>
-      {% endif %}
-      <div class="form-actions">
-        <button class="secondary" type="button"
-                hx-on:click="document.getElementById('provider-dialog').close()">Đóng</button>
-        <button type="submit">Bật provider</button>
-      </div>
-    </form>
-  </div>
-{% else %}
-  <div class="dialog-body">
-    <div class="dialog-grid">
-      <section class="dialog-section">
-        <h3 class="dialog-section-title">Kết nối</h3>
-        <dl class="dl">
-          <dt>Base URL</dt>
-          <dd class="mono">{{ base_url }}</dd>
-          <dt>Xác thực</dt>
-          <dd>{{ auth_label }}</dd>
-          <dt>Mặt phẳng</dt>
-          <dd>{{ capability_label }}</dd>
-          <dt>Header phụ</dt>
-          <dd class="mono">{{ extra_header_names }}</dd>
-          <dt>Alias đang bật</dt>
-          <dd class="mono">{{ live_aliases }}</dd>
-        </dl>
-        {% if !note.is_empty() %}
-          <p class="footnote">{{ note }}</p>
-        {% endif %}
-        <p class="footnote">
-          Sửa base URL, slug hay header phụ ở <a href="/providers/{{ provider_id }}">trang cấu hình đầy đủ</a>.
-        </p>
-      </section>
+    {% if provider_id == 0 %}
+      {% call ui::alert("info", "Provider này chưa được cấu hình. Bật toggle ngoài card (hoặc nút bên dưới) sẽ tạo kết nối với đúng giá trị preset dưới đây — không cần nhập lại base URL.") %}
 
-      <section class="dialog-section">
-        <div id="dialog-keys">
-          {#- The action prefix keeps the documented contract: every key route is
-              still `/providers/{id}/keys…`, and each form posts the same field
-              names plus `back` so the redirect reopens this dialog. -#}
+      <dl class="row row-cols-1 row-cols-sm-2 g-2 small mb-0">
+        <div class="col">
+          <dt class="fw-normal text-body-secondary mb-0">Base URL</dt>
+          <dd class="mb-0 font-monospace text-break">{{ base_url }}</dd>
+        </div>
+        <div class="col">
+          <dt class="fw-normal text-body-secondary mb-0">Xác thực</dt>
+          <dd class="mb-0">{{ auth_label }}{% if auth_kind == "bearer" %} · key lưu mã hoá at-rest, chỉ hiện 4 ký tự cuối{% endif %}</dd>
+        </div>
+        <div class="col">
+          <dt class="fw-normal text-body-secondary mb-0">Mặt phẳng</dt>
+          <dd class="mb-0">{{ capability_label }}</dd>
+        </div>
+        <div class="col">
+          <dt class="fw-normal text-body-secondary mb-0">Header phụ</dt>
+          <dd class="mb-0 font-monospace text-break">{{ extra_header_names }}</dd>
+        </div>
+      </dl>
+
+      {% if !note.is_empty() %}
+        <p class="small text-body-secondary mb-0">{{ note }}</p>
+      {% endif %}
+
+      {#- `data-close-modal` tells `app.js` to close this modal once the grid
+          swap lands: the enable action answers with the grid, not with the
+          dialog, because the card is what the operator is looking at next. -#}
+      <form class="d-flex flex-column gap-3" method="post" action="/providers/preset/{{ slug }}/enable"
+            hx-post="/providers/preset/{{ slug }}/enable" hx-target="#providers-grid" hx-swap="outerHTML"
+            data-close-modal>
+        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+        {% if !keyless %}
+          <fieldset class="border rounded p-3">
+            <legend class="float-none w-auto px-1 fs-6">Key đầu tiên <span class="text-body-secondary fw-normal">(tuỳ chọn — thêm sau cũng được)</span></legend>
+            <div class="row g-2">
+              <div class="col-12 col-sm-5">
+                <label class="form-label" for="preset_key_label">Nhãn</label>
+                <input class="form-control" id="preset_key_label" name="label" type="text" maxlength="40"
+                       autocomplete="off" placeholder="personal, team, key #2…">
+              </div>
+              <div class="col-12 col-sm-7">
+                <label class="form-label" for="preset_api_key">Key upstream</label>
+                <input class="form-control" id="preset_api_key" name="api_key" type="password"
+                       autocomplete="new-password" spellcheck="false"
+                       placeholder="chỉ dán key, không dán cả header Bearer">
+                <div class="form-text">Mã hoá at-rest ngay khi lưu; sau đó chỉ hiện 4 ký tự cuối.</div>
+              </div>
+            </div>
+          </fieldset>
+        {% endif %}
+        <div class="d-flex justify-content-end gap-2">
+          <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
+          <button class="btn btn-primary" type="submit">Bật provider</button>
+        </div>
+      </form>
+    {% else %}
+      <div class="row g-4">
+        <div class="col-12 col-lg-5">
+          <h3 class="h6">Kết nối</h3>
+          <dl class="row row-cols-1 g-2 small mb-2">
+            <div class="col">
+              <dt class="fw-normal text-body-secondary mb-0">Base URL</dt>
+              <dd class="mb-0 font-monospace text-break">{{ base_url }}</dd>
+            </div>
+            <div class="col">
+              <dt class="fw-normal text-body-secondary mb-0">Xác thực</dt>
+              <dd class="mb-0">{{ auth_label }}</dd>
+            </div>
+            <div class="col">
+              <dt class="fw-normal text-body-secondary mb-0">Mặt phẳng</dt>
+              <dd class="mb-0">{{ capability_label }}</dd>
+            </div>
+            <div class="col">
+              <dt class="fw-normal text-body-secondary mb-0">Header phụ</dt>
+              <dd class="mb-0 font-monospace text-break">{{ extra_header_names }}</dd>
+            </div>
+            <div class="col">
+              <dt class="fw-normal text-body-secondary mb-0">Alias đang bật</dt>
+              <dd class="mb-0 font-monospace">{{ live_aliases }}</dd>
+            </div>
+          </dl>
+          {% if !note.is_empty() %}
+            <p class="small text-body-secondary">{{ note }}</p>
+          {% endif %}
+          <p class="small text-body-secondary mb-0">
+            Sửa base URL, slug hay header phụ ở <a href="/providers/{{ provider_id }}">trang cấu hình đầy đủ</a>.
+          </p>
+        </div>
+
+        <div class="col-12 col-lg-7">
+          {#- The key card is the same markup the detail page uses; its own
+              forms swap it in place, so adding a key never leaves the dialog. -#}
           {% include "providers/keys.html" %}
         </div>
-      </section>
-    </div>
-
-    <div class="form-actions">
-      <button class="secondary" type="button"
-              hx-on:click="document.getElementById('provider-dialog').close()">Đóng</button>
-    </div>
+      </div>
+    {% endif %}
   </div>
-{% endif %}
+
+  <div class="modal-footer">
+    <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
+  </div>
+</div>

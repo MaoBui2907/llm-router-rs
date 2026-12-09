@@ -31,12 +31,6 @@ export const LEGACY_UNSTYLED = new Set([
   'src/templates/keys/reveal.html',
   'src/templates/models/form.html',
   'src/templates/models/list.html',
-  'src/templates/providers/dialog.html',
-  'src/templates/providers/form.html',
-  'src/templates/providers/icons.html',
-  'src/templates/providers/keys.html',
-  'src/templates/providers/list.html',
-  'src/templates/providers/models.html',
   'src/templates/usage/list.html',
 ]);
 
@@ -316,6 +310,44 @@ export const RULES = [
           detail: output || `class-rules.mjs thoát với mã ${result.status}`,
         },
       ];
+    },
+  },
+
+  {
+    id: 'catalogue-layout-pinned',
+    why:
+      'HYP-418 AC-4: catalogue phải co được dưới min-content (table-responsive), id model dài wrap ' +
+      '(text-break trên ô model) và ô phụ ẩn dưới md = 767px (d-md-*), đúng 3 mốc HYP-400 đã mất ' +
+      'chỗ bám khi app.css bị xoá',
+    run(root) {
+      const file = 'src/templates/providers/models.html';
+      if (!exists(join(root, file))) return [];
+      const source = readFileSync(join(root, file), 'utf8');
+      const errors = [];
+      // 1. `.table-wrap { overflow:auto }` của HYP-400 → `.table-responsive` của
+      //    Bootstrap: ô bảng co được dưới min-content và cuộn ngang thay vì đẩy
+      //    cả trang rộng ra.
+      if (!/class="[^"]*table-responsive/.test(source)) {
+        errors.push({ file, detail: 'thiếu `table-responsive` — bảng không co được dưới min-content' });
+      }
+      // 2. `white-space: normal` cho `.model-pick` → `text-break` trên ô model, để
+      //    `vendor/model:free` wrap thay vì đẩy tràn cột.
+      if (!/<td class="text-break">/.test(source)) {
+        errors.push({ file, detail: 'ô model thiếu `class="text-break"` — id dài sẽ đẩy tràn cột' });
+      }
+      if (/<td class="text-break text-nowrap"/.test(source)) {
+        errors.push({ file, detail: 'ô model vừa `text-break` vừa `text-nowrap` — wrap bị vô hiệu' });
+      }
+      // 3. `@media (max-width: 767px)` của HYP-400 → class `d-md-*` (Bootstrap md =
+      //    768px, tức ≤767.98px là dưới mốc): mốc stack không được trôi và không
+      //    được quay lại bằng media query tự viết.
+      if (!/d-md-table-cell/.test(source)) {
+        errors.push({ file, detail: 'thiếu `d-md-table-cell` — mốc stack 767px (md) không còn được pin' });
+      }
+      if (/@media/.test(source)) {
+        errors.push({ file, detail: 'media query tự viết quay lại — dùng breakpoint của Bootstrap' });
+      }
+      return errors;
     },
   },
 

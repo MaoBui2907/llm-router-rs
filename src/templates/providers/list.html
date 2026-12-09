@@ -1,168 +1,53 @@
-{#- `/providers` — a **fixed grid of the supported providers** (HYP-405).
+{#- `/providers` — the fixed grid of supported providers (HYP-405), rebuilt on
+    the Bootstrap component library in stage 3.
 
-    The grid is driven by `PRESETS`, not by `provider` rows. That is the point of
-    this page: a provider is a *connection tier* and one provider owns many keys,
-    so two OpenRouter keys must not become two cards. A preset nobody has
-    configured still has a card (state "chưa cấu hình") with a working switch —
-    enabling it is what creates the row.
+    The page is now only chrome + one mount point; the grid itself lives in
+    `providers/grid.html`, because that file is also the answer every card action
+    swaps back (toggle / archive / enable). One markup, two callers, so the
+    static page and the swapped-in state cannot drift.
+
+    What changed in stage 3 (the "bấm nút loạn" fix):
+      * no `?open=<slug>` any more, and no `hx-trigger="load"`: the dialog is
+        opened by `app.js` *after* its content has been swapped in, so opening
+        cannot race the request or reload the page;
+      * the write actions (toggle / archive / enable) return the grid fragment
+        instead of redirecting, so one click is one request.
 
     What is preserved on purpose, because it is behaviour and not styling:
       * `POST /providers/{id}/toggle` for a configured card, same `_csrf` field;
         an unconfigured card posts to `POST /providers/preset/{slug}/enable`,
         which creates the row from the preset and switches it on;
-      * `hx-post="/providers/{id}/test"` → `#probe-{id}` → `data-model-count`,
-        and `action="/providers/{id}/archive"` as a real form post;
+      * `hx-post="/providers/{id}/test"` → `#probe-{id}`;
       * the key-state wording: a keyless upstream says "không dùng key" and its
-        pool column shows a dash, so it can never be mistaken for an empty pool.
-
-    The card opens in place: the overlay link is a plain `href` (works with
-    JavaScript off — it goes to the full provider page) *and* an htmx request for
-    the dialog fragment into `#provider-dialog-body`, with `hx-push-url="false"`
-    so the address bar never changes.
-
-    No secret can reach this page: `ProviderCard` carries no ciphertext field and
-    no plaintext key; the only key-shaped things rendered here are the pool
-    *size* and the header *names*.
+        pool column shows a dash.
 -#}
 {% extends "base.html" %}
-{% import "providers/icons.html" as icons %}
 {% block title %}Provider{% endblock %}
 {% block content %}
-<div class="page-head">
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
   <div>
-    <span class="eyebrow">Cấu hình upstream</span>
-    <h1>Provider</h1>
-    <p class="lede">Danh sách provider là cố định. Một provider là một tầng kết nối và giữ được nhiều key upstream; bấm vào card để mở cấu hình và quản lý key ngay tại chỗ.</p>
+    <p class="text-uppercase small text-body-secondary mb-1">Cấu hình upstream</p>
+    <h1 class="h3 mb-1">Provider</h1>
+    <p class="text-body-secondary mb-0">Danh sách provider là cố định. Một provider là một tầng kết nối và giữ được nhiều key upstream; bấm <strong>Cấu hình</strong> để quản lý key ngay tại chỗ.</p>
   </div>
+  <a class="btn btn-outline-secondary btn-sm flex-shrink-0" href="/providers/new">Thêm upstream tự nhập</a>
 </div>
 
-<p class="grid-summary">{{ preset_count }} provider được hỗ trợ · bật toggle để cấu hình · archive không xoá lịch sử usage</p>
+<p class="small text-body-secondary">{{ preset_count }} provider được hỗ trợ · bật toggle để cấu hình · archive không xoá lịch sử usage</p>
 
-<ul class="provider-grid">
-  {% for card in cards %}
-  <li class="provider-card{% if !card.configured %} is-unconfigured{% else if !card.enabled %} is-off{% endif %}">
-    {#- One overlay link does both jobs: with JavaScript it fetches the dialog
-        fragment into the page's single <dialog>; without it, it is an ordinary
-        link to the full configuration page. `hx-push-url="false"` is the AC-3
-        requirement — the URL must not change when the dialog opens. #}
-    <a class="provider-card-link" href="{{ card.fallback_url }}"
-       hx-get="{{ card.dialog_url }}"
-       hx-target="#provider-dialog-body"
-       hx-swap="innerHTML"
-       hx-push-url="false">
-      <span class="sr-only">Mở cấu hình provider {{ card.display_name }}</span>
-    </a>
+{% include "providers/grid.html" %}
 
-    <div class="provider-card-head">
-      {% call icons::provider_icon(card.slug) %}
-      <div class="provider-card-title">
-        <span class="provider-card-name">{{ card.display_name }}</span>
-        <span class="provider-card-slug mono">{{ card.slug }}</span>
-      </div>
-      <form class="provider-toggle" method="post" action="{{ card.toggle_action }}">
-        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-        <button class="switch" type="submit"
-                aria-pressed="{% if card.enabled %}true{% else %}false{% endif %}"
-                aria-label="Bật/tắt provider {{ card.slug }}">
-          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-          <span class="switch-label">{% if card.enabled %}bật{% else %}tắt{% endif %}</span>
-        </button>
-      </form>
-    </div>
-
-    <p class="provider-card-url mono">{{ card.base_url }}</p>
-
-    <dl class="provider-card-meta">
-      <div>
-        <dt>Key upstream</dt>
-        <dd class="mono">{{ card.key_summary() }} <span class="provider-card-note">{{ card.auth_label }}</span></dd>
-      </div>
-      <div>
-        <dt>Mặt phẳng</dt>
-        {#- HYP-412: capability is a badge on the one card, never a second card.
-            `data-capability` is the machine-readable twin of the label. -#}
-        <dd class="mono" data-capability="{{ card.capability_slug() }}">{{ card.capability_label() }}</dd>
-      </div>
-      <div>
-        <dt>Alias đang bật</dt>
-        <dd class="mono">{{ card.live_aliases }}</dd>
-      </div>
-      <div>
-        <dt>Header phụ</dt>
-        <dd class="mono">{{ card.header_names }}</dd>
-      </div>
-    </dl>
-
-    <div class="provider-card-foot">
-      {% if !card.configured %}
-        <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>chưa cấu hình</span>
-      {% else if card.enabled %}
-        <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>bật</span>
-      {% else %}
-        <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
-      {% endif %}
-      {% if !card.updated_display.is_empty() %}
-        <span class="provider-card-updated mono">cập nhật {{ card.updated_display }}</span>
-      {% endif %}
-      <div class="provider-card-actions">
-        {% if card.has_probe() %}
-          <button class="tiny secondary" type="button"
-                  hx-post="/providers/{{ card.probe_id() }}/test"
-                  hx-vals='{"_csrf":"{{ base.csrf }}"}'
-                  hx-target="#probe-{{ card.probe_id() }}"
-                  hx-swap="innerHTML">Test kết nối</button>
-          <form class="inline-form" method="post" action="/providers/{{ card.probe_id() }}/archive"
-                data-confirm="Archive provider {{ card.slug }}? Alias đang trỏ tới nó phải được archive trước.">
-            <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-            <button class="tiny danger" type="submit">Archive</button>
-          </form>
-        {% else %}
-          <span class="provider-card-hint">bật toggle để tạo kết nối</span>
-        {% endif %}
-      </div>
-    </div>
-
-    {#- The probe answer can be a whole sentence, so it owns a full-width strip
-        under the card, never a table cell. `data-model-count` arrives inside
-        this target. #}
-    {% if card.has_probe() %}
-      <div id="probe-{{ card.probe_id() }}" class="probe-result" role="status"></div>
-    {% endif %}
-  </li>
-  {% endfor %}
-</ul>
-
-<p class="footnote">
+<p class="small text-body-secondary mt-3">
   Upstream OpenAI-compatible nằm ngoài danh sách preset: <a href="/providers/new">thêm provider tự nhập</a>.
   Archive không xoá dữ liệu — lịch sử usage vẫn giữ nguyên.
 </p>
 
-{#- One dialog for the whole page. The fragment is server-rendered and swapped
-    into `#provider-dialog-body`; after the swap the native `showModal()` opens
-    it, so the focus trap and Escape are the browser's job and no dialog library
-    is needed. `?open=<slug>` (left by a key action taken inside the dialog)
-    loads that card's fragment on page load, keeping the admin in the same
-    surface after saving instead of dropping them on the list.
-
-    Backdrop click *is* wired by hand: the HTML spec only closes a `<dialog>` on
-    Escape or an explicit `close()`, so clicking outside a modal does nothing by
-    default. The one-liner compares the event target with the dialog itself,
-    which is only true for the backdrop — a click inside the card body targets a
-    descendant and is ignored.
-
-    The handler MUST be `hx-on::after-swap`. htmx 2 emits `htmx:afterSwap` *and*
-    its kebab-case alias, but HTML attribute names are lowercased by the parser,
-    so `hx-on:htmx:afterSwap` arrives as `htmx:afterswap` and never fires — the
-    fragment lands in a closed `<dialog>` and the click looks dead. #}
-<dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
-        data-close-on-backdrop>
-  <div id="provider-dialog-body"
-       hx-on::after-swap="const dialog = document.getElementById('provider-dialog'); if (dialog &amp;&amp; !dialog.open) { dialog.showModal(); }"
-       {% if !open_slug.is_empty() %}
-       hx-get="/providers/dialog?preset={{ open_slug }}"
-       hx-trigger="load"
-       hx-swap="innerHTML"
-       {% endif %}>
-  </div>
-</dialog>
+{#- ONE dialog for the whole page. `#provider-dialog-body` is the htmx target:
+    the server fragment (`providers/dialog.html`) is a `.modal-content`, and
+    `app.js` opens this modal only after the swap (`htmx:afterSwap`), never via
+    `hx-trigger="load"`. Escape and the backdrop close it; the focus trap is
+    Bootstrap's. -#}
+<div class="modal fade" id="provider-dialog" tabindex="-1" aria-labelledby="provider-dialog-title" aria-hidden="true">
+  <div id="provider-dialog-body" class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable"></div>
+</div>
 {% endblock %}

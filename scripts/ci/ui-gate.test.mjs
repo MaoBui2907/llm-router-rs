@@ -57,10 +57,24 @@ function fixture() {
   // is all `legacy-list-is-real` asks. Their classes are not resolved yet.
   for (const file of LEGACY_UNSTYLED) write(root, file, '<div class="card"></div>\n');
 
+  // The catalogue the stage-3 rule reads (AC-4): the three layout guarantees.
+  write(
+    root,
+    'src/templates/providers/models.html',
+    '<div class="table-responsive"><table class="table">' +
+      '<tr><td class="text-break">vendor/model:free</td>' +
+      '<td class="d-none d-md-table-cell">1</td></tr></table></div>\n',
+  );
+
   write(root, 'src/static/theme.css', ':root {\n  --bs-body-bg: #fff;\n}\n');
   write(root, 'src/static/app.js', 'export {};\n');
   write(root, 'src/static/htmx.min.js', 'var htmx = 1;\n');
-  write(root, 'src/static/vendor/bootstrap.min.css', '.container { width: 100%; }\n.card { }\n');
+  write(
+    root,
+    'src/static/vendor/bootstrap.min.css',
+    '.container { width: 100%; }\n.card { }\n.table { }\n.table-responsive { }\n' +
+      '.text-break { }\n.d-none { }\n.d-md-table-cell { }\n',
+  );
   write(root, 'src/static/vendor/bootstrap.bundle.min.js', '/*! Bootstrap v5.3.3 — MIT */\n');
 
   // README pins the three vendored files by hash; produced the same way the real
@@ -99,7 +113,7 @@ test('fixture sạch: mọi rule pass', () => {
   assert.deepEqual(result.errors, []);
   assert.equal(result.ok, true);
   assert.equal(result.checks, RULES.length);
-  assert.equal(result.checks, 10);
+  assert.equal(result.checks, 11);
 });
 
 test('inline handler trong template đã migrate → no-inline-handlers', () => {
@@ -216,6 +230,38 @@ test('class không có rule ở Bootstrap/theme.css → classes-have-rules', () 
   const root = fixture();
   write(root, 'src/templates/dashboard.html', '<div class="card khong-ton-tai"></div>\n');
   assert.ok(failing(runGate(root)).includes('classes-have-rules'));
+});
+
+test('catalogue mất table-responsive → catalogue-layout-pinned', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/templates/providers/models.html',
+    '<table><tr><td class="text-break">m</td><td class="d-md-table-cell">1</td></tr></table>\n',
+  );
+  assert.ok(failing(runGate(root)).includes('catalogue-layout-pinned'));
+});
+
+test('ô model không wrap → catalogue-layout-pinned', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/templates/providers/models.html',
+    '<div class="table-responsive"><table><tr><td class="text-nowrap">vendor/model:free</td>' +
+      '<td class="d-md-table-cell">1</td></tr></table></div>\n',
+  );
+  assert.ok(failing(runGate(root)).includes('catalogue-layout-pinned'));
+});
+
+test('mốc stack 767px bị bỏ hoặc thay bằng @media → catalogue-layout-pinned', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/templates/providers/models.html',
+    '<div class="table-responsive"><table><tr><td class="text-break">m</td></tr></table></div>' +
+      '<style>@media (max-width: 767px) { td { display: none; } }</style>\n',
+  );
+  assert.ok(failing(runGate(root)).includes('catalogue-layout-pinned'));
 });
 
 test('CLI: exit 0 khi sạch, exit 1 khi vi phạm', () => {

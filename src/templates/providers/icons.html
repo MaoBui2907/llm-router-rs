@@ -3,7 +3,10 @@
     Every icon is an inline, hand-drawn geometric mark: **no** brand logo, no
     wordmark, no asset copied from any repository (9router included), no CDN,
     no icon font. Each one is a plain shape that reads at 32px and inherits the
-    surrounding text colour through `currentColor`.
+    surrounding text colour through `currentColor`; stage 3 dropped the custom
+    `.provider-icon` class (the gate resolves every class against Bootstrap), so
+    the mark is sized by its `width`/`height` attributes and coloured by the
+    Bootstrap `text-body-secondary` utility.
 
     `aria-hidden="true"` on every icon on purpose: the provider name stands
     right next to it, so the icon adds nothing for a screen reader.
@@ -22,7 +25,7 @@
   {% if provider_name == "openrouter" %}
     {#- OpenRouter: a routing hub — one source splitting into three
         destinations, drawn as a stroke graph. #}
-    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
          fill="none" stroke="currentColor" stroke-width="1.75"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <circle cx="7" cy="16" r="3.25"/>
@@ -36,7 +39,7 @@
   {% else if provider_name == "deepseek" %}
     {#- DeepSeek: a depth gauge — nested chevrons pointing down into a
         horizontal rule. #}
-    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
          fill="none" stroke="currentColor" stroke-width="1.75"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <path d="M6 8h20"/>
@@ -46,7 +49,7 @@
   {% else if provider_name == "commandcode" %}
     {#- Command Code: a terminal prompt — a chevron and a caret on one
         baseline, inside nothing (a boxed glyph turns to mush at 32px). #}
-    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
          fill="none" stroke="currentColor" stroke-width="1.75"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <path d="M8 11l6 5-6 5"/>
@@ -55,7 +58,7 @@
   {% else if provider_name == "ollama" %}
     {#- Ollama: a local machine — a chip outline with pins on all four
         sides, which is what "runs on my own box" means. #}
-    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
          fill="none" stroke="currentColor" stroke-width="1.75"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <rect x="9" y="9" width="14" height="14" rx="2"/>
@@ -64,7 +67,7 @@
     </svg>
   {% else %}
     {#- Generic: an upstream node reached over the wire. #}
-    <svg class="provider-icon" viewBox="0 0 32 32" width="32" height="32"
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
          fill="none" stroke="currentColor" stroke-width="1.75"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <circle cx="9" cy="16" r="3.25"/>
