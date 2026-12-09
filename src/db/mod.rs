@@ -28,8 +28,9 @@ pub const MAX_CONNECTIONS: u32 = 8;
 /// Keep one connection warm so the first proxy request does not pay a connect.
 pub const MIN_CONNECTIONS: u32 = 1;
 
-/// Tables the migrations must create (AC-3 + `0003_provider_keys.sql`).
-pub const EXPECTED_TABLES: [&str; 10] = [
+/// Tables the migrations must create (AC-3 + `0003_provider_keys.sql` +
+/// `0006_provider_active_models.sql`).
+pub const EXPECTED_TABLES: [&str; 11] = [
     "admin_session",
     "admin_user",
     "client_key",
@@ -37,6 +38,7 @@ pub const EXPECTED_TABLES: [&str; 10] = [
     "model_alias_target",
     "provider",
     "provider_key",
+    "provider_model",
     "quota_window",
     "setting",
     "usage_log",
@@ -129,6 +131,12 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateErro
 /// `(alias, plane)`, and widening is not reversible once aliases with the same
 /// name on two planes exist — rebuilding the old index would fail on that data.
 /// So the snapshot, not a down-migration, is the way back here too.
+///
+/// The sixth migration (`0006`, HYP-430) is deliberately **not** listed: it only
+/// adds the `provider_model` table and its indexes — no existing row is rewritten
+/// and no existing constraint is widened — so rolling back is "run the previous
+/// binary" (the extra table is simply ignored) or `DROP TABLE provider_model`.
+/// A snapshot would protect nothing that the old binary reads.
 pub const SNAPSHOT_MIGRATIONS: [i64; 3] = [3, 4, 5];
 
 /// Reconcile pass that finishes what a data-rewriting migration could not do
@@ -439,7 +447,7 @@ mod tests {
 
         let mut tables = tables(&pool).await.unwrap();
         tables.sort();
-        assert_eq!(tables, EXPECTED_TABLES.to_vec(), "AC-3: 8 tables");
+        assert_eq!(tables, EXPECTED_TABLES.to_vec(), "AC-3: every table");
 
         assert_eq!(views(&pool).await.unwrap(), EXPECTED_VIEWS.to_vec());
         assert_eq!(
