@@ -172,7 +172,7 @@ async fn provider_with_keys(
                 ],
             )
             .await;
-        assert_eq!(reply.status, 302, "add key: {}", reply.body);
+        assert_eq!(reply.status, 200, "add key: {}", reply.body);
     }
     id
 }
@@ -212,7 +212,7 @@ async fn set_key_strategy(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "provider edit: {}", reply.body);
+    assert_eq!(reply.status, 303, "provider edit: {}", reply.body);
 }
 
 /// `POST /providers/{id}` keeping whatever `key_sticky_limit` the row holds —
@@ -723,7 +723,7 @@ async fn ac3_a_404_moves_to_the_next_target_not_the_next_key() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let second_id: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'backup'")
         .fetch_one(&harness.state.pool)
         .await

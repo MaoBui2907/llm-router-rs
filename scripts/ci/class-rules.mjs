@@ -178,9 +178,16 @@ const args = process.argv.slice(2);
 // resolve to. Default stays `app.css` so old invocations keep working.
 const cssPaths = [];
 const templates = [];
+// `--allow a,b,c` — semantic hook classes with no CSS rule by design (the card
+// identity/state classes and mount points tests and `app.js` grab). They name
+// what an element *is*, never how it looks; `ui-gate.mjs` passes the set.
+const allowed = new Set();
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--css') {
     cssPaths.push(args[i + 1]);
+    i += 1;
+  } else if (args[i] === '--allow') {
+    for (const name of (args[i + 1] ?? '').split(',')) if (name) allowed.add(name);
     i += 1;
   } else {
     templates.push(args[i]);
@@ -201,7 +208,7 @@ for (const cssPath of cssPaths) {
 let missingTotal = 0;
 for (const file of templates) {
   const classes = templateClasses(readFileSync(file, 'utf8'));
-  const missing = [...classes.keys()].filter((c) => !known.has(c)).sort();
+  const missing = [...classes.keys()].filter((c) => !known.has(c) && !allowed.has(c)).sort();
   missingTotal += missing.length;
   console.log(
     `${file}: ${classes.size} class tĩnh · thiếu rule: ${missing.length}` +

@@ -872,7 +872,7 @@ async fn ac5_a_401_cools_the_key_and_moves_to_the_next_one() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "add key: {}", reply.body);
+    assert_eq!(reply.status, 200, "add key: {}", reply.body);
     let reply = harness
         .create_alias_on(
             &mut browser,
@@ -955,7 +955,7 @@ async fn ac5_a_429_honours_retry_after_and_moves_to_the_next_key() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "add key: {}", reply.body);
+    assert_eq!(reply.status, 200, "add key: {}", reply.body);
     let reply = harness
         .create_alias_on(
             &mut browser,
@@ -1072,7 +1072,7 @@ async fn ac5_a_503_falls_back_to_the_sibling_key() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "add key: {}", reply.body);
+    assert_eq!(reply.status, 200, "add key: {}", reply.body);
     let reply = harness
         .create_alias_on(
             &mut browser,
