@@ -616,7 +616,9 @@ async fn confirm_dialog_is_a_top_layer_dialog_so_it_works_inside_the_provider_di
     // The Bootstrap modal that caused the blocker: its dismiss hooks must be gone
     // from the confirm dialog, or `app.js` would be hiding a modal nothing shows.
     assert!(
-        !page.body.contains("class=\"modal fade\" id=\"confirm-dialog\""),
+        !page
+            .body
+            .contains("class=\"modal fade\" id=\"confirm-dialog\""),
         "confirm dialog quay lại là Bootstrap .modal — sẽ bị #provider-dialog che"
     );
 
@@ -627,7 +629,9 @@ async fn confirm_dialog_is_a_top_layer_dialog_so_it_works_inside_the_provider_di
         "app.js phải mở confirm bằng showModal() để vào top layer"
     );
     assert!(
-        !glue.body.contains("bootstrap.Modal.getOrCreateInstance(dialog)"),
+        !glue
+            .body
+            .contains("bootstrap.Modal.getOrCreateInstance(dialog)"),
         "app.js không được mở confirm bằng Bootstrap Modal (layer thường, z-index 1055)"
     );
     // One accept path only: two stacked click handlers would fire the action twice.
