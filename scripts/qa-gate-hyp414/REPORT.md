@@ -77,7 +77,8 @@ The five scripts were re-run end to end from this checkout on the head above; th
 
 ## Regression
 
-- `cargo test --release` at `16b86db` (the last full run): **449 passed, 0 failed**, 30 test binaries, exit 0.
+- `cargo test --release` on `6ecfd1f`: **456 passed, 0 failed**, 31 test targets (incl. doc-tests), exit 0.
+- `tests/models_plane_form.rs` (new with PR #34) is the D1 regression test: **4/4 green on `6ecfd1f`**, and on `f61dde7` (before the fix) the same file **fails 3 of 4** — `create_form_honours_plane_decision_from_the_query`, `create_form_refuses_a_plane_it_does_not_have`, `create_form_ships_the_plane_switch_for_the_provider_select`. Not a false pass.
 - `POST /v1/chat/completions` through an LLM alias after the decision plane was added: **200**, `prompt 11 / completion 3 / cost 6`, `usage_source='upstream'` — chat behaviour unchanged.
 - `POST /systemone` (no `/v1`) → **308** `location: /v1/systemone`.
 - `GET /v1/models` returns only `llm` aliases by default, `?plane=decision` returns decision aliases, `?plane=bogus` → 400 `unknown plane ...` — per `docs/api.md`.
