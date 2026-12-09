@@ -1,7 +1,8 @@
 # Schema dữ liệu — SQLite (WAL)
 
 Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`,
-`0003_provider_keys.sql`, `0004_provider_preset_merge.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
+`0003_provider_keys.sql`, `0004_provider_preset_merge.sql`, `0005_provider_capability_alias_plane.sql`,
+`0006_provider_active_models.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
 cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
 > **Đã migrate ở `0003` (T8/HYP-354).** Provider sở hữu **nhiều** upstream key (`provider_key`) và alias
@@ -24,7 +25,7 @@ cost/chặn quota; khi mâu thuẫn thì migration thắng.
 | Xoá | provider/model_alias/client_key **archive/revoke**, không hard delete → `usage_log` giữ lịch sử và FK không gãy |
 | Migration | `sqlx::migrate!` nhúng trong binary, chạy lúc boot, forward-only. Bảng `_sqlx_migrations` do sqlx tạo |
 
-Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `provider_key` → `model_alias` → `model_alias_target` → `client_key` → `quota_window` → `usage_log` → `setting` (`provider_key`/`model_alias_target` thêm ở `0003` — 10 bảng + view `v_usage_daily`, xem `docs/routing.md §7`).
+Bảng theo thứ tự phụ thuộc: `admin_user` → `admin_session` → `provider` → `provider_key` → `model_alias` → `model_alias_target` → `client_key` → `quota_window` → `usage_log` → `setting` (`provider_key`/`model_alias_target` thêm ở `0003`, `provider_model` thêm ở `0006` — 11 bảng + view `v_usage_daily`, xem `docs/routing.md §7`).
 
 ## 1. `admin_user`
 
@@ -240,6 +241,44 @@ Chọn key (`docs/routing.md §4`): `fill_first` → key live-enabled nhỏ nh�
 Index: `ix_mat_alias(model_alias_id, enabled, archived_at)`; `ix_mat_provider(provider_id)`;
 `ux_mat_triple(model_alias_id, provider_id, upstream_model) WHERE archived_at IS NULL`.
 
+## 4c. `provider_model` — model được active của một provider (`0006`)
+
+Nguồn sự thật duy nhất cho "provider này đang bật những model nào" (HYP-429/T1, HYP-430). Dialog
+Models và alias form đọc cùng bảng này; **không** có bảng model thứ hai. Lát cắt này chỉ có dữ liệu +
+API admin (`docs/api.md §2`), chưa có UI.
+
+| Cột | Kiểu | Ghi chú |
+|---|---|---|
+| `id` | INTEGER PK | |
+| `provider_id` | FK → `provider(id)` ON DELETE RESTRICT | chỉ thao tác trên provider **live** (`archived_at IS NULL`) — provider đã archive ⇒ API trả `404`, không phải danh sách rỗng |
+| `upstream_model` | TEXT NOT NULL | vd `deepseek-chat`. `CHECK (length(trim(upstream_model)) > 0 AND length(upstream_model) <= 200)` |
+| `display_name` | TEXT NOT NULL | tên hiển thị admin đặt. `CHECK (length(trim(display_name)) > 0 AND length(display_name) <= 100)` |
+| `enabled` | INTEGER 0/1 | `CHECK IN (0,1)` |
+| `archived_at` | INTEGER NULL | gỡ (archive), **không** hard delete — unique live được giải phóng nên thêm lại cùng tên vẫn được |
+| `created_at`, `updated_at` | INTEGER | |
+
+Index: `ux_provider_model_live(provider_id, upstream_model) WHERE archived_at IS NULL` (**M1**: không
+có hai hàng live cùng upstream model trong một provider; hàng đã archive không tranh chỗ);
+`ix_provider_model_provider(provider_id)` cho câu đọc danh sách của một provider.
+
+`length()` của SQLite đếm **ký tự** với TEXT, nên trần 100/200 khớp đúng với `chars().count()` mà
+tầng HTTP dùng (`admin::provider_active_models::validate_new_model`).
+
+**Vì sao là bảng mới, không phải cột JSON trên `provider`:** một provider active **N** model, mỗi
+model có tên hiển thị và trạng thái riêng. Cột JSON lặp lại đúng lý do `0005` từ chối `capabilities`
+dạng JSON — không có `CHECK` bảo vệ nội dung, mọi câu lọc phải `json_each(...)`, và **không** có
+partial unique index cho "không trùng live".
+
+**Đường lùi (không cần snapshot).** `0006` chỉ có `CREATE TABLE` + `CREATE INDEX`: không ghi đè dòng
+nào, không nới ràng buộc nào, nên nó **không** nằm trong `SNAPSHOT_MIGRATIONS` (`src/db/mod.rs`) —
+snapshot sẽ không bảo vệ thứ gì mà binary cũ đọc. Hai cách quay lại, tương đương nhau:
+
+1. chạy lại image cũ: bảng `provider_model` bị bỏ qua, mọi route cũ chạy nguyên (đã kiểm:
+   `tests/migrations_0006.rs::dropping_the_new_table_is_the_documented_way_back`);
+2. `DROP TABLE provider_model;` nếu muốn dọn file — không mất dòng nào của bảng khác.
+
+Không có down-migration (nhất quán với `0002`–`0005`).
+
 ## 5. `client_key`
 
 | Cột | Kiểu | Ghi chú |
@@ -428,7 +467,7 @@ resolved migrations`.
 `0004` cùng loại: nó gộp row `provider` và re-point mọi bảng con, nên cũng không có đường "chỉ đổi image".
 
 Vì vậy trước khi áp một migration đang chờ trong `SNAPSHOT_MIGRATIONS` (`src/db/mod.rs`,
-hiện là `[3, 4]`) app tự chạy `VACUUM INTO` tạo:
+hiện là `[3, 4, 5]`) app tự chạy `VACUUM INTO` tạo:
 
 ```
 <db_dir>/backup/pre-migrate-0003-<YYYYMMDDTHHMMSS>.db      # container: /data/backup/…
