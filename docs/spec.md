@@ -23,7 +23,7 @@ Không làm (MVP): semantic cache, multi-tenant/team, OAuth subscription, transl
 | Upstream client | `reqwest` 0.12 (`rustls-tls`, `stream`) | TLS thuần Rust → image base `debian-slim`/`gcr.io/distroless`, không cần OpenSSL |
 | DB | SQLite **WAL** qua `sqlx` 0.8 (`sqlite`, runtime `query_as`, **không** dùng macro compile-time) | Không cần `DATABASE_URL` lúc build → `docker build` không phụ thuộc DB; migration nhúng bằng `sqlx::migrate!` |
 | Template | `askama` 0.12 (server-rendered) + **htmx vendored** trong `static/` | Một binary, không có bước build frontend (không npm/node trong image), hoạt động offline, đủ cho CRUD + bảng usage |
-| CSS | 1 file `static/app.css` viết tay (~500 dòng, design token) | Không Tailwind CLI, không CDN |
+| CSS | **Bootstrap 5.3.3 nhúng sẵn** trong `static/vendor/` + `static/theme.css` **chỉ token** (77 dòng, `:root` override `--bs-*`) | Không Tailwind CLI, không CDN, không build step; component lấy từ dist (HYP-417) |
 | Auth admin | `argon2` (argon2id) + session cookie HttpOnly/SameSite=Lax + CSRF double-submit | Chuẩn OWASP, không phụ thuộc dịch vụ ngoài |
 | Crypto | `aes-gcm` (AES-256-GCM), `subtle`, `zeroize` | Mã hoá upstream key at-rest, authenticated (chống sửa ciphertext) |
 | Hash key client | `argon2` (argon2id) + `blake3` cho cache fingerprint | Xem §6.2 |
@@ -52,7 +52,7 @@ src/
     providers.rs models.rs keys.rs usage.rs settings.rs
   middleware/        # auth admin, auth client key, request-id, rate-limit, quota guard
   templates/*.html   # askama
-  static/            # htmx.min.js (vendored, MIT), app.css
+  static/            # vendor/ (Bootstrap 5.3.3) + htmx.min.js (vendored) + theme.css + app.js
 migrations/0001_init.sql
 ```
 Ước lượng: ~6–8k dòng Rust, ~1.5k dòng template/CSS.
