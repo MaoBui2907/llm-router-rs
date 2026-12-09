@@ -45,6 +45,8 @@ const VERDICT_LINE =
  * @property {string} createdAt   RFC3339, nguyên văn từ API
  * @property {string} label       heading đã khớp, để log đúng cái đã đọc
  * @property {number} index       vị trí comment trong response (tie-break)
+ * @property {string|null} headSha  dòng `Head SHA:` của comment (HYP-425), `null` khi thiếu
+ * @property {string|null} branch  dòng `Branch:` của comment, `null` khi thiếu
  */
 
 /**
@@ -73,6 +75,8 @@ export function parseVerdicts(comments) {
         createdAt: String(comment.created_at ?? ''),
         label: line.trim(),
         index,
+        headSha: parseHeadSha(content),
+        branch: parseBranch(content),
       });
       // Một comment chỉ mang một verdict: dòng đầu tiên là dòng của nó.
       break;
@@ -87,6 +91,187 @@ export function parseVerdicts(comments) {
     if (aKey !== bKey) return aKey - bKey;
     return a.index - b.index;
   });
+}
+
+/**
+ * Dòng `Head SHA: <sha>` trong comment verdict (HYP-425).
+ *
+ * Bắt buộc theo AC-1: verdict không có dòng này thì **không** được tính. Chấp
+ * nhận in đậm quanh nhãn (`**Head SHA:**`) và backtick quanh sha, vì markdown
+ * của reviewer hay viết vậy; chỉ khớp ở đầu dòng để câu văn nhắc tới "Head
+ * SHA" không bị tính.
+ */
+const HEAD_SHA_LINE =
+  /^ {0,3}(?:\*\*|__)?head[ \t]*sha[ \t]*(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*`?([0-9a-f]{7,40})`?(?![0-9a-f])/i;
+
+/** Dòng `Branch: <branch>` — tuỳ chọn, chỉ để in ra cho người đọc. */
+const BRANCH_LINE = /^ {0,3}(?:\*\*|__)?branch[ \t]*(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*`?([^\s`]+)`?/i;
+
+/** SHA hợp lệ để so khớp: 7–40 ký tự hex. */
+const SHA_SHAPE = /^[0-9a-f]{7,40}$/;
+
+/**
+ * Lấy `Head SHA` mà comment verdict khai báo.
+ *
+ * @param {string} content
+ * @returns {string|null} sha đã hạ chữ thường, hoặc `null` khi thiếu/sai hình dạng
+ */
+export function parseHeadSha(content) {
+  if (typeof content !== 'string') return null;
+  for (const line of content.split(/\r?\n/)) {
+    const match = HEAD_SHA_LINE.exec(line.trimEnd());
+    if (match) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Lấy `Branch` mà comment verdict khai báo (tuỳ chọn).
+ *
+ * @param {string} content
+ * @returns {string|null}
+ */
+export function parseBranch(content) {
+  if (typeof content !== 'string') return null;
+  for (const line of content.split(/\r?\n/)) {
+    const match = BRANCH_LINE.exec(line.trimEnd());
+    if (match) return match[1];
+  }
+  return null;
+}
+
+/**
+ * So khớp sha verdict với head đang xét.
+ *
+ * Cho phép verdict ghi sha ngắn (≥7 ký tự) khi nó là tiền tố của head đầy đủ —
+ * `git rev-parse --short` là thứ reviewer hay copy. Ngược lại thì phải bằng
+ * hẳn: một sha dài hơn head không thể là cùng commit.
+ *
+ * @param {string|null} verdictSha
+ * @param {string|null} headSha
+ * @returns {boolean}
+ */
+export function headMatches(verdictSha, headSha) {
+  if (typeof verdictSha !== 'string' || typeof headSha !== 'string') return false;
+  const a = verdictSha.trim().toLowerCase();
+  const b = headSha.trim().toLowerCase();
+  if (!SHA_SHAPE.test(a) || !SHA_SHAPE.test(b)) return false;
+  if (a.length === b.length) return a === b;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return long.startsWith(short);
+}
+
+/** Mã quyết định của cổng review nghiêm ngặt (`decideReview`). */
+export const REVIEW_CODES = Object.freeze([
+  'PASS',
+  'FAIL',
+  'NONE',
+  'UNVERIFIED',
+  'SELF_REVIEW',
+  'NO_HEAD_SHA',
+  'HEAD_MISMATCH',
+]);
+
+/**
+ * @typedef {object} ReviewDecision
+ * @property {'allow'|'block'} outcome
+ * @property {string} code                 một phần tử của `REVIEW_CODES`
+ * @property {string} reason               rỗng khi allow
+ * @property {Verdict|null} latest         verdict gần nhất (mọi tác giả)
+ * @property {Verdict[]} verdicts          mọi verdict đọc được
+ * @property {string} headSha              head đang xét (đã chuẩn hoá)
+ * @property {string[]} reviewers          danh sách reviewer hợp lệ đã dùng
+ * @property {string[]} codeAuthors        danh sách người viết code (không được tự duyệt)
+ */
+
+/** @param {unknown} value @returns {string[]} */
+function idList(value) {
+  if (!value) return [];
+  const raw = value instanceof Set ? [...value] : Array.isArray(value) ? value : [value];
+  return [...new Set(raw.map((item) => String(item ?? '').trim()).filter(Boolean))];
+}
+
+/**
+ * Cổng review nghiêm ngặt của HYP-422/HYP-425: chỉ cho qua khi verdict gần nhất
+ * là **PASS của reviewer hợp lệ, không phải người viết code, trên đúng head SHA
+ * đang xét**.
+ *
+ * Thứ tự kiểm tra (dừng ở lỗi đầu tiên):
+ *
+ * 1. chưa có verdict nào → `NONE`;
+ * 2. verdict gần nhất do agent không nằm trong `reviewers` → `UNVERIFIED`;
+ * 3. verdict gần nhất do **người viết code** viết → `SELF_REVIEW` (kể cả khi
+ *    agent đó có trong `reviewers` — không ai được tự nghiệm thu phần mình viết);
+ * 4. verdict gần nhất là `FAIL` → `FAIL`;
+ * 5. verdict gần nhất thiếu dòng `Head SHA:` → `NO_HEAD_SHA` (AC-1: không được tính);
+ * 6. `Head SHA` của verdict khác head đang xét → `HEAD_MISMATCH`;
+ * 7. còn lại → `PASS` / `allow`.
+ *
+ * Luật dùng verdict **gần nhất theo thời gian**, không phải "verdict PASS gần
+ * nhất": một FAIL sau PASS phải khoá cổng, và một verdict rác của agent khác
+ * sau PASS cũng phải khoá cổng (không được lặng lẽ bỏ qua).
+ *
+ * @param {Array<Record<string, unknown>>} comments
+ * @param {{reviewers?: unknown, codeAuthors?: unknown, headSha?: string}} options
+ * @returns {ReviewDecision}
+ */
+export function decideReview(comments, options = {}) {
+  const reviewers = idList(options.reviewers);
+  const codeAuthors = idList(options.codeAuthors);
+  const headSha = String(options.headSha ?? '').trim().toLowerCase();
+
+  if (!SHA_SHAPE.test(headSha)) {
+    throw new Error(`head đang xét không hợp lệ: "${options.headSha ?? ''}" — cần 7–40 ký tự hex`);
+  }
+  if (reviewers.length === 0) {
+    throw new Error('thiếu danh sách reviewer hợp lệ — cấu hình qua --reviewer <agent-id>');
+  }
+
+  const verdicts = parseVerdicts(comments);
+  const latest = verdicts.length > 0 ? verdicts[verdicts.length - 1] : null;
+  /** @type {(code: string, reason: string) => ReviewDecision} */
+  const block = (code, reason) => ({ outcome: 'block', code, reason, latest, verdicts, headSha, reviewers, codeAuthors });
+
+  if (!latest) {
+    return block('NONE', 'issue chưa có verdict nào — cần reviewer kết luận trước khi ghi trạng thái');
+  }
+
+  if (!reviewers.includes(latest.authorId)) {
+    return block(
+      'UNVERIFIED',
+      `verdict không phải của reviewer hợp lệ: ${latest.verdict} do ${latest.authorId || 'thiếu author_id'} viết — reviewer hợp lệ: ${reviewers.join(', ')}`,
+    );
+  }
+
+  if (codeAuthors.includes(latest.authorId)) {
+    return block(
+      'SELF_REVIEW',
+      `verdict do người viết code của task viết (${latest.authorId}) — không được tự nghiệm thu phần mình viết; cần reviewer khác kết luận`,
+    );
+  }
+
+  if (latest.verdict === 'FAIL') {
+    return block(
+      'FAIL',
+      `verdict gần nhất là FAIL (${latest.createdAt}) — sửa xong và được review lại trước khi ghi trạng thái`,
+    );
+  }
+
+  if (!latest.headSha) {
+    return block(
+      'NO_HEAD_SHA',
+      `verdict ${latest.verdict} thiếu dòng "Head SHA: <sha>" — verdict không được tính; reviewer phải ghi rõ head đã review`,
+    );
+  }
+
+  if (!headMatches(latest.headSha, headSha)) {
+    return block(
+      'HEAD_MISMATCH',
+      `verdict PASS ghi Head SHA ${latest.headSha} nhưng head đang xét là ${headSha} — head đã đổi sau khi review; cần review lại trên head hiện tại`,
+    );
+  }
+
+  return { outcome: 'allow', code: 'PASS', reason: '', latest, verdicts, headSha, reviewers, codeAuthors };
 }
 
 /** @param {Verdict['authorId']} authorId @param {Verdict['kind']} kind @param {boolean} allowQa */
