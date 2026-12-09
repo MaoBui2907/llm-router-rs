@@ -22,7 +22,7 @@ Không làm (MVP): semantic cache, multi-tenant/team, OAuth subscription, transl
 | HTTP | `axum` 0.8 + `tokio` 1.x | Streaming SSE bằng `Body::from_stream`, router/handler rõ ràng, hệ sinh thái tower (timeout, trace, compression) |
 | Upstream client | `reqwest` 0.12 (`rustls-tls`, `stream`) | TLS thuần Rust → image base `debian-slim`/`gcr.io/distroless`, không cần OpenSSL |
 | DB | SQLite **WAL** qua `sqlx` 0.8 (`sqlite`, runtime `query_as`, **không** dùng macro compile-time) | Không cần `DATABASE_URL` lúc build → `docker build` không phụ thuộc DB; migration nhúng bằng `sqlx::migrate!` |
-| Template | `askama` 0.12 (server-rendered) + **htmx vendored** trong `static/` | Một binary, không có bước build frontend (không npm/node trong image), hoạt động offline, đủ cho CRUD + bảng usage |
+| Template | `askama` 0.12 (server-rendered) + **Bootstrap 5.3.3 + htmx, cả hai vendored** trong `static/vendor/` | Một binary, không có bước build frontend (không npm/node trong image), hoạt động offline, đủ cho CRUD + bảng usage |
 | CSS | **Bootstrap 5.3.3 nhúng sẵn** trong `static/vendor/` + `static/theme.css` **chỉ token** (77 dòng, `:root` override `--bs-*`) | Không Tailwind CLI, không CDN, không build step; component lấy từ dist (HYP-417) |
 | Auth admin | `argon2` (argon2id) + session cookie HttpOnly/SameSite=Lax + CSRF double-submit | Chuẩn OWASP, không phụ thuộc dịch vụ ngoài |
 | Crypto | `aes-gcm` (AES-256-GCM), `subtle`, `zeroize` | Mã hoá upstream key at-rest, authenticated (chống sửa ciphertext) |
