@@ -65,7 +65,9 @@
     <p class="small text-body-secondary">{{ note }}</p>
   {% endif %}
 
-  <form class="d-flex flex-column gap-3" method="post" action="/providers/preset/{{ slug }}/enable">
+  <form class="d-flex flex-column gap-3" method="post" action="/providers/preset/{{ slug }}/enable"
+        hx-post="/providers/preset/{{ slug }}/enable" hx-target="#providers-grid" hx-swap="outerHTML"
+        hx-push-url="false">
     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
     {% if !keyless %}
       <fieldset>

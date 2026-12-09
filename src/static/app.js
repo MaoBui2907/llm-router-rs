@@ -193,20 +193,26 @@
     // the operator looks at next) closes the dialog it came from. One rule, no
     // per-form markup: if the request started inside `#provider-dialog` and the
     // swap landed outside it, the dialog is done.
+    //
+    // `region`, not `target`: an `outerHTML` swap hands back the detached old
+    // node, whose `closest()` walks a severed tree and always answers "outside"
+    // — that is what closed the dialog right after a key was added to it.
+    // Where the landing place cannot be proven (detached and unresolvable), the
+    // dialog stays open: never close on doubt.
     var origin = event.detail.elt;
     var nativeDialog = document.getElementById('provider-dialog');
     var cameFromDialog = origin && origin.closest && nativeDialog &&
       origin.closest('#provider-dialog-body');
-    var landedInDialog = nativeDialog && target.closest &&
-      target.closest('#provider-dialog-body');
-    if (cameFromDialog && !landedInDialog && nativeDialog.open) {
+    var landedInDialog = nativeDialog && region.isConnected && region.closest &&
+      region.closest('#provider-dialog-body');
+    if (cameFromDialog && region.isConnected && !landedInDialog && nativeDialog.open) {
       nativeDialog.close();
     }
 
     // Content is in place first, then the dialog opens: opening before the swap
     // is what made the dialog flicker in the old UI, and `hx-trigger="load"`
     // (which opened it with a third request) is gone.
-    if (landedInDialog && !nativeDialog.open) {
+    if (landedInDialog && nativeDialog && !nativeDialog.open) {
       nativeDialog.showModal();
       return;
     }

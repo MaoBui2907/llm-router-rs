@@ -1225,28 +1225,21 @@ impl GridTemplate {
     fn answer(mut self, level: &str, message: &str) -> Result<Response, AdminError> {
         self.flash_level = level.to_string();
         self.flash_text = message.to_string();
-        Ok(htmx_fragment(self.render()?, level, message))
+        Ok(htmx_fragment(self.render()?))
     }
 }
 
-/// One htmx answer: the fragment body plus, when there is something to say, the
-/// `HX-Trigger` flash the page's single toast region renders.
+/// One htmx answer: just the fragment body.
 ///
 /// Always `200`: htmx does not swap a non-2xx response by default, so an error
 /// that came back as `400` would leave the operator staring at stale markup with
-/// no message anywhere. Errors therefore travel as a `danger` flash (and, on the
-/// key card, as `key_error` in the markup), never as a status code the swap
-/// silently drops.
-fn htmx_fragment(html: String, level: &str, message: &str) -> Response {
-    let response = Html(html).into_response();
-    if message.is_empty() {
-        return response;
-    }
-    crate::admin::with_header(
-        response,
-        header::HeaderName::from_static("hx-trigger"),
-        crate::admin::hx_flash(level, message),
-    )
+/// no message anywhere. Errors therefore travel as copy inside the swapped
+/// fragment (the grid's inline alert, the key card's `key_error`), never as a
+/// status code the swap silently drops. The fragment carries its own message, so
+/// it does **not** also fire `HX-Trigger`: the operator must see the reason once,
+/// next to the thing it is about — not as a second, contextless toast.
+fn htmx_fragment(html: String) -> Response {
+    Html(html).into_response()
 }
 
 /// The key pool card on its own (`providers/keys.html`), which is also the swap
@@ -1306,13 +1299,8 @@ impl KeysTemplate {
         error: String,
         notice: String,
     ) -> Result<Response, AdminError> {
-        let template = Self::load(state, session, row, error.clone(), notice.clone()).await?;
-        let (level, message) = if !error.is_empty() {
-            ("danger", error)
-        } else {
-            ("success", notice)
-        };
-        Ok(htmx_fragment(template.render()?, level, &message))
+        let template = Self::load(state, session, row, error, notice).await?;
+        Ok(htmx_fragment(template.render()?))
     }
 }
 

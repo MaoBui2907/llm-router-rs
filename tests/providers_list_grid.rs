@@ -263,6 +263,20 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
 async fn a_card_opens_a_dialog_without_navigating() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
+    // The unconfigured dialog's enable form must be an htmx swap onto the grid,
+    // not a plain submit: the demo run of HYP-418 caught it navigating away to
+    // the fragment URL, the "bấm nút loạn" bug in its smallest form.
+    let fresh = browser.get("/providers/dialog?preset=openrouter").await;
+    assert_eq!(fresh.status, 200, "{}", fresh.body);
+    assert!(
+        fresh
+            .body
+            .contains("hx-post=\"/providers/preset/openrouter/enable\"")
+            && fresh.body.contains("hx-target=\"#providers-grid\"")
+            && fresh.body.contains("hx-swap=\"outerHTML\""),
+        "the enable form swaps the grid in place: {}",
+        fresh.body
+    );
     // Long enough that "the page does not contain this string" is a real
     // assertion rather than one that passes because the fixture is 4 chars.
     let upstream_key = format!("sk-or-v1-FIXTURE-{}", "a1b2c3d4e5f6");
