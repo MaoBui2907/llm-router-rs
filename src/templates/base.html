@@ -21,23 +21,27 @@
 <body class="bg-body-tertiary">
   <a class="visually-hidden-focusable" href="#main">Tới nội dung chính</a>
   <header class="navbar navbar-expand bg-white border-bottom sticky-top">
-    <div class="container-xxl">
+    {#- `flex-wrap` is not decoration: the navbar holds four groups (brand, main
+        nav, secondary nav, identity + logout) and at 800px they add up to 828px
+        — measured in a real browser, the whole page scrolled sideways by 28px.
+        Wrapping lets the last group fall to a second row instead. -#}
+    <div class="container-xxl d-flex flex-wrap align-items-center gap-2">
       <a class="navbar-brand d-flex align-items-center gap-2" href="/">
         <span class="badge text-bg-dark rounded-1">LR</span>
         <span class="fw-semibold">{{ base.site_name }}</span><span class="text-body-secondary">· admin</span>
       </a>
-      <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+      <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto">
         <li class="nav-item"><a class="nav-link{% if base.nav == "dashboard" %} active{% endif %}" href="/"{% if base.nav == "dashboard" %} aria-current="page"{% endif %}>Tổng quan</a></li>
         <li class="nav-item"><a class="nav-link{% if base.nav == "usage" %} active{% endif %}" href="/usage"{% if base.nav == "usage" %} aria-current="page"{% endif %}>Usage</a></li>
         <li class="nav-item"><a class="nav-link{% if base.nav == "providers" %} active{% endif %}" href="/providers"{% if base.nav == "providers" %} aria-current="page"{% endif %}>Provider</a></li>
         <li class="nav-item"><a class="nav-link{% if base.nav == "models" %} active{% endif %}" href="/models"{% if base.nav == "models" %} aria-current="page"{% endif %}>Model alias</a></li>
         <li class="nav-item"><a class="nav-link{% if base.nav == "keys" %} active{% endif %}" href="/keys"{% if base.nav == "keys" %} aria-current="page"{% endif %}>Client key</a></li>
       </ul>
-      <ul class="navbar-nav d-flex flex-row gap-1">
+      <ul class="navbar-nav d-flex flex-row flex-wrap gap-1">
         <li class="nav-item"><a class="nav-link{% if base.nav == "settings" %} active{% endif %}" href="/settings"{% if base.nav == "settings" %} aria-current="page"{% endif %}>Cài đặt</a></li>
         <li class="nav-item"><a class="nav-link{% if base.nav == "sessions" %} active{% endif %}" href="/sessions"{% if base.nav == "sessions" %} aria-current="page"{% endif %}>Phiên</a></li>
       </ul>
-      <div class="d-flex align-items-center gap-3 ms-3">
+      <div class="d-flex align-items-center gap-3 ms-md-3">
         <span class="small text-body-secondary"><strong class="text-body">{{ base.admin_email }}</strong> · {{ base.admin_role }}</span>
         <form method="post" action="/logout">
           <input type="hidden" name="_csrf" value="{{ base.csrf }}">
