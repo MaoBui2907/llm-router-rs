@@ -190,8 +190,8 @@ async fn the_key_form_rejects_bad_input_without_creating_a_row() {
             "invalid form re-renders ({label:?} {period:?} {quota:?} {warn:?} {rpm:?} {expires:?})"
         );
         assert!(
-            reply.body.contains("banner error"),
-            "an error banner is expected for {label:?}/{period:?}/{quota:?}/{warn:?}/{rpm:?}/{expires:?}"
+            reply.body.contains("alert-danger"),
+            "an error alert is expected for {label:?}/{period:?}/{quota:?}/{warn:?}/{rpm:?}/{expires:?}"
         );
         assert!(!reply.body.contains("plaintext-key"), "no key was created");
     }
@@ -227,8 +227,16 @@ async fn revoking_a_key_rejects_the_next_request_with_key_revoked() {
     let reply = browser
         .post_form(&format!("/keys/{key_row_id}/revoke"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302);
-    assert_eq!(reply.location.as_deref(), Some("/keys?ok=key_revoked"));
+    assert_eq!(
+        reply.status, 200,
+        "revoke answers a table fragment: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Đã thu hồi"),
+        "the fragment carries the revoked flash: {}",
+        reply.body
+    );
 
     let row = harness.key_row(key_row_id).await;
     assert!(row.revoked_at.is_some(), "revoked_at is stamped");
@@ -275,11 +283,12 @@ async fn rotating_a_key_invalidates_the_old_secret_immediately() {
     let reply = browser
         .post_form(&format!("/keys/{key_row_id}/rotate"), &[("_csrf", &csrf)])
         .await;
-    let location = reply.location.clone().expect("reveal location");
-    assert!(location.starts_with("/keys/reveal/"));
-
-    let page = browser.get(&location).await;
-    let new_key = input_value_by_id(&page.body, "plaintext-key").expect("new plaintext");
+    assert_eq!(
+        reply.status, 200,
+        "rotate answers a table fragment: {}",
+        reply.body
+    );
+    let new_key = input_value_by_id(&reply.body, "plaintext-key").expect("new plaintext");
     assert_ne!(new_key, old_key, "rotate produces a different secret");
     let (old_id, _) = assert_key_shape(&old_key);
     let (new_id, _) = assert_key_shape(&new_key);
@@ -439,7 +448,7 @@ async fn a_key_created_without_a_warn_ratio_uses_the_saved_default() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let warn_ratio_pct: i64 = sqlx::query_scalar(
         "SELECT warn_ratio_pct FROM client_key WHERE label = 'api-client' ORDER BY id DESC",

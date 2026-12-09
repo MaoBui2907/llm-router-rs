@@ -1,105 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Model alias{% endblock %}
 {% block content %}
-<div class="page-head">
+<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
   <div>
-    <span class="eyebrow">Định tuyến model</span>
-    <h1>Model alias</h1>
-    <p class="lede">
+    <p class="text-uppercase small text-body-secondary mb-1">Định tuyến model</p>
+    <h1 class="h3 mb-1">Model alias</h1>
+    <p class="text-body-secondary mb-0">
       Tên client gửi trong <code>model</code> → danh sách target theo thứ tự ưu tiên.
       Giá và context lấy theo target đang phục vụ (target nhỏ nhất còn sống).
     </p>
   </div>
-  <div class="toolbar">
-    <a class="button" href="/models/new">Thêm alias</a>
+  <div class="d-flex gap-2 flex-shrink-0">
+    <a class="btn btn-primary btn-sm" href="/models/new">Thêm alias</a>
   </div>
 </div>
 
-{% if aliases.is_empty() %}
-  <div class="empty">
-    <p class="empty-title">Chưa có model alias nào</p>
-    <p class="empty-text">Alias là tên client gửi đi. Không có alias thì <code>/v1/chat/completions</code> trả <code>404 model_not_found</code>.</p>
-    <ol class="empty-steps">
-      <li><span>Thêm provider và key upstream.</span></li>
-      <li><span>Tạo alias, trỏ tới model upstream thật, nhập giá input/cached/output.</span></li>
-      <li><span>Gọi thử bằng <code>curl</code> với <code>model</code> là alias vừa tạo.</span></li>
-    </ol>
-    <p class="empty-action"><a class="button" href="/models/new">Thêm alias đầu tiên</a></p>
-  </div>
-{% else %}
-<div class="table-wrap table-scroll" role="region" tabindex="0"
-     aria-label="Model alias — bảng alias cuộn được">
-  <table class="table-sticky-first">
-    <caption>Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
-    <thead>
-      <tr>
-        <th scope="col">Alias</th>
-        <th scope="col">Mặt phẳng</th>
-        <th scope="col">Target đầu tiên</th>
-        <th scope="col" class="num">Target<span class="th-unit">số lượng</span></th>
-        <th scope="col">Chọn target</th>
-        <th scope="col" class="num">Input<span class="th-unit">USD / 1M</span></th>
-        <th scope="col" class="num">Cached<span class="th-unit">USD / 1M</span></th>
-        <th scope="col" class="num">Output<span class="th-unit">USD / 1M</span></th>
-        <th scope="col" class="num">Context<span class="th-unit">token</span></th>
-        <th scope="col">Trạng thái</th>
-        <th scope="col"><span class="sr-only">Hành động</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for a in aliases %}
-      <tr>
-        <td><a class="cell-primary" href="/models/{{ a.id }}">{{ a.alias }}</a></td>
-        {#- Two aliases may share a name on different planes, so the plane is a
-            column, not a tooltip: without it the list is ambiguous. -#}
-        <td><span class="badge neutral" data-plane="{{ a.plane }}">{{ a.plane_display() }}</span></td>
-        <td class="mono">{{ a.provider_name }} · {{ a.upstream_model }}</td>
-        <td class="num mono">
-          {{ a.target_count }}
-          {% if a.has_fallback() %}<span class="cell-sub">có fallback</span>{% endif %}
-        </td>
-        <td>
-          <span class="badge accent">{{ a.strategy_display() }}</span>
-          {% if a.round_robin() %}<span class="cell-sub">sticky {{ a.sticky_limit }}</span>{% endif %}
-        </td>
-        <td class="num mono">{{ a.price_in_display() }}</td>
-        <td class="num mono">{{ a.cached_price_display() }}</td>
-        <td class="num mono">{{ a.price_out_display() }}</td>
-        <td class="num mono">{{ a.context_display() }}</td>
-        <td>
-          {% if a.enabled() %}
-            {% if a.routable() %}
-              <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>phục vụ</span>
-            {% else if a.target_count == 0 %}
-              <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>chưa có target</span>
-            {% else %}
-              <span class="badge warn"><span class="badge-dot" aria-hidden="true"></span>provider đang tắt</span>
-            {% endif %}
-          {% else %}
-            <span class="badge neutral"><span class="badge-dot" aria-hidden="true"></span>tắt</span>
-          {% endif %}
-        </td>
-        <td>
-          <div class="cell-actions">
-            <form class="inline-form" method="post" action="/models/{{ a.id }}/toggle">
-              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-              <button class="tiny secondary" type="submit">{% if a.enabled() %}Tắt{% else %}Bật{% endif %}</button>
-            </form>
-            <form class="inline-form" method="post" action="/models/{{ a.id }}/archive"
-                  data-confirm="Archive alias {{ a.alias }}?">
-              <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-              <button class="tiny danger" type="submit">Archive</button>
-            </form>
-          </div>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-<p class="footnote">
-  Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên
-  sửa giá không làm sai lịch sử. Cột giá ở trên là của target đầu tiên — mỗi target giữ giá riêng.
-</p>
-{% endif %}
+{% include "models/table.html" %}
 {% endblock %}

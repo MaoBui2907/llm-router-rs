@@ -204,7 +204,7 @@ async fn seed_decision(
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "decision alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "decision alias create: {}", reply.body);
     let alias_id =
         sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 AND plane = 'decision'")
             .bind(alias)
@@ -240,7 +240,7 @@ async fn seed_llm(
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "llm alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "llm alias create: {}", reply.body);
     let alias_id =
         sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 AND plane = 'llm'")
             .bind(alias)
@@ -509,7 +509,7 @@ async fn ac3_a_tiny_token_count_still_costs_one_micro_usd() {
             0,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let (key, key_row_id) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -742,7 +742,7 @@ async fn ac4_the_same_name_on_both_planes_serves_each_plane_its_own_target() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let reply = harness
         .create_alias_on(
             &mut browser,
@@ -756,7 +756,7 @@ async fn ac4_the_same_name_on_both_planes_serves_each_plane_its_own_target() {
         )
         .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "the same name on the other plane: {}",
         reply.body
     );
@@ -885,7 +885,7 @@ async fn ac5_a_401_cools_the_key_and_moves_to_the_next_one() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
@@ -968,7 +968,7 @@ async fn ac5_a_429_honours_retry_after_and_moves_to_the_next_key() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -1085,7 +1085,7 @@ async fn ac5_a_503_falls_back_to_the_sibling_key() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -1182,7 +1182,7 @@ async fn ac5_an_unreachable_decision_upstream_is_a_502_with_no_retry_loop() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -1358,7 +1358,7 @@ async fn ac9_models_separates_the_two_planes_and_labels_every_entry() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let reply = harness
         .create_alias_on(
             &mut browser,
@@ -1371,7 +1371,7 @@ async fn ac9_models_separates_the_two_planes_and_labels_every_entry() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;

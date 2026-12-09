@@ -1,0 +1,105 @@
+{#- `/models` table — the swap target of every action taken on an alias row.
+
+    Rendered twice: `{% include %}`d by `models/list.html`, and on its own as the
+    answer to `POST /models/{id}/toggle` and `POST /models/{id}/archive`. That is
+    why it has no `extends` and no page chrome: an htmx answer swaps it over
+    `#models-region` (`outerHTML`, so the root element carries the id).
+
+    Hard rule: no secret can reach this fragment. Prices are display-only. -#}
+{%- import "macros.html" as ui -%}
+<div id="models-region">
+  {% if !flash_text.is_empty() %}
+    <div class="alert {% if flash_level == "danger" %}alert-danger{% else %}alert-success{% endif %} d-flex align-items-center gap-2 mb-3"
+         role="{% if flash_level == "danger" %}alert{% else %}status{% endif %}">
+      <span aria-hidden="true">{% if flash_level == "danger" %}!{% else %}✓{% endif %}</span>
+      <div>{{ flash_text }}</div>
+    </div>
+  {% endif %}
+
+  {% if aliases.is_empty() %}
+    {% call ui::empty_state("Chưa có model alias nào", "Alias là tên client gửi đi. Không có alias thì /v1/chat/completions trả 404 model_not_found.") %}
+  {% else %}
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0" id="models-table">
+        <caption class="px-3">Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
+        <thead>
+          <tr>
+            <th scope="col">Alias</th>
+            <th scope="col">Mặt phẳng</th>
+            <th scope="col">Target đầu tiên</th>
+            <th scope="col" class="text-end">Target</th>
+            <th scope="col">Chọn target</th>
+            <th scope="col" class="text-end">Input<span class="d-block small text-body-secondary">USD / 1M</span></th>
+            <th scope="col" class="text-end">Cached<span class="d-block small text-body-secondary">USD / 1M</span></th>
+            <th scope="col" class="text-end">Output<span class="d-block small text-body-secondary">USD / 1M</span></th>
+            <th scope="col" class="text-end">Context<span class="d-block small text-body-secondary">token</span></th>
+            <th scope="col">Trạng thái</th>
+            <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in aliases %}
+          <tr>
+            <td><a class="fw-semibold" href="/models/{{ a.id }}">{{ a.alias }}</a></td>
+            {#- Two aliases may share a name on different planes, so the plane is a
+                column, not a tooltip: without it the list is ambiguous. -#}
+            <td><span class="badge text-bg-secondary" data-plane="{{ a.plane }}">{{ a.plane_display() }}</span></td>
+            <td class="font-monospace small">{{ a.provider_name }} · {{ a.upstream_model }}</td>
+            <td class="text-end font-monospace">
+              {{ a.target_count }}
+              {% if a.has_fallback() %}<span class="d-block small text-body-secondary">có fallback</span>{% endif %}
+            </td>
+            <td>
+              {% call ui::badge("primary", a.strategy_display()) %}
+              {% if a.round_robin() %}<span class="d-block small text-body-secondary">sticky {{ a.sticky_limit }}</span>{% endif %}
+            </td>
+            <td class="text-end font-monospace">{{ a.price_in_display() }}</td>
+            <td class="text-end font-monospace">{{ a.cached_price_display() }}</td>
+            <td class="text-end font-monospace">{{ a.price_out_display() }}</td>
+            <td class="text-end font-monospace">{{ a.context_display() }}</td>
+            <td>
+              {% if a.enabled() %}
+                {% if a.routable() %}
+                  {% call ui::badge("success", "phục vụ") %}
+                {% else if a.target_count == 0 %}
+                  {% call ui::badge("warning", "chưa có target") %}
+                {% else %}
+                  {% call ui::badge("warning", "provider đang tắt") %}
+                {% endif %}
+              {% else %}
+                {% call ui::badge("secondary", "tắt") %}
+              {% endif %}
+            </td>
+            <td class="text-end">
+              <div class="d-flex gap-1 justify-content-end">
+                <form method="post" action="/models/{{ a.id }}/toggle"
+                      hx-post="/models/{{ a.id }}/toggle"
+                      hx-target="#models-region" hx-swap="outerHTML">
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <button class="btn btn-sm btn-outline-secondary" type="submit"
+                          data-focus-id="toggle-{{ a.id }}">{% if a.enabled() %}Tắt{% else %}Bật{% endif %}</button>
+                </form>
+                <form method="post" action="/models/{{ a.id }}/archive"
+                      hx-post="/models/{{ a.id }}/archive"
+                      hx-target="#models-region" hx-swap="outerHTML"
+                      hx-trigger="confirmed"
+                      data-confirm="Archive alias {{ a.alias }}?">
+                  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                  <button class="btn btn-sm btn-outline-danger" type="submit"
+                          data-focus-id="archive-{{ a.id }}">Archive</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <p class="text-body-secondary small mt-2 mb-0">
+    Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên
+    sửa giá không làm sai lịch sử. Cột giá ở trên là của target đầu tiên — mỗi target giữ giá riêng.
+  </p>
+  {% endif %}
+</div>

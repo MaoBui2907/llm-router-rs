@@ -398,7 +398,7 @@ async fn an_openrouter_decision_alias_saves_after_enabling_the_card() {
         )
         .await;
     assert_eq!(
-        alias.status, 302,
+        alias.status, 303,
         "a decision alias on the OpenRouter provider must save: {}",
         alias.body
     );

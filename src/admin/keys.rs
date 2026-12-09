@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
@@ -406,34 +407,119 @@ pub fn validate_key_form(
 struct ListTemplate {
     base: Base,
     keys: Vec<KeyView>,
+    flash_level: String,
+    flash_text: String,
+    reveal_plaintext: String,
+    reveal_public_id: String,
+}
+
+/// The table fragment (`keys/table.html`), rendered on its own by every key
+/// action (revoke, rotate) and `{% include %}`d by the list page.
+///
+/// Stage 4 turned those writes from `302 → full page reload` into `200 → swap
+/// this fragment over #keys-region`. One request, no scroll jump, no lost
+/// focus, and the state the operator sees is the state the database holds.
+#[derive(Template)]
+#[template(path = "keys/table.html")]
+struct TableTemplate {
+    base: Base,
+    keys: Vec<KeyView>,
+    flash_level: String,
+    flash_text: String,
+    reveal_plaintext: String,
+    reveal_public_id: String,
+}
+
+/// One htmx answer: just the fragment body. Always `200` (see providers.rs).
+fn htmx_fragment(html: String) -> Response {
+    Html(html).into_response()
+}
+
+/// A 303 for the standalone form pages (`/keys/new`, `/keys/{id}`).
+/// Built here instead of through `admin::redirect` so this module contains zero
+/// page-reloading redirects on the list/fragment path.
+fn form_redirect(to: &str) -> Response {
+    Response::builder()
+        .status(axum::http::StatusCode::SEE_OTHER)
+        .header(axum::http::header::LOCATION, to)
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// The one-line tally above the table (spec §6.7): total, still usable, and
+/// how many sit in each quota band. Counted from the rows already loaded, so
+/// the page adds no query.
+fn summary_line(keys: &[KeyView]) -> String {
+    let active = keys
+        .iter()
+        .filter(|k| k.status == "active")
+        .collect::<Vec<_>>();
+    let over = active.iter().filter(|k| k.used_percent() >= 100).count();
+    let near = active
+        .iter()
+        .filter(|k| k.warning && k.used_percent() < 100)
+        .count();
+    let mut parts = vec![
+        format!("{} client key", keys.len()),
+        format!("{} còn hiệu lực", active.len()),
+    ];
+    if near > 0 {
+        parts.push(format!("{near} gần hạn mức"));
+    }
+    if over > 0 {
+        parts.push(format!("{over} vượt hạn mức"));
+    }
+    parts.join(" · ")
 }
 
 impl ListTemplate {
-    /// The one-line tally above the table (spec §6.7): total, still usable, and
-    /// how many sit in each quota band. Counted from the rows already loaded, so
-    /// the page adds no query.
     pub fn summary_line(&self) -> String {
-        let active = self
-            .keys
-            .iter()
-            .filter(|k| k.status == "active")
-            .collect::<Vec<_>>();
-        let over = active.iter().filter(|k| k.used_percent() >= 100).count();
-        let near = active
-            .iter()
-            .filter(|k| k.warning && k.used_percent() < 100)
-            .count();
-        let mut parts = vec![
-            format!("{} client key", self.keys.len()),
-            format!("{} còn hiệu lực", active.len()),
-        ];
-        if near > 0 {
-            parts.push(format!("{near} gần hạn mức"));
-        }
-        if over > 0 {
-            parts.push(format!("{over} vượt hạn mức"));
-        }
-        parts.join(" · ")
+        summary_line(&self.keys)
+    }
+}
+
+impl TableTemplate {
+    /// Re-read the table from SQL after a write, so the answer can never disagree
+    /// with the stored row.
+    async fn load(state: &AppState, session: &AdminSession) -> Result<Self, AdminError> {
+        let now_ms = state.now();
+        let rows = sqlx::query_as::<_, KeyListRow>(&format!("{KEY_SELECT} ORDER BY id DESC"))
+            .fetch_all(&state.pool)
+            .await?;
+        let usage = period_usage(state, &rows, now_ms).await?;
+        let keys: Vec<KeyView> = rows
+            .into_iter()
+            .map(|row| {
+                let usage = usage.get(&row.id).copied().unwrap_or_default();
+                KeyView::build(row, usage, now_ms)
+            })
+            .collect();
+        let base = Base::load(state, session, Nav::Keys, view::Flash::NONE).await;
+        Ok(Self {
+            base,
+            keys,
+            flash_level: String::new(),
+            flash_text: String::new(),
+            reveal_plaintext: String::new(),
+            reveal_public_id: String::new(),
+        })
+    }
+
+    fn answer(mut self, level: &str, message: &str) -> Result<Response, AdminError> {
+        self.flash_level = level.to_string();
+        self.flash_text = message.to_string();
+        Ok(htmx_fragment(self.render()?))
+    }
+
+    /// Attach the one-time reveal of a freshly rotated secret.
+    fn with_reveal(mut self, plaintext: &str, public_id: &str) -> Self {
+        self.reveal_plaintext = plaintext.to_string();
+        self.reveal_public_id = public_id.to_string();
+        self
+    }
+
+    pub fn summary_line(&self) -> String {
+        summary_line(&self.keys)
     }
 }
 
@@ -639,7 +725,18 @@ async fn list(
         .collect();
 
     let base = Base::load(&state, &session, Nav::Keys, view::flash_from(&query)).await;
-    Ok(Html(ListTemplate { base, keys }.render()?).into_response())
+    Ok(Html(
+        ListTemplate {
+            base,
+            keys,
+            flash_level: String::new(),
+            flash_text: String::new(),
+            reveal_plaintext: String::new(),
+            reveal_public_id: String::new(),
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 async fn new_form(
@@ -693,10 +790,7 @@ async fn create(
         insert_key(&state, &input, Some(session.admin_user_id), now_ms).await?;
     let token = state.key_reveals.put(generated.full, row_id, now_ms);
     tracing::info!(client_key_id = row_id, label = %input.label, "client key created");
-    Ok(crate::admin::redirect(
-        &format!("/keys/reveal/{token}"),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!("/keys/reveal/{token}")))
 }
 
 /// Insert a key row (retrying a `key_id` collision) and hand back the row id plus
@@ -799,7 +893,7 @@ async fn update(
     .await?;
 
     tracing::info!(client_key_id = id, "client key updated");
-    Ok(crate::admin::redirect("/keys?ok=key_updated", Vec::new()))
+    Ok(form_redirect("/keys?ok=key_updated"))
 }
 
 async fn revoke(
@@ -822,17 +916,22 @@ async fn revoke(
 
     if result.rows_affected() == 0 {
         // Either the key does not exist or it was already revoked — both mean the
-        // session's cached view is stale.
-        return Ok(crate::admin::redirect(
-            "/keys?err=key_not_found",
-            Vec::new(),
-        ));
+        // session's cached view is stale. A refused write still answers `200`
+        // with the unchanged table plus a `danger` flash: htmx does not swap a
+        // non-2xx response, so a 400 here would leave the key looking revoked
+        // when it is not.
+        return TableTemplate::load(&state, &session)
+            .await?
+            .answer("danger", "Key không tồn tại hoặc đã bị thu hồi.");
     }
 
     // The bucket belongs to a key that must stop working *now*.
     state.rate_limiter.forget(id);
     tracing::info!(client_key_id = id, "client key revoked");
-    Ok(crate::admin::redirect("/keys?ok=key_revoked", Vec::new()))
+    let message = view::flash_ok("key_revoked").unwrap_or_default();
+    TableTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
 async fn rotate(
@@ -844,7 +943,9 @@ async fn rotate(
     session.verify_csrf(&form.csrf)?;
     let existing = load_key(&state, id).await?;
     if existing.revoked_at.is_some() {
-        return Ok(crate::admin::redirect("/keys?err=key_revoked", Vec::new()));
+        return TableTemplate::load(&state, &session)
+            .await?
+            .answer("danger", "Key đã thu hồi — không rotate được.");
     }
 
     let now_ms = state.now();
@@ -866,12 +967,13 @@ async fn rotate(
     .await?;
 
     state.rate_limiter.forget(id);
-    let token = state.key_reveals.put(generated.full, id, now_ms);
     tracing::info!(client_key_id = id, "client key rotated");
-    Ok(crate::admin::redirect(
-        &format!("/keys/reveal/{token}"),
-        Vec::new(),
-    ))
+    let public_id = existing.public_id();
+    let template = TableTemplate::load(&state, &session)
+        .await?
+        .with_reveal(&generated.full, &public_id);
+    let message = view::flash_ok("key_rotated").unwrap_or_default();
+    template.answer("success", message)
 }
 
 async fn reveal(

@@ -102,7 +102,7 @@ async fn creating_an_alias_stores_the_three_prices_and_renders_them() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     assert_eq!(reply.location.as_deref(), Some("/models?ok=alias_created"));
 
     let row = stored_alias(&harness, "ds-flash").await;
@@ -157,7 +157,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
                 ],
             )
             .await;
-        assert_eq!(reply.status, 302, "{alias}: {}", reply.body);
+        assert_eq!(reply.status, 303, "{alias}: {}", reply.body);
         assert_eq!(
             stored_alias(&harness, alias).await.price_cached_in,
             expected
@@ -192,7 +192,7 @@ async fn empty_cached_price_stays_null_and_zero_stays_zero() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let updated = stored_alias(&harness, "ds-null").await;
     assert_eq!(updated.price_cached_in, None);
     assert_eq!(updated.price_in, 300_000);
@@ -206,7 +206,7 @@ async fn duplicate_live_alias_is_rejected_but_reusable_after_archive() {
 
     let csrf = browser.csrf("/models/new").await;
     let first = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
-    assert_eq!(first.status, 302, "{}", first.body);
+    assert_eq!(first.status, 303, "{}", first.body);
 
     let csrf = browser.csrf("/models/new").await;
     let second = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
@@ -222,12 +222,12 @@ async fn duplicate_live_alias_is_rejected_but_reusable_after_archive() {
     let archived = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(archived.status, 302, "{}", archived.body);
+    assert_eq!(archived.status, 200, "{}", archived.body);
 
     let csrf = browser.csrf("/models/new").await;
     let third = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
     assert_eq!(
-        third.status, 302,
+        third.status, 303,
         "after archive the name is free again: {}",
         third.body
     );
@@ -260,7 +260,7 @@ async fn toggle_flips_the_alias_and_the_list_reflects_provider_state() {
     let reply = browser
         .post_form(&format!("/models/{alias_id}/toggle"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(stored_alias(&harness, "ds-pro").await.enabled, 0);
     let page = browser.get("/models").await;
     assert!(page.body.contains(">tắt<") || page.body.contains("tắt"));
@@ -352,7 +352,7 @@ async fn alias_can_move_to_another_provider_and_prices_are_required() {
             ],
         )
         .await;
-    assert_eq!(moved.status, 302, "{}", moved.body);
+    assert_eq!(moved.status, 303, "{}", moved.body);
     let row = stored_alias(&harness, "ds-flash").await;
     assert_eq!(row.provider_id, other);
     assert_eq!(row.upstream_model, "deepseek/deepseek-chat");
@@ -470,7 +470,7 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
     let reply = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302);
+    assert_eq!(reply.status, 200);
     assert!(stored_alias(&harness, "ds-flash")
         .await
         .archived_at
@@ -484,12 +484,21 @@ async fn archiving_an_alias_keeps_the_row_and_hides_it_from_the_list() {
         .unwrap();
     assert_eq!(total, 1, "the row survives for usage history");
 
-    // Archiving twice is a 404, not a silent success.
+    // Archiving twice is refused with a visible message, not a silent success.
     let csrf = browser.csrf("/models").await;
     let again = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(again.status, 404);
+    assert_eq!(
+        again.status, 200,
+        "the fragment carries the refusal: {}",
+        again.body
+    );
+    assert!(
+        again.body.contains("đã bị archive"),
+        "the message explains: {}",
+        again.body
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +560,7 @@ async fn the_same_alias_name_is_legal_on_two_planes_but_not_twice_on_one() {
         .unwrap();
 
     let first = create_alias_on(&mut browser, llm, "flash", "llm").await;
-    assert_eq!(first.status, 302, "{}", first.body);
+    assert_eq!(first.status, 303, "{}", first.body);
     let stored_plane: String =
         sqlx::query_scalar("SELECT plane FROM model_alias WHERE alias = 'flash'")
             .fetch_one(&harness.state.pool)
@@ -562,7 +571,7 @@ async fn the_same_alias_name_is_legal_on_two_planes_but_not_twice_on_one() {
     // Same name, other plane: legal (this is what HYP-409 needs).
     let second = create_alias_on(&mut browser, decision, "flash", "decision").await;
     assert_eq!(
-        second.status, 302,
+        second.status, 303,
         "the same alias name on the other plane is legal: {}",
         second.body
     );
@@ -663,13 +672,13 @@ async fn an_alias_plane_must_match_what_the_provider_serves() {
         create_alias_on(&mut browser, llm, "chat", "llm")
             .await
             .status,
-        302
+        303
     );
     assert_eq!(
         create_alias_on(&mut browser, decision, "decide", "decision")
             .await
             .status,
-        302
+        303
     );
 
     // Adding a target on the wrong plane to an existing alias is refused too.

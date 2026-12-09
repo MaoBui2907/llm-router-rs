@@ -252,7 +252,7 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
             ],
         )
         .await;
-    assert_eq!(created.status, 302, "{}", created.body);
+    assert_eq!(created.status, 303, "{}", created.body);
 
     let csrf = browser.csrf("/providers").await;
     let blocked = browser
@@ -282,7 +282,7 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
     let archived_alias = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(archived_alias.status, 302, "{}", archived_alias.body);
+    assert_eq!(archived_alias.status, 200, "{}", archived_alias.body);
 
     let csrf = browser.csrf("/providers").await;
     let ok = browser
@@ -646,7 +646,7 @@ async fn no_page_contains_a_plaintext_key_or_the_master_key_name() {
             ],
         )
         .await;
-    assert_eq!(created.status, 302, "{}", created.body);
+    assert_eq!(created.status, 303, "{}", created.body);
     let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
         .fetch_one(&harness.state.pool)
         .await

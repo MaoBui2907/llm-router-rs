@@ -613,7 +613,7 @@ impl Harness {
         form.push(("_csrf", csrf.as_str()));
         let reply = browser.post_form("/keys", &form).await;
         assert_eq!(
-            reply.status, 302,
+            reply.status, 303,
             "key create must redirect: {}",
             reply.body
         );

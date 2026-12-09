@@ -827,6 +827,72 @@ pub fn validate_alias_form(raw: &AliasForm) -> Result<AliasInput, String> {
 struct ListTemplate {
     base: Base,
     aliases: Vec<AliasRow>,
+    flash_level: String,
+    flash_text: String,
+}
+
+/// The `/models` table fragment: the swap target of every action taken on an
+/// alias row. Rendered by the list page (as an `{% include %}`) and on its own
+/// as the answer to `POST /models/{id}/toggle` and `POST /models/{id}/archive`.
+#[derive(Template)]
+#[template(path = "models/table.html")]
+struct TableTemplate {
+    base: Base,
+    aliases: Vec<AliasRow>,
+    flash_level: String,
+    flash_text: String,
+}
+
+impl TableTemplate {
+    async fn load(state: &AppState, session: &AdminSession) -> Result<Self, AdminError> {
+        let base = Base::load(
+            state,
+            session,
+            Nav::Models,
+            view::flash_from(&std::collections::HashMap::new()),
+        )
+        .await;
+        let aliases = sqlx::query_as::<_, AliasRow>(&alias_select("1 = 1 ORDER BY a.alias"))
+            .fetch_all(&state.pool)
+            .await?;
+        Ok(Self {
+            base,
+            aliases,
+            flash_level: String::new(),
+            flash_text: String::new(),
+        })
+    }
+
+    fn answer(self, level: &str, text: &str) -> Result<Response, AdminError> {
+        Ok(htmx_fragment(self.with_flash(level, text)))
+    }
+
+    fn with_flash(mut self, level: &str, text: &str) -> Self {
+        self.flash_level = level.to_string();
+        self.flash_text = text.to_string();
+        self
+    }
+}
+
+/// An htmx answer is a fragment, never a redirect: htmx swaps it over
+/// `#models-region`.
+fn htmx_fragment(template: TableTemplate) -> Response {
+    let body = template.render().unwrap_or_default();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .body(body.into())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Built here instead of through `admin::redirect` so this module follows the
+/// same standalone-form contract as `keys.rs`.
+fn form_redirect(location: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header("Location", location)
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// Fields the alias card (settings only) carries. Deliberately separate from
@@ -1058,7 +1124,16 @@ async fn list(
         .fetch_all(&state.pool)
         .await?;
     let base = Base::load(&state, &session, Nav::Models, view::flash_from(&query)).await;
-    Ok(Html(ListTemplate { base, aliases }.render()?).into_response())
+    Ok(Html(
+        ListTemplate {
+            base,
+            aliases,
+            flash_level: String::new(),
+            flash_text: String::new(),
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 /// The plane the create form opens on (`GET /models/new[?plane=…]`).
@@ -1282,10 +1357,7 @@ async fn create(
         strategy = %input.target_strategy,
         "alias created with its first target"
     );
-    Ok(crate::admin::redirect(
-        "/models?ok=alias_created",
-        Vec::new(),
-    ))
+    Ok(form_redirect("/models?ok=alias_created"))
 }
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
@@ -1393,10 +1465,7 @@ async fn update(
     match updated {
         Ok(done) if done.rows_affected() == 0 => {
             drop(tx);
-            return Ok(crate::admin::redirect(
-                "/models?err=alias_not_found",
-                Vec::new(),
-            ));
+            return Ok(form_redirect("/models?err=alias_not_found"));
         }
         Ok(_) => {}
         Err(err) if is_unique_violation(&err) => {
@@ -1465,10 +1534,7 @@ async fn update(
         strategy = %target_strategy,
         "alias updated"
     );
-    Ok(crate::admin::redirect(
-        "/models?ok=alias_updated",
-        Vec::new(),
-    ))
+    Ok(form_redirect("/models?ok=alias_updated"))
 }
 
 fn has_target_fields(form: &AliasForm) -> bool {
@@ -1564,10 +1630,10 @@ async fn add_target(
         upstream_model = %target.upstream_model,
         "alias target added"
     );
-    Ok(crate::admin::redirect(
-        &format!("/models/{}?ok=target_added", existing.id),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!(
+        "/models/{}?ok=target_added",
+        existing.id
+    )))
 }
 
 /// `POST /models/{id}/targets/{target_id}` — one target's provider, model, prices
@@ -1643,10 +1709,10 @@ async fn update_target(
         target_id = current.id,
         "alias target updated"
     );
-    Ok(crate::admin::redirect(
-        &format!("/models/{}?ok=target_updated", existing.id),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!(
+        "/models/{}?ok=target_updated",
+        existing.id
+    )))
 }
 
 /// `POST /models/{id}/targets/{target_id}/move` — the ↑/↓ buttons.
@@ -1693,10 +1759,7 @@ async fn move_target(
     };
     let destination = index as i64 + delta;
     if destination < 0 || destination as usize >= targets.len() {
-        return Ok(crate::admin::redirect(
-            &format!("/models/{}", id),
-            Vec::new(),
-        ));
+        return Ok(form_redirect(&format!("/models/{}", id)));
     }
 
     // The desired order: the two neighbours swap, everything else keeps its place.
@@ -1760,10 +1823,7 @@ async fn move_target(
     }
 
     tracing::info!(alias_id = id, target_id, delta, "alias target moved");
-    Ok(crate::admin::redirect(
-        &format!("/models/{}?ok=target_moved", id),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
 }
 
 /// `POST /models/{id}/targets/{target_id}/toggle` — refuse to turn off the last
@@ -1801,10 +1861,7 @@ async fn toggle_target(
     .bind(now_ms())
     .execute(&state.pool)
     .await?;
-    Ok(crate::admin::redirect(
-        &format!("/models/{}?ok=target_toggled", id),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!("/models/{}?ok=target_toggled", id)))
 }
 
 /// `POST /models/{id}/targets/{target_id}/archive` — archive, not delete, so
@@ -1842,10 +1899,7 @@ async fn archive_target(
         target_id = current.id,
         "alias target archived"
     );
-    Ok(crate::admin::redirect(
-        &format!("/models/{}?ok=target_archived", id),
-        Vec::new(),
-    ))
+    Ok(form_redirect(&format!("/models/{}?ok=target_archived", id)))
 }
 
 async fn toggle(
@@ -1869,10 +1923,9 @@ async fn toggle(
         .fetch_one(&state.pool)
         .await?;
         if enabled == 0 {
-            return Err(AdminError::BadRequest(
-                "Không bật được alias: chưa có target nào đang bật. Thêm hoặc bật một target trước."
-                    .to_string(),
-            ));
+            return TableTemplate::load(&state, &session)
+                .await?
+                .answer("danger", "Không bật được alias: chưa có target nào đang bật. Thêm hoặc bật một target trước.");
         }
     }
 
@@ -1886,14 +1939,14 @@ async fn toggle(
     .await?;
 
     if done.rows_affected() == 0 {
-        return Err(AdminError::NotFound(
-            "Alias không tồn tại hoặc đã bị archive.".to_string(),
-        ));
+        return TableTemplate::load(&state, &session)
+            .await?
+            .answer("danger", "Alias không tồn tại hoặc đã bị archive.");
     }
-    Ok(crate::admin::redirect(
-        "/models?ok=alias_toggled",
-        Vec::new(),
-    ))
+    let message = view::flash_ok("alias_toggled").unwrap_or_default();
+    TableTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
 async fn archive(
@@ -1913,15 +1966,15 @@ async fn archive(
     .await?;
 
     if done.rows_affected() == 0 {
-        return Err(AdminError::NotFound(
-            "Alias không tồn tại hoặc đã bị archive.".to_string(),
-        ));
+        return TableTemplate::load(&state, &session)
+            .await?
+            .answer("danger", "Alias không tồn tại hoặc đã bị archive.");
     }
     tracing::info!(alias_id = id, "alias archived");
-    Ok(crate::admin::redirect(
-        "/models?ok=alias_archived",
-        Vec::new(),
-    ))
+    let message = view::flash_ok("alias_archived").unwrap_or_default();
+    TableTemplate::load(&state, &session)
+        .await?
+        .answer("success", message)
 }
 
 /// Re-render the create page at `400`, echoing what the operator typed.

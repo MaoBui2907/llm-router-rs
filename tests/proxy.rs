@@ -86,7 +86,7 @@ async fn seed_route(
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302, "alias create: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
     let alias_id =
         sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = ?1 ORDER BY id DESC LIMIT 1")
             .bind(alias)
@@ -615,7 +615,7 @@ async fn a_price_edit_does_not_rewrite_the_cost_of_past_requests() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "alias update: {}", reply.body);
+    assert_eq!(reply.status, 303, "alias update: {}", reply.body);
 
     let rows = harness.usage_rows().await;
     assert_eq!(
@@ -655,7 +655,7 @@ async fn models_lists_only_enabled_aliases_on_live_providers() {
                 PRICE_OUT,
             )
             .await;
-        assert_eq!(reply.status, 302);
+        assert_eq!(reply.status, 303);
     }
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
@@ -722,7 +722,7 @@ async fn a_disabled_alias_or_provider_disappears_from_models() {
                 PRICE_OUT,
             )
             .await;
-        assert_eq!(reply.status, 302);
+        assert_eq!(reply.status, 303);
         sqlx::query_scalar::<_, i64>("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
             .fetch_one(&harness.state.pool)
             .await
@@ -789,7 +789,7 @@ async fn an_archived_alias_disappears_from_models() {
     let reply = browser
         .post_form(&format!("/models/{alias_id}/archive"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302, "archive: {}", reply.body);
+    assert_eq!(reply.status, 200, "archive: {}", reply.body);
 
     let reply = harness.client().get_with_bearer("/v1/models", &key).await;
     let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
@@ -902,7 +902,7 @@ async fn an_unreachable_upstream_is_logged_as_an_upstream_error() {
             PRICE_OUT,
         )
         .await;
-    assert_eq!(reply.status, 302);
+    assert_eq!(reply.status, 303);
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -1243,7 +1243,7 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
         )
         .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "the same name on the other plane is legal: {}",
         reply.body
     );
