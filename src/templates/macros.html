@@ -40,25 +40,38 @@
 {%- endmacro -%}
 
 {#- ONE confirm dialog for the whole page: `app.js` shows it for every
-    `[data-confirm]`, so `window.confirm()` never runs. -#}
+    `[data-confirm]`, so `window.confirm()` never runs.
+
+    It is a **native `<dialog>` opened with `showModal()`**, not a Bootstrap
+    `.modal`, and that is a correctness requirement, not a style choice
+    (HYP-420 fix round): `#provider-dialog` is itself a modal `<dialog>`, so it
+    lives in the browser's **top layer**, which paints above every z-index of
+    the normal layer. A Bootstrap modal (z-index 1055) rendered inside it could
+    never be seen or clicked — the operator pressed "Xoá" on a provider key and
+    nothing happened. A second `showModal()` dialog is stacked *on top of* the
+    first one in the top layer, so the confirm is visible and clickable from
+    inside the provider dialog, and from anywhere else on the page.
+
+    `border-0 p-0` drops the user-agent dialog chrome; the panel is Bootstrap's
+    `.modal-dialog`/`.modal-content` vocabulary, unchanged. -#}
 {%- macro confirm_dialog() -%}
-  <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
+  <dialog id="confirm-dialog" class="border-0 p-0" aria-labelledby="confirm-dialog-title">
+    <div class="modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
           <h2 class="modal-title h5" id="confirm-dialog-title">Xác nhận</h2>
-          <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Đóng"></button>
+          <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
         </div>
         <div class="modal-body">
           <p class="mb-0" data-confirm-text>—</p>
         </div>
         <div class="modal-footer">
-          <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Huỷ</button>
-          <button class="btn btn-danger" type="button" data-bs-dismiss="modal" data-confirm-accept>Xác nhận</button>
+          <button class="btn btn-outline-secondary" type="button" data-close-dialog>Huỷ</button>
+          <button class="btn btn-danger" type="button" data-confirm-accept>Xác nhận</button>
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 {%- endmacro -%}
 
 {#- Empty state for a list with no rows yet (`docs/ui-v2.md §9` AC-UI-5). -#}

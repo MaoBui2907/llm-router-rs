@@ -583,3 +583,61 @@ async fn settings_success_without_js_redirects_with_the_flash_code() {
         .contains("Đã lưu cài đặt — áp dụng ngay cho request kế tiếp."));
     assert!(page.body.contains("alert-success"));
 }
+
+#[tokio::test]
+async fn confirm_dialog_is_a_top_layer_dialog_so_it_works_inside_the_provider_dialog() {
+    // HYP-420 fix round — the blocker QA and CTO both reproduced by hand: pressing
+    // "Xoá" on a provider key **inside** `#provider-dialog` opened a confirm that
+    // could never be seen or clicked, so no key could be archived from the dialog.
+    //
+    // Cause, and why this test is the guard: `#provider-dialog` is a modal
+    // `<dialog>`, i.e. it is painted in the browser's **top layer**, above every
+    // z-index of the normal layer. A Bootstrap `.modal` (z-index 1055) therefore
+    // always loses. Only another `showModal()` dialog stacks on top of it.
+    //
+    // The server-side suite cannot click a button, but it can pin the two halves
+    // that make the click possible, so a future "let's go back to a Bootstrap
+    // modal" cannot pass CI silently.
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+
+    let page = admin.get("/providers").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("<dialog id=\"provider-dialog\""),
+        "provider dialog phải là native <dialog> (top layer): {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("<dialog id=\"confirm-dialog\""),
+        "confirm dialog phải là native <dialog>, không phải Bootstrap .modal: {}",
+        page.body
+    );
+    // The Bootstrap modal that caused the blocker: its dismiss hooks must be gone
+    // from the confirm dialog, or `app.js` would be hiding a modal nothing shows.
+    assert!(
+        !page
+            .body
+            .contains("class=\"modal fade\" id=\"confirm-dialog\""),
+        "confirm dialog quay lại là Bootstrap .modal — sẽ bị #provider-dialog che"
+    );
+
+    let glue = admin.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("dialog.showModal()"),
+        "app.js phải mở confirm bằng showModal() để vào top layer"
+    );
+    assert!(
+        !glue
+            .body
+            .contains("bootstrap.Modal.getOrCreateInstance(dialog)"),
+        "app.js không được mở confirm bằng Bootstrap Modal (layer thường, z-index 1055)"
+    );
+    // One accept path only: two stacked click handlers would fire the action twice.
+    assert_eq!(
+        glue.body.matches("[data-confirm-accept]").count(),
+        1,
+        "chỉ một listener duy nhất cho nút Xác nhận"
+    );
+}

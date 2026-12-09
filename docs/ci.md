@@ -168,6 +168,7 @@ tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 | **Schema WAL + 8 bảng + `VACUUM INTO` backup** | ❌ không | ❌ không | chạy tay sau deploy, xem dưới |
 | Image không mang secret (`ROUTER_MASTER_KEY` trong config env / layer) | ❌ không | ❌ không | `docker inspect` tay, xem dưới |
 | Retention `sha-*` (giữ 5) | — | ✅ job `prune` | `gh api /users/<owner>/packages/container/llm-router-rs/versions` |
+| Confirm dialog bấm được từ **trong** `#provider-dialog` (HYP-420) | ❌ không (cần browser thật) | — | `node scripts/qa/ui-confirm-probe.mjs`, xem mục 4 bên dưới |
 
 ## Lớp kiểm đã bỏ — và cách kiểm tay thay thế
 
@@ -211,6 +212,26 @@ docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | g
 docker history --no-trunc "$image" | grep -Eq 'ROUTER_MASTER_KEY|master_key|sk-[A-Za-z0-9]{20,}' && echo "LỖI: credential trong layer"
 docker run --rm --entrypoint /bin/sh "$image" -c 'ls -l /app/.env /.env 2>/dev/null; echo done'
 ```
+
+### 4. Browser probe cho confirm dialog (HYP-420)
+
+`scripts/qa/ui-confirm-probe.mjs` chạy Chromium thật và **không** nằm trong CI (image
+runtime không có node, runner CI không có browser). Nó chứng minh thứ mà test Rust không
+chứng minh được: `#confirm-dialog` là `<dialog>` mở bằng `showModal()`, nên nó nằm trong
+top layer **trên** `#provider-dialog` — bấm được bằng chuột thật từ trong dialog provider.
+
+```bash
+# router chạy sẵn với DB tạm (không dùng DB thật), rồi:
+npm i --no-save playwright && npx playwright install chromium
+ROUTER_BOOTSTRAP_ADMIN_EMAIL=… ROUTER_BOOTSTRAP_ADMIN_PASSWORD=… \
+  node scripts/qa/ui-confirm-probe.mjs --base http://127.0.0.1:8099 --shots shots
+```
+
+Nó kiểm: confirm mở từ trong dialog provider, `elementFromPoint` tại tâm nút `Xác nhận`
+trả về chính nút đó (hit-test như chuột), click thật archive đúng 1 key, dialog provider
+vẫn mở, không reload trang, đúng 1 request mutation; và confirm **ngoài** dialog (nút
+`Archive` trên grid) vẫn bấm được. Thoát `0` = pass. `PLAYWRIGHT_MODULE` trỏ tới package
+`playwright` khi nó không resolve được từ repo.
 
 ## Delta so với mô tả HYP-401
 
