@@ -196,7 +196,10 @@ pub struct NewModelInput {
 /// and an empty `display_name` would render as a blank row the admin cannot tell
 /// apart from another blank row. Lengths are counted in **characters**, the same
 /// unit the `CHECK (length(...) <= …)` constraints in `0006` use.
-pub fn validate_new_model(display_name: &str, upstream_model: &str) -> Result<NewModelInput, String> {
+pub fn validate_new_model(
+    display_name: &str,
+    upstream_model: &str,
+) -> Result<NewModelInput, String> {
     let upstream_model = upstream_model.trim();
     if upstream_model.is_empty() {
         return Err("Model upstream không được để trống.".to_string());
@@ -207,7 +210,9 @@ pub fn validate_new_model(display_name: &str, upstream_model: &str) -> Result<Ne
         ));
     }
     if upstream_model.chars().any(|c| c.is_control()) {
-        return Err("Model upstream chứa ký tự điều khiển — kiểm tra lại khi copy/paste.".to_string());
+        return Err(
+            "Model upstream chứa ký tự điều khiển — kiểm tra lại khi copy/paste.".to_string(),
+        );
     }
 
     let display_name = display_name.trim();
@@ -233,12 +238,11 @@ pub fn validate_new_model(display_name: &str, upstream_model: &str) -> Result<Ne
 
 /// Whether `provider_id` is a live provider row (P1).
 pub async fn provider_is_live(state: &AppState, provider_id: i64) -> Result<bool, sqlx::Error> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM provider WHERE id = ?1 AND archived_at IS NULL",
-    )
-    .bind(provider_id)
-    .fetch_one(&state.pool)
-    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider WHERE id = ?1 AND archived_at IS NULL")
+            .bind(provider_id)
+            .fetch_one(&state.pool)
+            .await?;
     Ok(count > 0)
 }
 
@@ -387,7 +391,9 @@ pub async fn archive_model(
 ) -> Result<ProviderModel, ModelError> {
     let model = load_model(state, provider_id, model_id).await?;
     if model.archived() {
-        return Err(ModelError::NotFound("Model này đã bị gỡ trước đó.".to_string()));
+        return Err(ModelError::NotFound(
+            "Model này đã bị gỡ trước đó.".to_string(),
+        ));
     }
     let now = now_ms();
     sqlx::query("UPDATE provider_model SET archived_at = ?2, updated_at = ?2 WHERE id = ?1")
@@ -411,10 +417,7 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/providers/{id}/active-models",
-            get(list).post(create),
-        )
+        .route("/providers/{id}/active-models", get(list).post(create))
         .route(
             "/providers/{id}/active-models/{model_id}/toggle",
             post(toggle),
@@ -477,7 +480,11 @@ async fn create(
     let input = validate_new_model(&form.display_name, &form.upstream_model)
         .map_err(ModelError::BadRequest)?;
     let model = add_model(&state, id, &input).await?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({"model": model.view()}))).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({"model": model.view()})),
+    )
+        .into_response())
 }
 
 /// `POST /providers/{id}/active-models/{model_id}/toggle`
@@ -520,7 +527,10 @@ mod tests {
     #[test]
     fn empty_and_oversized_fields_are_refused() {
         assert!(validate_new_model("x", "   ").is_err(), "empty upstream");
-        assert!(validate_new_model("   ", "deepseek-chat").is_err(), "empty name");
+        assert!(
+            validate_new_model("   ", "deepseek-chat").is_err(),
+            "empty name"
+        );
         assert!(
             validate_new_model(&"n".repeat(MAX_DISPLAY_NAME_LEN + 1), "m").is_err(),
             "name too long"
@@ -529,7 +539,10 @@ mod tests {
             validate_new_model("n", &"m".repeat(MAX_UPSTREAM_MODEL_LEN + 1)).is_err(),
             "upstream too long"
         );
-        assert!(validate_new_model("n", "m\u{0}del").is_err(), "control char");
+        assert!(
+            validate_new_model("n", "m\u{0}del").is_err(),
+            "control char"
+        );
     }
 
     #[test]
