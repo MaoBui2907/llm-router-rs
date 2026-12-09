@@ -7,7 +7,9 @@
 
    What it owns, and nothing else:
 
-     1. `[data-confirm]` → one Bootstrap modal, never `window.confirm()`.
+     1. `[data-confirm]` → one native `<dialog>` in the top layer, never
+        `window.confirm()` and never a Bootstrap `.modal` (a Bootstrap modal
+        cannot paint above `#provider-dialog`, which is a modal `<dialog>`).
      2. The page's single flash region (`[data-flash-region]`), fed either by a
         `router:flash` event (the server's `HX-Trigger` header) or by a
         `data-flash` attribute on a swapped fragment.
@@ -76,23 +78,55 @@
     });
   });
 
+  // The confirm is a native `<dialog>` shown with `showModal()`, so it joins the
+  // **top layer** — the same layer `#provider-dialog` is in, and stacked above
+  // it because it was opened later. That is the whole fix for HYP-420's blocker:
+  // a Bootstrap `.modal` (z-index 1055, normal layer) opened from inside the
+  // provider dialog was painted *under* it — invisible and unclickable, so a key
+  // could not be archived from the dialog at all.
+  //
+  // One delegated listener, one pending callback: re-opening the dialog must not
+  // stack a second `click` handler on the accept button (two accepts would fire
+  // the action twice).
+  var pendingAccept = null;
+
+  document.addEventListener('click', function (event) {
+    var accept = event.target.closest && event.target.closest('[data-confirm-accept]');
+    if (!accept) return;
+    var dialog = accept.closest('dialog');
+    var onAccept = pendingAccept;
+    pendingAccept = null;
+    // Close the dialog *before* the request, not after it: the browser restores
+    // focus to whatever was focused when the dialog opened, and if that element
+    // is destroyed by the swap first, the restore lands on <body> and the
+    // operator's focus is gone. Closing first means the post-swap focus wins.
+    if (dialog && dialog.open) dialog.close();
+    if (onAccept) onAccept();
+  });
+
   function askConfirm(message, onAccept) {
     var dialog = document.getElementById('confirm-dialog');
     if (!dialog) return onAccept();
-    dialog.querySelector('[data-confirm-text]').textContent = message;
-    var modal = window.bootstrap.Modal.getOrCreateInstance(dialog);
-    var accept = dialog.querySelector('[data-confirm-accept]');
-    var once = function () {
-      accept.removeEventListener('click', once);
-      // Close the dialog *before* the request, not after it. Bootstrap restores
-      // focus to whatever was focused when the modal opened; if that element is
-      // destroyed by the swap first, the restore lands on <body> and the
-      // operator's focus is gone. Closing first means the post-swap focus wins.
-      modal.hide();
-      onAccept();
-    };
-    accept.addEventListener('click', once);
-    modal.show();
+    var text = dialog.querySelector('[data-confirm-text]');
+    if (text) text.textContent = message;
+    pendingAccept = onAccept;
+    if (dialog.open) dialog.close();          // never stack two confirms
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();                     // top layer, above every dialog
+    } else {
+      dialog.setAttribute('open', '');        // very old engine: still visible
+    }
+  }
+
+  // Escape and the cancel buttons close the dialog without accepting; drop the
+  // pending action so a later accept cannot fire a stale one. `close` is queued,
+  // so only clear when the dialog really is closed (a new confirm may already
+  // have re-opened it).
+  var confirmDialog = document.getElementById('confirm-dialog');
+  if (confirmDialog) {
+    confirmDialog.addEventListener('close', function () {
+      if (!confirmDialog.open) pendingAccept = null;
+    });
   }
 
   /* --------------------------------------------------- 2. flash region */

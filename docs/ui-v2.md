@@ -136,14 +136,14 @@ Mỗi luồng nằm trong một `[data-flow]` ở cuối prototype, **bấm đư
 | Thao tác | (a) submit form `hx-post=/providers/1/keys` → pool 3 key. (b) bấm `Xoá` trên hàng `personal` (`data-confirm` + `hx-trigger="confirmed"`) → dialog xác nhận của lib → `hx-post=…/keys/11/archive` → **pool 3 → 2 key** (chỉ hàng vừa bấm biến mất) |
 | Sau | bảng pool đổi tại chỗ, **dialog vẫn mở**, `key-pool-demo` là target duy nhất. Fragment archive chỉ bỏ đúng hàng đó — không trả về bảng cố định, vì bảng đã đổi sau khi thêm key |
 | Request | 1 mỗi thao tác; **0** request mở lại dialog (bản cũ mở lại dialog = thêm 2 request) |
-| Component | `table` + `form` + `modal` (xác nhận) |
+| Component | `table` + `form` + native `<dialog>` (xác nhận, top layer) |
 
 ### F4 — rotate / revoke client key (`/keys`)
 
 | | |
 |---|---|
 | Trước | hàng key `laptop` **hoạt động**, 2 nút: `Rotate`, `Thu hồi` |
-| Thao tác | `data-confirm` → modal xác nhận → `hx-post=/keys/k1/rotate` \| `/keys/k1/revoke`, `hx-target=#key-row-demo`, `outerHTML` |
+| Thao tác | `data-confirm` → dialog xác nhận (native, top layer) → `hx-post=/keys/k1/rotate` \| `/keys/k1/revoke`, `hx-target=#key-row-demo`, `outerHTML` |
 | Sau rotate | hàng vẫn "hoạt động", phụ chú "vừa rotate", `alert-warning` chứa **secret mới hiện đúng một lần** + nút sao chép |
 | Sau revoke | badge "đã thu hồi", nút `Thu hồi` biến mất, chỉ còn `Rotate` |
 | Request | **1** mỗi thao tác · **0** `window.confirm()` |
@@ -154,7 +154,7 @@ Mỗi luồng nằm trong một `[data-flow]` ở cuối prototype, **bấm đư
 | | |
 |---|---|
 | Trước | alias `ds-flash` "phục vụ", 2 target; bảng 2 hàng |
-| Thao tác | `data-confirm` → modal → `hx-post=/models/31/archive` → `hx-target=#alias-table-demo`, `outerHTML` |
+| Thao tác | `data-confirm` → dialog xác nhận (native, top layer) → `hx-post=/models/31/archive` → `hx-target=#alias-table-demo`, `outerHTML` |
 | Sau | hàng biến mất (còn 1), flash xanh "đã archive", `scrollY` giữ nguyên (`card` giữ chiều cao) |
 | Request | **1** |
 | Component | `table table-sm` + `modal` |
@@ -165,7 +165,7 @@ Mỗi luồng nằm trong một `[data-flow]` ở cuối prototype, **bấm đư
 
 | Cơ chế | Hợp đồng |
 |---|---|
-| Xác nhận thao tác phá huỷ | `data-confirm="<câu hỏi>"` trên form hoặc button; `app.js` mở **một** `#confirm-dialog` của lib, chỉ `confirm()` không bao giờ chạy. Button mang thêm `hx-trigger="confirmed"` |
+| Xác nhận thao tác phá huỷ | `data-confirm="<câu hỏi>"` trên form hoặc button; `app.js` mở **một** `#confirm-dialog` — **native `<dialog>` + `showModal()`**, không phải Bootstrap `.modal` — chỉ `confirm()` không bao giờ chạy. Button mang thêm `hx-trigger="confirmed"`. Native dialog là bắt buộc: `#provider-dialog` là modal `<dialog>` nằm ở **top layer**, nên một Bootstrap modal (z-index 1055, layer thường) mở từ trong nó sẽ bị che và không bấm được (blocker HYP-420). Dialog mở sau sẽ xếp chồng lên trên trong top layer |
 | Thông báo kết quả | `<div data-flash-region aria-live="polite">` đặt trong `card-body` của khối vừa thao tác; fragment trả về mang `data-flash="<câu>"` (hoặc `hx-flash`) |
 | Giữ focus sau swap | `data-focus-id="<id ổn định>"` trên phần tử sẽ bị thay; `app.js` focus lại sau `htmx:afterSwap` |
 | Mở dialog | Swap nội dung vào `.modal` trước, `htmx:afterSwap` mới `show()`. **Không** `hx-trigger="load"`, không `data-bs-toggle` + fetch song song |

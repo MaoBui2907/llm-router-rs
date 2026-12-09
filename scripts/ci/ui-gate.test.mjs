@@ -95,9 +95,12 @@ function fixture() {
     ].join('\n'),
   );
 
-  // The class rule shells out to the real script; give the fixture a copy.
+  // The class rule shells out to the real script; give the fixture a copy —
+  // plus `ui-config.mjs`, which `class-rules.mjs` imports for its defaults
+  // (HYP-420 fix round: the defaults now come from the shared config).
   mkdirSync(join(root, 'scripts/ci'), { recursive: true });
   cpSync(join(HERE, 'class-rules.mjs'), join(root, 'scripts/ci/class-rules.mjs'));
+  cpSync(join(HERE, 'ui-config.mjs'), join(root, 'scripts/ci/ui-config.mjs'));
 
   return root;
 }

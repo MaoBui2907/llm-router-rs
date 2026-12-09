@@ -1,8 +1,16 @@
 #!/usr/bin/env node
 /**
- * Đo `class` dùng trong template ↔ rule có trong `src/static/app.css` (HYP-398).
+ * Đo `class` dùng trong template ↔ rule có trong stylesheet trang thật sự nạp
+ * (HYP-398; default sửa ở fix round HYP-420).
  *
- *   node scripts/ci/class-rules.mjs [--css <file>] <template> [<template> ...]
+ *   node scripts/ci/class-rules.mjs [--css <file>]... [--allow a,b] [<template> ...]
+ *
+ * Gọi **trần** (không tham số) là hợp lệ và dùng đúng cấu hình `ui-gate.mjs`
+ * dùng: `--css vendor/bootstrap.min.css --css theme.css`, mọi template dưới
+ * `src/templates` trừ `LEGACY_UNSTYLED`, và bộ `HOOK_CLASSES` được miễn. Trước
+ * đây default là `src/static/app.css` — file stage 2 đã xoá — nên lệnh trần
+ * crash exit 2 trong khi gate thật vẫn xanh; default giờ lấy từ `ui-config.mjs`
+ * để hai script không thể lệch nhau.
  *
  * Với mỗi template, trích mọi token trong `class="…"`:
  *   - bung các nhánh askama `{% if %}…{% else %}…{% endif %}` bên trong attribute
@@ -15,7 +23,10 @@
  *
  * Exit 0 = không class nào thiếu rule. Exit 1 = có class thiếu (in danh sách).
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { DEFAULT_CSS, HOOK_CLASSES, LEGACY_UNSTYLED, TEMPLATE_DIR } from './ui-config.mjs';
 
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -175,27 +186,66 @@ function templateClasses(source) {
 const args = process.argv.slice(2);
 // Repeatable: a template is checked against every stylesheet the page loads
 // (Bootstrap dist + the project's own classes). The union is what a class may
-// resolve to. Default stays `app.css` so old invocations keep working.
+// resolve to. No `--css` at all means "the stylesheets the page really loads"
+// (`DEFAULT_CSS`), never the deleted `app.css`.
 const cssPaths = [];
 const templates = [];
 // `--allow a,b,c` — semantic hook classes with no CSS rule by design (the card
 // identity/state classes and mount points tests and `app.js` grab). They name
-// what an element *is*, never how it looks; `ui-gate.mjs` passes the set.
+// what an element *is*, never how it looks; `ui-gate.mjs` passes the set, and a
+// bare run defaults to the same closed set.
+let allowGiven = false;
 const allowed = new Set();
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--css') {
     cssPaths.push(args[i + 1]);
     i += 1;
   } else if (args[i] === '--allow') {
+    allowGiven = true;
     for (const name of (args[i + 1] ?? '').split(',')) if (name) allowed.add(name);
     i += 1;
   } else {
     templates.push(args[i]);
   }
 }
-if (cssPaths.length === 0) cssPaths.push('src/static/app.css');
+if (!allowGiven) for (const name of HOOK_CLASSES) allowed.add(name);
+
+if (cssPaths.length === 0) {
+  for (const candidate of DEFAULT_CSS) if (existsSync(candidate)) cssPaths.push(candidate);
+}
+if (cssPaths.length === 0) {
+  console.error(
+    `class-rules: không tìm thấy stylesheet nào (${DEFAULT_CSS.join(', ')}) — chạy từ gốc repo?`,
+  );
+  process.exit(2);
+}
+for (const cssPath of cssPaths) {
+  if (!existsSync(cssPath)) {
+    console.error(`class-rules: không đọc được stylesheet ${cssPath}`);
+    process.exit(2);
+  }
+}
+
 if (templates.length === 0) {
-  console.error('usage: node scripts/ci/class-rules.mjs [--css <file>]... <template> [...]');
+  // Bare invocation: every template the gate checks, i.e. all of them except the
+  // screens whose class names have no stylesheet to resolve against yet.
+  const walk = (dir) => {
+    const out = [];
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) out.push(...walk(full));
+      else out.push(full.split('\\').join('/'));
+    }
+    return out.sort();
+  };
+  if (existsSync(TEMPLATE_DIR)) {
+    for (const file of walk(TEMPLATE_DIR)) {
+      if (!LEGACY_UNSTYLED.has(file)) templates.push(file);
+    }
+  }
+}
+if (templates.length === 0) {
+  console.error('usage: node scripts/ci/class-rules.mjs [--css <file>]... [--allow a,b] <template> [...]');
   process.exit(2);
 }
 
