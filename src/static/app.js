@@ -80,13 +80,19 @@
     var dialog = document.getElementById('confirm-dialog');
     if (!dialog) return onAccept();
     dialog.querySelector('[data-confirm-text]').textContent = message;
+    var modal = window.bootstrap.Modal.getOrCreateInstance(dialog);
     var accept = dialog.querySelector('[data-confirm-accept]');
     var once = function () {
       accept.removeEventListener('click', once);
+      // Close the dialog *before* the request, not after it. Bootstrap restores
+      // focus to whatever was focused when the modal opened; if that element is
+      // destroyed by the swap first, the restore lands on <body> and the
+      // operator's focus is gone. Closing first means the post-swap focus wins.
+      modal.hide();
       onAccept();
     };
     accept.addEventListener('click', once);
-    window.bootstrap.Modal.getOrCreateInstance(dialog).show();
+    modal.show();
   }
 
   /* --------------------------------------------------- 2. flash region */
@@ -137,16 +143,44 @@
     // Focus follows the element through the swap. Without this, a replaced
     // button drops focus to <body> and the next Tab starts at the top of the
     // page — one of the ways the old UI "went haywire".
+    //
+    // Three fallbacks, in order, because "the element I was on" can be gone:
+    //   1. the same `data-focus-id` in the new markup (settings save: the form is
+    //      re-rendered, the button comes back);
+    //   2. another focusable `data-focus-id` inside the swapped region (a table
+    //      row that survives);
+    //   3. the swapped region itself, via `tabindex="-1"` — never `<body>`, or
+    //      `Tab` restarts at the top of the page.
+    var usable = function (node) {
+      return node && node.isConnected && !node.disabled && node.getClientRects().length > 0;
+    };
+    // An `outerHTML` swap replaces the target itself, so `detail.target` may be
+    // the detached old node — focusing it is a silent no-op and the operator ends
+    // up on `<body>`. Re-resolve it by id when that happened.
+    var region = target;
+    if (!region.isConnected && target.id) {
+      region = document.getElementById(target.id) || target;
+    }
     var wanted = event.detail.elt && event.detail.elt.getAttribute('data-focus-id');
-    if (!wanted) {
-      var inNew = (target.matches && target.matches('[data-focus-id]') && target) ||
-                  (target.querySelector && target.querySelector('[data-focus-id]'));
-      wanted = inNew && inNew.getAttribute('data-focus-id');
+    var next = wanted ? document.querySelector('[data-focus-id="' + wanted + '"]') : null;
+    if (!usable(next)) {
+      // A disabled button answers `focus()` with silence: the current session's
+      // `Thu hồi` is disabled, so picking the first hook in the table would put
+      // focus nowhere at all.
+      var candidates = region.querySelectorAll('[data-focus-id]');
+      next = null;
+      for (var i = 0; i < candidates.length; i += 1) {
+        if (usable(candidates[i])) {
+          next = candidates[i];
+          break;
+        }
+      }
     }
-    if (wanted) {
-      var next = document.querySelector('[data-focus-id="' + wanted + '"]');
-      if (next) next.focus();
+    if (!usable(next) && region.isConnected) {
+      region.setAttribute('tabindex', '-1');
+      next = region;
     }
+    if (usable(next)) next.focus();
 
     // A fragment may also carry its own copy: `data-flash` on itself or inside.
     var carried = (target.getAttribute && target.getAttribute('data-flash')) ||

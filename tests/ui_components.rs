@@ -175,6 +175,62 @@ async fn every_data_attribute_in_markup_has_a_handler_in_app_js() {
 }
 
 #[tokio::test]
+async fn every_swap_target_restores_focus_through_a_stable_hook() {
+    // AC-2 says focus must survive the swap. Measured in a real browser, it did
+    // not: an `outerHTML` swap replaces the focused button, the browser drops
+    // focus to `<body>`, and `Tab` restarts at the top of the page. The fix is
+    // two-sided, so both sides are pinned here:
+    //
+    //  * markup: the control that will be replaced carries a stable
+    //    `data-focus-id` (`macros.html` is not enough — the id has to be on the
+    //    button itself);
+    //  * glue: `app.js` reads it, re-finds it in the *new* markup, and when the
+    //    control is genuinely gone (revoking a row deletes its own button) parks
+    //    focus on the swapped region rather than on `<body>`.
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let glue = admin.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+
+    for (template, hook) in [
+        (
+            include_str!("../src/templates/settings/_form.html"),
+            "settings-save",
+        ),
+        (
+            include_str!("../src/templates/sessions/table.html"),
+            "revoke-",
+        ),
+    ] {
+        assert!(
+            template.contains("data-focus-id="),
+            "{hook}: nút bị swap mất không có data-focus-id"
+        );
+        assert!(template.contains(hook), "thiếu hook ổn định {hook}");
+    }
+
+    for snippet in [
+        "data-focus-id",           // đọc hook
+        "htmx:afterSwap",          // đúng thời điểm
+        "isConnected",             // target cũ đã rời DOM sau outerHTML
+        "!node.disabled",          // nút disabled không nhận focus
+        "setAttribute('tabindex'", // fallback: focus vào chính region
+    ] {
+        assert!(
+            glue.body.contains(snippet),
+            "app.js thiếu {snippet} — focus không sống qua swap"
+        );
+    }
+
+    // The region fallback must not be `<body>`: focusing the body is what put
+    // `Tab` back at the top of the page.
+    assert!(
+        !glue.body.contains("document.body.focus("),
+        "không focus vào <body>"
+    );
+}
+
+#[tokio::test]
 async fn login_page_is_built_from_the_component_library() {
     let harness = Harness::start().await;
     let mut browser = harness.client();

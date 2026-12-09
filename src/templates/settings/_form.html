@@ -52,7 +52,11 @@
     </div>
   </div>
   <div class="card-footer d-flex gap-2">
-    <button class="btn btn-dark" type="submit">Lưu cài đặt</button>
+    {#- `data-focus-id` is how focus survives the swap: this whole form is the
+        `hx-target`, so the button is destroyed and `app.js` re-focuses the new
+        one by this stable id. Without it the operator's focus drops to <body>
+        and Tab restarts at the top of the page. -#}
+    <button class="btn btn-dark" type="submit" data-focus-id="settings-save">Lưu cài đặt</button>
     <a class="btn btn-outline-secondary" href="/settings">Hoàn tác</a>
   </div>
 </form>

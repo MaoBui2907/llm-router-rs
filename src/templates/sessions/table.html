@@ -37,7 +37,7 @@
               hx-target="#sessions-table" hx-swap="outerHTML" hx-trigger="confirmed"
               data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
           <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-          <button class="btn btn-sm btn-outline-danger" type="submit"{% if s.is_current %} disabled{% endif %}>Thu hồi</button>
+          <button class="btn btn-sm btn-outline-danger" type="submit" data-focus-id="revoke-{{ s.token_hash }}"{% if s.is_current %} disabled{% endif %}>Thu hồi</button>
         </form>
         {% if s.is_current %}<span class="d-block small text-body-secondary">Đây là phiên bạn đang dùng.</span>{% endif %}
       </td>
