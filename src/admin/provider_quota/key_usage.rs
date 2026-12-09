@@ -66,16 +66,21 @@ impl QuotaAdapter for Adapter {
             .unwrap_or_default();
 
         let mut metrics = Vec::new();
-        match (remaining, limit) {
-            (Some(remaining), _) => {
+        // `limit` present but null (or a budget block) means "no ceiling". A data
+        // object with none of usage/limit/budget is simply not the contract, so
+        // it must not be reported as an unlimited key.
+        let has_limit_field = data.get("limit").is_some() || budget.is_some();
+        match remaining {
+            Some(remaining) => {
                 metrics.push(QuotaMetric::new("Credit còn lại", format_amount(remaining)));
             }
-            // Không có `limit_remaining` mà cũng không có `limit` ⇒ key không bị
-            // giới hạn; nói thẳng điều đó thay vì hiển thị 0.
-            (None, None) => {
+            None if limit.is_some() => {
+                // The ceiling is published but the remainder is not.
+            }
+            None if has_limit_field => {
                 metrics.push(QuotaMetric::new("Credit còn lại", "không giới hạn"));
             }
-            (None, Some(_)) => {}
+            None => {}
         }
         if let Some(limit) = limit {
             metrics.push(QuotaMetric::new("Hạn mức", format_amount(limit)));

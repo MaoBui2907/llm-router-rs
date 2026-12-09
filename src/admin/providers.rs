@@ -3277,7 +3277,7 @@ fn provider_block(
         Some(adapter) if !adapter.usable_with_api_key() => {
             ("unsupported", adapter.unsupported_reason())
         }
-        Some(adapter) if live_keys == 0 => (
+        Some(_) if live_keys == 0 => (
             "unsupported",
             "Provider chưa có key khả dụng — chưa có credential để đọc quota.".to_string(),
         ),
@@ -4173,5 +4173,84 @@ mod tests {
         assert_eq!(row.masked_key(), "1 key");
         assert_eq!(row.header_names(), "X-Title");
         assert!(!row.masked_key().contains("9f2c"));
+    }
+
+    fn quota_row(name: &str, base_url: &str, preset_slug: Option<&str>) -> ProviderRow {
+        ProviderRow {
+            id: 7,
+            uid: "uid-7".into(),
+            name: name.into(),
+            display_name: name.into(),
+            base_url: base_url.into(),
+            auth_kind: "bearer".into(),
+            extra_headers_json: "{}".into(),
+            enabled: 1,
+            created_at: 0,
+            updated_at: 0,
+            live_aliases: 0,
+            live_keys: 1,
+            total_keys: 1,
+            key_strategy: "fill_first".into(),
+            key_sticky_limit: 3,
+            preset_slug: preset_slug.map(str::to_string),
+            supports_llm: 1,
+            supports_decision: 0,
+        }
+    }
+
+    #[test]
+    fn a_configured_card_points_at_its_quota_fragment() {
+        let row = quota_row("deepseek", "https://api.deepseek.com/v1", Some("deepseek"));
+        let cards = build_cards(std::slice::from_ref(&row));
+        let card = cards
+            .iter()
+            .find(|card| card.provider_id == Some(row.id))
+            .expect("the live row owns its preset card");
+        assert!(card.has_quota());
+        assert_eq!(card.quota_url, "/providers/7/quota");
+    }
+
+    #[test]
+    fn an_unconfigured_card_has_no_quota_url() {
+        // The preset card of an upstream that was never created: no credential,
+        // so no quota endpoint to point at.
+        let cards = build_cards(&[]);
+        assert!(cards.iter().all(|card| !card.has_quota()));
+    }
+
+    #[test]
+    fn the_adapter_is_chosen_by_preset_then_by_host() {
+        assert_eq!(
+            quota_adapter_for(&quota_row(
+                "deepseek",
+                "https://api.deepseek.com/v1",
+                Some("deepseek")
+            ))
+            .map(|adapter| adapter.id()),
+            Some("balance")
+        );
+        // A hand-written row pointing at the same upstream still gets an adapter.
+        assert_eq!(
+            quota_adapter_for(&quota_row("my-ds", "https://api.deepseek.com/v1", None))
+                .map(|adapter| adapter.id()),
+            Some("balance")
+        );
+        assert_eq!(
+            quota_adapter_for(&quota_row("my-or", "https://openrouter.ai/api/v1", None))
+                .map(|adapter| adapter.id()),
+            Some("key-usage")
+        );
+        assert_eq!(
+            quota_adapter_for(&quota_row(
+                "commandcode",
+                "https://api.commandcode.ai/provider/v1",
+                Some("commandcode")
+            ))
+            .map(|adapter| adapter.id()),
+            Some("session-only")
+        );
+        assert!(
+            quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none()
+        );
     }
 }
