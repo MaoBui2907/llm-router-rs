@@ -16,8 +16,15 @@
 -#}
 {% import "macros.html" as ui %}
 {% import "providers/icons.html" as icons %}
-<ul class="provider-grid row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 list-unstyled mb-0" id="providers-grid"
-    data-preset-count="{{ preset_count }}">
+<div id="providers-grid" data-preset-count="{{ preset_count }}">
+  {% if !flash_text.is_empty() %}
+    <div class="alert {% if flash_level == "danger" %}alert-danger{% else %}alert-success{% endif %} d-flex align-items-center gap-2 mb-3"
+         role="{% if flash_level == "danger" %}alert{% else %}status{% endif %}">
+      <span aria-hidden="true">{% if flash_level == "danger" %}!{% else %}✓{% endif %}</span>
+      <div>{{ flash_text }}</div>
+    </div>
+  {% endif %}
+  <ul class="provider-grid row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 list-unstyled mb-0">
   {% for card in cards %}
   <li class="provider-card{% if !card.configured %} is-unconfigured{% else if !card.enabled %} is-off{% endif %}"
       data-provider-card="{{ card.slug }}"
@@ -123,4 +130,5 @@
     </div>
   </li>
   {% endfor %}
-</ul>
+  </ul>
+</div>

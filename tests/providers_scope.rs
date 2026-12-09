@@ -444,7 +444,7 @@ async fn static_headers_reach_the_upstream_and_stay_sealed_at_rest() {
         &format!("HTTP-Referer: {REFERER}\nX-Title: {TITLE}"),
     )
     .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let id = provider_id(&harness, "openrouter").await;
 
     // Stored: per-value ciphertext with a v1: prefix, never the plaintext.

@@ -77,11 +77,11 @@
                       form). On the provider panel the field is absent, so a
                       button would lie about itself (CTO D2 of HYP-400). -#}
                   {% if pickable %}
-                    <button type="button" class="btn btn-link btn-sm p-0 text-start text-break"
+                    <button type="button" class="model-pick"
                             data-model="{{ row.id }}" title="Điền model này vào ô Model upstream"
                             data-fill="#upstream_model">{{ row.id }}</button>
                   {% else %}
-                    <span class="font-monospace text-break">{{ row.id }}</span>
+                    <span class="model-pick is-static font-monospace text-break">{{ row.id }}</span>
                   {% endif %}
                   {% if !row.name.is_empty() %}
                     <span class="d-block small text-body-secondary">{{ row.name }}</span>

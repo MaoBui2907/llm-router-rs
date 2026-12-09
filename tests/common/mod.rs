@@ -783,8 +783,10 @@ impl Harness {
                 ],
             )
             .await;
+        // Stage 3 keeps the form pages a redirect (built inline, no `?open=`):
+        // 303 is the same contract, just the see-other spelling.
         assert_eq!(
-            reply.status, 302,
+            reply.status, 303,
             "provider create (llm={llm}, decision={decision}): {}",
             reply.body
         );

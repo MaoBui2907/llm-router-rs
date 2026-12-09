@@ -902,10 +902,6 @@ struct FormTemplate {
     /// so the key card can post it without a second form.
     key_strategy: String,
     key_sticky_limit: i64,
-    /// `?back=` posted by the key forms inside the card dialog (HYP-405): the
-    /// preset slug whose dialog should reopen. Empty on the detail page, where
-    /// the key card's own redirect back to `/providers/{id}` is correct.
-    keys_back: String,
 }
 
 /// Load the key card's data (`docs/routing.md §11.1`).
@@ -1034,7 +1030,6 @@ impl FormTemplate {
             key_strategy: "fill_first".to_string(),
             key_sticky_limit: 3,
             // The detail page's key card never reopens a dialog.
-            keys_back: String::new(),
         }
     }
 }
@@ -1161,6 +1156,8 @@ async fn list(
             base,
             cards,
             preset_count: PRESETS.len(),
+            flash_level: String::new(),
+            flash_text: String::new(),
         }
         .render()?,
     )
@@ -1179,6 +1176,11 @@ struct ListTemplate {
     /// Number of presets in the fixed grid — the summary line states it, so a
     /// card that goes missing is visible instead of silently absent.
     preset_count: usize,
+    /// `providers/grid.html` is `{% include %}`d here and is also the swapped
+    /// fragment of every card action, so the page renderer carries the fragment's
+    /// flash fields too — empty, because the page flash lives in `base.flash`.
+    flash_level: String,
+    flash_text: String,
 }
 
 /// The grid fragment (`providers/grid.html`), rendered on its own by every card
@@ -1194,6 +1196,11 @@ struct GridTemplate {
     base: Base,
     cards: Vec<ProviderCard>,
     preset_count: usize,
+    /// The copy for this answer, rendered inside the fragment as well as sent as
+    /// `HX-Trigger`: the swapped markup must explain itself on its own (and the
+    /// tests can read it), never depend on a toast that may not be on screen.
+    flash_level: String,
+    flash_text: String,
 }
 
 impl GridTemplate {
@@ -1210,10 +1217,14 @@ impl GridTemplate {
             base,
             cards: provider_cards(&rows),
             preset_count: PRESETS.len(),
+            flash_level: String::new(),
+            flash_text: String::new(),
         })
     }
 
-    fn answer(self, level: &str, message: &str) -> Result<Response, AdminError> {
+    fn answer(mut self, level: &str, message: &str) -> Result<Response, AdminError> {
+        self.flash_level = level.to_string();
+        self.flash_text = message.to_string();
         Ok(htmx_fragment(self.render()?, level, message))
     }
 }
@@ -1249,7 +1260,6 @@ fn htmx_fragment(html: String, level: &str, message: &str) -> Response {
 struct KeysTemplate {
     base: Base,
     provider_id: i64,
-    keys_back: String,
     name: String,
     display_name: String,
     base_url: String,
@@ -1276,7 +1286,6 @@ impl KeysTemplate {
         Ok(Self {
             base,
             provider_id: row.id,
-            keys_back: row_preset(row).unwrap_or_default().to_string(),
             name: row.name.clone(),
             display_name: row.display_name.clone(),
             base_url: row.base_url.clone(),
@@ -1577,8 +1586,6 @@ struct DialogTemplate {
     provider_id: i64,
     /// `?back=` posted by the key forms: the preset slug whose dialog should
     /// reopen. Empty for a hand-written upstream (its card has no fixed grid
-    /// position to reopen).
-    keys_back: String,
     // --- what the included `providers/keys.html` reads ---
     name: String,
     key_pool: Vec<KeyRow>,
@@ -1593,7 +1600,7 @@ struct DialogTemplate {
 impl DialogTemplate {
     /// Dialog for a preset nobody has configured: it explains what enabling will
     /// write, and the enable form is the only action (there is no pool to list).
-    fn unconfigured(base: Base, preset: &'static Preset, slug: &'static str) -> Self {
+    fn unconfigured(base: Base, preset: &'static Preset) -> Self {
         Self {
             base,
             slug: preset.slug.to_string(),
@@ -1612,7 +1619,6 @@ impl DialogTemplate {
             // No row means nothing is being served: the enable form is the point.
             enabled: false,
             provider_id: 0,
-            keys_back: slug.to_string(),
             name: preset.slug.to_string(),
             key_pool: Vec::new(),
             key_count: 0,
@@ -1658,7 +1664,7 @@ async fn provider_dialog(
 
     let template = match preset_row(&rows, slug) {
         Some(row) => dialog_for_row(&state, base, row).await?,
-        None => DialogTemplate::unconfigured(base, preset, slug),
+        None => DialogTemplate::unconfigured(base, preset),
     };
     Ok(Html(template.render()?).into_response())
 }
@@ -1668,7 +1674,6 @@ async fn dialog_for_row(
     base: Base,
     row: &ProviderRow,
 ) -> Result<DialogTemplate, AdminError> {
-    let back = row_preset(row).unwrap_or_default();
     Ok(DialogTemplate {
         base,
         slug: row.name.clone(),
@@ -1683,7 +1688,6 @@ async fn dialog_for_row(
             .unwrap_or_default(),
         live_aliases: row.live_aliases,
         enabled: row.enabled == 1,
-        keys_back: back.to_string(),
         provider_id: row.id,
         // The key card is the same markup the detail page uses; it posts with
         // `back=<slug>` so every action returns to this dialog instead of
@@ -2075,7 +2079,6 @@ async fn form_error(
                 key_notice: String::new(),
                 key_strategy: row.key_strategy.clone(),
                 key_sticky_limit: row.key_sticky_limit,
-                keys_back: String::new(),
             }
         }
         None => {
@@ -2139,7 +2142,6 @@ async fn form_error(
                 key_notice: String::new(),
                 key_strategy,
                 key_sticky_limit,
-                keys_back: String::new(),
             }
         }
     };
@@ -2203,7 +2205,6 @@ async fn edit_form(
         key_notice: key_flash(&query),
         key_strategy: row.key_strategy.clone(),
         key_sticky_limit: row.key_sticky_limit,
-        keys_back: String::new(),
     };
     Ok(Html(template.render()?).into_response())
 }

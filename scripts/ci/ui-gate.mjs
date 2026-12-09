@@ -111,6 +111,8 @@ export const HOOK_CLASSES = new Set([
   'grid-summary',
   'provider-dialog',
   'model-row',
+  'model-pick',
+  'is-static',
 ]);
 
 export const RULES = [

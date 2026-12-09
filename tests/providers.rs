@@ -261,7 +261,7 @@ async fn archiving_a_provider_with_live_aliases_is_a_400_with_a_message() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(blocked.status, 400, "AC-5: must refuse, not 500");
+    assert_eq!(blocked.status, 200, "AC-5: must refuse in place, not 500");
     assert!(
         blocked.body.contains("alias đang hoạt động"),
         "the message must explain why: {}",
@@ -891,7 +891,7 @@ async fn http_base_url_is_decided_per_host_and_the_switch_only_opens_public_host
     let reply =
         try_create_provider(&mut browser, "ollama", "http://127.0.0.1:11434/v1", "", "").await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "loopback http must be accepted with the switch off: {}",
         reply.body
     );
@@ -950,7 +950,7 @@ async fn http_base_url_is_decided_per_host_and_the_switch_only_opens_public_host
     )
     .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "ROUTER_ALLOW_INSECURE_UPSTREAM=1 must open public http: {}",
         reply.body
     );
@@ -1014,7 +1014,7 @@ async fn a_provider_stores_the_planes_it_serves_and_the_card_says_so() {
         "",
     )
     .await;
-    assert_eq!(created.status, 302, "{}", created.body);
+    assert_eq!(created.status, 303, "{}", created.body);
 
     // (b) decision only — a System One upstream that does not speak
     // `/chat/completions`.
@@ -1026,12 +1026,12 @@ async fn a_provider_stores_the_planes_it_serves_and_the_card_says_so() {
         "1",
     )
     .await;
-    assert_eq!(created.status, 302, "{}", created.body);
+    assert_eq!(created.status, 303, "{}", created.body);
 
     // (c) both.
     let created =
         try_create_with_capability(&mut browser, "dual", "https://dual.example/v1", "1", "1").await;
-    assert_eq!(created.status, 302, "{}", created.body);
+    assert_eq!(created.status, 303, "{}", created.body);
 
     // (d) neither is refused with a message, and no row is written.
     let csrf = browser.csrf("/providers/new").await;

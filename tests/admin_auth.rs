@@ -284,7 +284,7 @@ async fn logout_deletes_the_session_and_blocks_further_use() {
     let mut replay = harness.client();
     replay.set_cookie("router_session", "stale-token-value");
     let reply = replay.get("/providers").await;
-    assert_eq!(reply.status, 303);
+    assert_eq!(reply.status, 302);
     assert_eq!(reply.location.as_deref(), Some("/login"));
 }
 

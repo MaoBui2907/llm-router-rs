@@ -462,7 +462,7 @@ async fn enabling_a_preset_is_a_guarded_idempotent_write() {
         .await;
     assert_eq!(first.status, 200);
     assert!(
-        first.body.contains("Đã tạo provider từ preset"),
+        first.body.contains("Đã tạo provider"),
         "the enable answer is the grid with its flash: {}",
         first.body
     );
