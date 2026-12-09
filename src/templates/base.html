@@ -1,51 +1,63 @@
+{%- import "macros.html" as ui -%}
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
+  <meta name="color-scheme" content="light">
   <title>{% block title %}{{ base.site_name }}{% endblock %} · {{ base.site_name }}</title>
   <link rel="icon" href="data:,">
+  {#- Load order is the contract: the legacy sheet first (screens not migrated
+      yet, stage 3–4), then Bootstrap's dist, then our tokens. Anything both
+      sheets style — `.badge`, `.card`, `table` — is therefore decided by
+      Bootstrap, which is what makes the migrated screens predictable. -#}
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/theme.css">
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/vendor/bootstrap.bundle.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
 </head>
-<body>
-  <a class="skip-link" href="#main">Tới nội dung chính</a>
-  <header class="topbar">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>{{ base.site_name }} <span class="brand-sub">· admin</span></a>
-    <nav aria-label="Chính">
-      <span class="nav-group">
-        <a href="/" {% if base.nav == "dashboard" %}aria-current="page"{% endif %}>Tổng quan</a>
-        <a href="/usage" {% if base.nav == "usage" %}aria-current="page"{% endif %}>Usage</a>
-      </span>
-      <span class="nav-group">
-        <a href="/providers" {% if base.nav == "providers" %}aria-current="page"{% endif %}>Provider</a>
-        <a href="/models" {% if base.nav == "models" %}aria-current="page"{% endif %}>Model alias</a>
-        <a href="/keys" {% if base.nav == "keys" %}aria-current="page"{% endif %}>Client key</a>
-      </span>
-      <span class="nav-group secondary">
-        <a href="/settings" {% if base.nav == "settings" %}aria-current="page"{% endif %}>Cài đặt</a>
-        <a href="/sessions" {% if base.nav == "sessions" %}aria-current="page"{% endif %}>Phiên</a>
-      </span>
-    </nav>
-    <div class="topbar-meta">
-      <span class="who"><strong>{{ base.admin_email }}</strong> · {{ base.admin_role }}</span>
-      <form method="post" action="/logout">
-        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-        <button class="link" type="submit">Đăng xuất</button>
-      </form>
+<body class="bg-body-tertiary">
+  <a class="visually-hidden-focusable" href="#main">Tới nội dung chính</a>
+  <header class="navbar navbar-expand bg-white border-bottom sticky-top">
+    <div class="container-xxl">
+      <a class="navbar-brand d-flex align-items-center gap-2" href="/">
+        <span class="badge text-bg-dark rounded-1">LR</span>
+        <span class="fw-semibold">{{ base.site_name }}</span><span class="text-body-secondary">· admin</span>
+      </a>
+      <ul class="navbar-nav d-flex flex-row gap-1 me-auto">
+        <li class="nav-item"><a class="nav-link{% if base.nav == "dashboard" %} active{% endif %}" href="/"{% if base.nav == "dashboard" %} aria-current="page"{% endif %}>Tổng quan</a></li>
+        <li class="nav-item"><a class="nav-link{% if base.nav == "usage" %} active{% endif %}" href="/usage"{% if base.nav == "usage" %} aria-current="page"{% endif %}>Usage</a></li>
+        <li class="nav-item"><a class="nav-link{% if base.nav == "providers" %} active{% endif %}" href="/providers"{% if base.nav == "providers" %} aria-current="page"{% endif %}>Provider</a></li>
+        <li class="nav-item"><a class="nav-link{% if base.nav == "models" %} active{% endif %}" href="/models"{% if base.nav == "models" %} aria-current="page"{% endif %}>Model alias</a></li>
+        <li class="nav-item"><a class="nav-link{% if base.nav == "keys" %} active{% endif %}" href="/keys"{% if base.nav == "keys" %} aria-current="page"{% endif %}>Client key</a></li>
+      </ul>
+      <ul class="navbar-nav d-flex flex-row gap-1">
+        <li class="nav-item"><a class="nav-link{% if base.nav == "settings" %} active{% endif %}" href="/settings"{% if base.nav == "settings" %} aria-current="page"{% endif %}>Cài đặt</a></li>
+        <li class="nav-item"><a class="nav-link{% if base.nav == "sessions" %} active{% endif %}" href="/sessions"{% if base.nav == "sessions" %} aria-current="page"{% endif %}>Phiên</a></li>
+      </ul>
+      <div class="d-flex align-items-center gap-3 ms-3">
+        <span class="small text-body-secondary"><strong class="text-body">{{ base.admin_email }}</strong> · {{ base.admin_role }}</span>
+        <form method="post" action="/logout">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+          <button class="btn btn-sm btn-outline-secondary" type="submit">Đăng xuất</button>
+        </form>
+      </div>
     </div>
   </header>
   <main id="main">
-    <div class="{% block container_class %}container{% endblock %}">
+    <div class="{% block container_class %}container-xxl{% endblock %} py-4">
+      {{ ui::flash_region() }}
+      {#- `?ok=` / `?err=` codes map to `ok` / `error` in `view::flash_from`; the
+          Bootstrap variant is chosen here so the copy stays level-free. -#}
       {% if !base.flash.is_empty() %}
-        <div class="banner {{ base.flash.level }}" role="{% if base.flash.level == "error" %}alert{% else %}status{% endif %}">
-          <span class="banner-icon" aria-hidden="true">{% if base.flash.level == "error" %}!{% else %}✓{% endif %}</span>
-          <div class="banner-body"><p>{{ base.flash.text }}</p></div>
-        </div>
+        {{ ui::alert(base.flash.level, base.flash.text) }}
       {% endif %}
       {% block content %}{% endblock %}
     </div>
   </main>
+  {{ ui::confirm_dialog() }}
 </body>
 </html>

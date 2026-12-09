@@ -173,6 +173,10 @@ impl IntoResponse for AdminError {
 /// Redirect helper. `302 Found` is what `docs/api.md §2` specifies: after a
 /// successful POST the browser fetches the target as a GET, so a form cannot be
 /// resubmitted by reloading the response.
+///
+/// It is also the **no-JS** answer: every write action keeps a plain
+/// `method="post" action="/…"` form, so a browser without htmx still works.
+/// The htmx path answers with a fragment instead (see [`is_htmx`]).
 fn redirect(location: &str, cookies: Vec<String>) -> Response {
     let mut response = Response::builder()
         .status(StatusCode::FOUND)
@@ -184,6 +188,65 @@ fn redirect(location: &str, cookies: Vec<String>) -> Response {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
     }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// htmx helpers (one interaction model, `docs/ui-v2.md §5`)
+// ---------------------------------------------------------------------------
+
+/// `true` when the request came from htmx (`HX-Request: true`).
+///
+/// Every write handler branches on this: with htmx it answers a **fragment** so
+/// the page keeps its scroll and focus; without it, the same handler falls back
+/// to the 302 the tests and a JS-less browser expect. Two callers, one route.
+pub(crate) fn is_htmx(headers: &HeaderMap) -> bool {
+    headers
+        .get("HX-Request")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value == "true")
+        .unwrap_or(false)
+}
+
+/// `HX-Trigger` value carrying one flash message to the page's single region.
+///
+/// `level` is the Bootstrap alert variant the page should use (`success` /
+/// `danger`), so the copy never decides its own colour. The message is JSON
+/// escaped — it is always our own copy, never user data.
+pub(crate) fn hx_flash(level: &str, text: &str) -> HeaderValue {
+    let body = format!(
+        "{{\"router:flash\":{{\"text\":\"{}\",\"level\":\"{}\"}}}}",
+        json_escape(text),
+        json_escape(level)
+    );
+    HeaderValue::from_str(&body).unwrap_or_else(|_| HeaderValue::from_static("{}"))
+}
+
+/// Minimal JSON string escaping: enough for our own fixed copy, and never a
+/// silent truncation if a message ever grows a quote or a backslash.
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Attach one header to an already-built response (`HX-Trigger`, `HX-Redirect`).
+pub(crate) fn with_header(
+    mut response: Response,
+    name: header::HeaderName,
+    value: HeaderValue,
+) -> Response {
+    response.headers_mut().insert(name, value);
     response
 }
 
@@ -629,17 +692,38 @@ async fn logout(
 // ---------------------------------------------------------------------------
 
 /// `GET /static/{path}` — assets are compiled in, so the runtime filesystem can
-/// stay read-only (`§8.1`). Only the two known files are reachable: no path
-/// traversal surface.
+/// stay read-only (`§8.1`). Only the known front-end files are reachable: no path
+/// traversal surface, and nothing outside this match can be served.
+///
+/// `app.css` is the **legacy** stylesheet: the screens stage 3–4 have not rebuilt
+/// yet still render their old classes. It is loaded *before* Bootstrap in
+/// `base.html` and is removed by the stage that migrates the last screen
+/// (`scripts/ci/ui-gate.mjs` keeps it from growing in the meantime).
 async fn static_file(Path(path): Path<String>) -> Response {
     let path = path.trim_start_matches('/');
-    let (body, content_type) = match path {
+    let (body, content_type): (&[u8], &str) = match path {
         "app.css" => (
             include_str!("../static/app.css").as_bytes(),
             "text/css; charset=utf-8",
         ),
+        "theme.css" => (
+            include_str!("../static/theme.css").as_bytes(),
+            "text/css; charset=utf-8",
+        ),
+        "app.js" => (
+            include_str!("../static/app.js").as_bytes(),
+            "application/javascript; charset=utf-8",
+        ),
         "htmx.min.js" => (
             include_bytes!("../static/htmx.min.js").as_slice(),
+            "application/javascript; charset=utf-8",
+        ),
+        "vendor/bootstrap.min.css" => (
+            include_str!("../static/vendor/bootstrap.min.css").as_bytes(),
+            "text/css; charset=utf-8",
+        ),
+        "vendor/bootstrap.bundle.min.js" => (
+            include_str!("../static/vendor/bootstrap.bundle.min.js").as_bytes(),
             "application/javascript; charset=utf-8",
         ),
         _ => return StatusCode::NOT_FOUND.into_response(),
