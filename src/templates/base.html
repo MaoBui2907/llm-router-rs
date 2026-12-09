@@ -52,6 +52,11 @@
   </header>
   <main id="main">
     <div class="{% block container_class %}container-xxl{% endblock %} py-4">
+{#- One flash region per page, and it must stay out of the flow: measured in a
+          real browser, an in-flow banner appearing above the form pushed the
+          document down 54px and the browser re-anchored the scroll — the page
+          moved 72px on a save nobody scrolled. Fixed bottom-right means a swap
+          can never move anything. -#}
       {% call ui::flash_region() %}
       {#- `?ok=` / `?err=` codes map to `ok` / `error` in `view::flash_from`; the
           Bootstrap variant is chosen here so the copy stays level-free. -#}

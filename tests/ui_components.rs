@@ -33,6 +33,14 @@ fn assert_shared_layout(body: &str, page: &str) {
         1,
         "{page}: phải có đúng một flash region"
     );
+    // Out of the document flow, deliberately. Measured in a real browser: an
+    // in-flow banner appearing above the form grew the document by 54px and the
+    // browser re-anchored the scroll, so a save the operator never scrolled for
+    // moved the page. A flash region that can move the layout is the bug.
+    assert!(
+        body.contains("position-fixed") && body.contains("data-flash-region"),
+        "{page}: flash region phải ra ngoài flow (position-fixed), nếu không swap sẽ đẩy trang"
+    );
     assert_eq!(
         body.matches("id=\"confirm-dialog\"").count(),
         1,

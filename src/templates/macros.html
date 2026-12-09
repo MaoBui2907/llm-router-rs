@@ -30,8 +30,13 @@
 
 {#- The one region an htmx answer writes its flash into. Rendered once in the
     layout, outside every swap target, so a swap can never take it away. -#}
+{#- ONE flash region per page, and it must stay out of the document flow.
+    Measured in a real browser: an in-flow banner appearing above the form
+    pushed the page down 54px and the browser re-anchored the scroll, so a save
+    nobody scrolled moved the page by 72px — exactly the "nhảy scroll" AC-2
+    forbids. Fixed, bottom-right: a swap can now move nothing. -#}
 {%- macro flash_region() -%}
-  <div data-flash-region aria-live="polite"></div>
+  <div class="toast-container position-fixed bottom-0 end-0 p-3" data-flash-region aria-live="polite"></div>
 {%- endmacro -%}
 
 {#- ONE confirm dialog for the whole page: `app.js` shows it for every

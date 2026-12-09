@@ -91,7 +91,10 @@
 
   /* --------------------------------------------------- 2. flash region */
   // One region per page, rendered by `macros::flash_region()` in the layout, so
-  // a swap can never take the region away with it.
+  // a swap can never take the region away with it. It is `position-fixed` on
+  // purpose: an in-flow banner changes the document height, which moves the
+  // page under the operator on a save they did not scroll. Never put it back
+  // in the flow.
   function region() {
     return document.querySelector('[data-flash-region]');
   }
@@ -102,9 +105,17 @@
     node.innerHTML = '';
     if (!text) return;
     var alert = document.createElement('div');
-    alert.className = 'alert alert-' + (level || 'success') + ' d-flex align-items-center gap-2 mb-3';
+    alert.className =
+      'alert alert-' + (level || 'success') + ' alert-dismissible fade show shadow-sm mb-0';
     alert.setAttribute('role', level === 'danger' ? 'alert' : 'status');
-    alert.textContent = text;
+    var body = document.createElement('span');
+    body.textContent = text;
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'btn-close';
+    close.setAttribute('data-bs-dismiss', 'alert');
+    close.setAttribute('aria-label', 'Đóng');
+    alert.append(body, close);
     node.appendChild(alert);
   }
   window.lrFlash = flash;
