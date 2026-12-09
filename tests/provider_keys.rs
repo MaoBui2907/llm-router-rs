@@ -78,7 +78,7 @@ async fn provider_with_one_key(harness: &Harness, browser: &mut Browser) -> i64 
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     provider_row(&harness.state, "pooled").await.id
 }
 
@@ -99,7 +99,7 @@ async fn adding_a_key_shows_only_the_last_four_characters() {
     let id = provider_with_one_key(&harness, &mut browser).await;
 
     let reply = add_key(&mut browser, id, "team", KEY_B).await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(
         reply.header("location").map(str::to_string),
         Some(format!("/providers/{id}?ok=key_added"))
@@ -203,7 +203,7 @@ async fn keys_can_be_reordered_and_the_database_follows() {
             &[("delta", "-1"), ("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(
         labels_in_order(pool(&harness.state).await),
         vec!["second".to_string(), "default".to_string()],
@@ -219,7 +219,7 @@ async fn keys_can_be_reordered_and_the_database_follows() {
             &[("delta", "-1"), ("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302);
+    assert_eq!(reply.status, 200);
     assert_eq!(
         pool(&harness.state).await,
         before,
@@ -381,7 +381,7 @@ async fn an_archived_key_cannot_be_toggled_back_to_life() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
 
     // Archive is terminal. The UI does not offer the button for an archived row,
     // so this exercise a hand-written POST: flipping `enabled` on it would
@@ -465,7 +465,7 @@ async fn a_keyless_provider_can_gain_its_first_key_and_becomes_bearer() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let row = provider_row(&harness.state, "local").await;
     assert_eq!(row.auth_kind, "none");
 
@@ -501,7 +501,7 @@ async fn a_keyless_provider_can_gain_its_first_key_and_becomes_bearer() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let row = provider_row(&harness.state, "local").await;
     assert_eq!(row.auth_kind, "bearer", "the provider is promoted");
@@ -520,7 +520,7 @@ async fn removing_the_key_turns_the_provider_keyless_and_archives_the_pool() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let id = provider_with_one_key(&harness, &mut browser).await;
-    assert_eq!(add_key(&mut browser, id, "second", KEY_B).await.status, 302);
+    assert_eq!(add_key(&mut browser, id, "second", KEY_B).await.status, 303);
 
     let csrf = browser.csrf(&format!("/providers/{id}")).await;
     let reply = browser
@@ -537,7 +537,7 @@ async fn removing_the_key_turns_the_provider_keyless_and_archives_the_pool() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let row = provider_row(&harness.state, "pooled").await;
     assert_eq!(row.auth_kind, "none");
@@ -577,7 +577,7 @@ async fn replacing_the_key_on_the_provider_form_archives_the_old_one() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let key = key_snapshot(&harness.state, "pooled").await;
     assert_eq!(key.api_key_last4, LAST4_B, "the new key is live");
@@ -721,7 +721,7 @@ async fn the_pool_strategy_is_saved_from_the_key_card_and_out_of_range_is_a_400(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let stored: (String, i64) =
         sqlx::query_as("SELECT key_strategy, key_sticky_limit FROM provider WHERE id = ?1")
@@ -936,7 +936,7 @@ async fn the_key_with_the_smallest_priority_is_the_one_sent_upstream() {
             &[("delta", "-1"), ("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
 
     // ↑ is not cosmetic: the very next request carries the other key.
     assert_eq!(chat(&harness, "ds-flash", &client_key).await.status, 200);
@@ -961,7 +961,7 @@ async fn the_key_with_the_smallest_priority_is_the_one_sent_upstream() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(chat(&harness, "ds-flash", &client_key).await.status, 200);
     assert_eq!(
         last_authorization(&server).await,

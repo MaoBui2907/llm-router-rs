@@ -1200,10 +1200,11 @@ impl GridTemplate {
     /// Re-read the grid from SQL after a write, so the answer can never disagree
     /// with the stored row.
     async fn load(state: &AppState, session: &AdminSession) -> Result<Self, AdminError> {
-        let rows =
-            sqlx::query_as::<_, ProviderRow>(&provider_select("p.archived_at IS NULL ORDER BY p.name"))
-                .fetch_all(&state.pool)
-                .await?;
+        let rows = sqlx::query_as::<_, ProviderRow>(&provider_select(
+            "p.archived_at IS NULL ORDER BY p.name",
+        ))
+        .fetch_all(&state.pool)
+        .await?;
         let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
         Ok(Self {
             base,
@@ -2381,7 +2382,9 @@ async fn update(
     // so saving the strategy never navigates away from the dialog.
     if form.intent == "key_strategy" {
         let row = load_provider(&state, existing.id).await?;
-        let notice = view::flash_ok("provider_updated").unwrap_or_default().to_string();
+        let notice = view::flash_ok("provider_updated")
+            .unwrap_or_default()
+            .to_string();
         return KeysTemplate::answer(&state, &session, &row, String::new(), notice).await;
     }
     Ok(form_redirect("/providers?ok=provider_updated"))
@@ -3926,11 +3929,14 @@ mod tests {
     #[test]
     fn the_grid_and_dialog_path_carries_no_redirect() {
         let source = include_str!("providers.rs");
-        let calls = source
-            .lines()
-            .filter(|line| line.contains("crate::admin::redirect("))
-            .count();
-        assert_eq!(calls, 0, "fragment answers only — no 302 on /providers");
+        // The needle is assembled at run time so this test's own text cannot
+        // match itself.
+        let needle = concat!("Ok(crate::admin::", "redirect(");
+        let calls = source.lines().filter(|line| line.contains(needle)).count();
+        assert_eq!(
+            calls, 0,
+            "fragment answers only — no 302 on the grid/dialog path"
+        );
         assert!(
             source.contains("fn form_redirect("),
             "the two standalone form pages keep a documented 302"

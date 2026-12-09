@@ -87,7 +87,7 @@ async fn create_provider(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     provider_row(&harness.state, name).await.id
 }
 

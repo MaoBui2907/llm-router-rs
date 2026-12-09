@@ -24,7 +24,7 @@ async fn seed_provider(browser: &mut Browser, harness: &Harness, name: &str) -> 
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     sqlx::query_scalar("SELECT id FROM provider WHERE name = ?1")
         .bind(name)
         .fetch_one(&harness.state.pool)
@@ -273,7 +273,7 @@ async fn toggle_flips_the_alias_and_the_list_reflects_provider_state() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
 
     let csrf = browser.csrf("/models").await;
     browser
@@ -373,7 +373,7 @@ async fn alias_requires_a_live_provider() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(archived.status, 302, "{}", archived.body);
+    assert_eq!(archived.status, 200, "{}", archived.body);
 
     let csrf = browser.csrf("/models/new").await;
     let reply = browser
@@ -544,7 +544,7 @@ async fn the_same_alias_name_is_legal_on_two_planes_but_not_twice_on_one() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let decision: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'verathos'")
         .fetch_one(&harness.state.pool)
         .await
@@ -623,7 +623,7 @@ async fn an_alias_plane_must_match_what_the_provider_serves() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let decision: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'verathos'")
         .fetch_one(&harness.state.pool)
         .await

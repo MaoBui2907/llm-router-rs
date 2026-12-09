@@ -69,9 +69,9 @@
               <th scope="col" class="d-none d-md-table-cell">Modality</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody id="model-rows">
             {% for row in rows %}
-              <tr data-model="{{ row.id }}">
+              <tr class="model-row" data-model="{{ row.id }}">
                 <td class="text-break">
                   {#- A `<button>` only where `#upstream_model` exists (the alias
                       form). On the provider panel the field is absent, so a

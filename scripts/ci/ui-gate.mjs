@@ -94,6 +94,25 @@ function exists(file) {
  * Every rule reads only files under `root`, so the test can point it at a
  * fixture tree instead of the real repo (`ui-gate.test.mjs`).
  */
+/**
+ * Semantic hook classes that intentionally carry **no** CSS rule. They are the
+ * markup contract tests and `app.js` grab: the card identity and its state
+ * (`provider-card`, `is-unconfigured`, `is-off`), the grid and dialog mount
+ * points (`provider-grid`, `grid-summary`, `provider-dialog`). They name *what*
+ * an element is, never *how* it looks, so Bootstrap does not need to know them
+ * and `theme.css` must not grow selectors for them (see `theme-css-is-tokens`).
+ * A class outside this set still has to resolve against Bootstrap.
+ */
+export const HOOK_CLASSES = new Set([
+  'provider-card',
+  'is-unconfigured',
+  'is-off',
+  'provider-grid',
+  'grid-summary',
+  'provider-dialog',
+  'model-row',
+]);
+
 export const RULES = [
   {
     id: 'no-inline-handlers',
@@ -295,7 +314,8 @@ export const RULES = [
       }
       const templates = templatesOf(root).filter((file) => !LEGACY_UNSTYLED.has(file));
       if (templates.length === 0) return [];
-      const result = spawnSync(process.execPath, [script, ...css, ...templates], {
+      const allow = ['--allow', [...HOOK_CLASSES].join(',')];
+      const result = spawnSync(process.execPath, [script, ...css, ...allow, ...templates], {
         cwd: root,
         encoding: 'utf8',
       });

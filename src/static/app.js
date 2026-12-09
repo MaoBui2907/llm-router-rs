@@ -188,38 +188,60 @@
                    target.querySelector('[data-flash]').getAttribute('data-flash'));
     if (carried) flash(carried, 'success');
 
-    // A form that answers with something *other* than the dialog (the enable
-    // action answers with the whole grid, because the card is what the operator
-    // looks at next) closes the modal it lives in. `data-close-modal` on the form
-    // is the only signal; the element is already detached by the swap, which is
-    // fine — `closest` still walks the detached ancestor chain.
+    // A form inside the provider dialog whose answer is *not* dialog content
+    // (the enable action answers with the whole grid, because the card is what
+    // the operator looks at next) closes the dialog it came from. One rule, no
+    // per-form markup: if the request started inside `#provider-dialog` and the
+    // swap landed outside it, the dialog is done.
     var origin = event.detail.elt;
-    if (origin && origin.closest && origin.closest('[data-close-modal]')) {
-      var owner = origin.closest('.modal');
-      if (owner) {
-        var instance = window.bootstrap.Modal.getInstance(owner);
-        if (instance) instance.hide();
-      }
+    var nativeDialog = document.getElementById('provider-dialog');
+    var cameFromDialog = origin && origin.closest && nativeDialog &&
+      origin.closest('#provider-dialog-body');
+    var landedInDialog = nativeDialog && target.closest &&
+      target.closest('#provider-dialog-body');
+    if (cameFromDialog && !landedInDialog && nativeDialog.open) {
+      nativeDialog.close();
     }
 
-    var dialog = target.closest('.modal');
-    if (!dialog || dialog.classList.contains('show')) return;
-    // Content is in place first, then the modal opens: opening before the swap
+    // Content is in place first, then the dialog opens: opening before the swap
     // is what made the dialog flicker in the old UI, and `hx-trigger="load"`
     // (which opened it with a third request) is gone.
-    window.bootstrap.Modal.getOrCreateInstance(dialog).show();
+    if (landedInDialog && !nativeDialog.open) {
+      nativeDialog.showModal();
+      return;
+    }
+    var modal = target.closest('.modal');
+    if (!modal || modal.classList.contains('show')) return;
+    window.bootstrap.Modal.getOrCreateInstance(modal).show();
   });
 
   // `[data-close-dialog]` — the close button of a swapped-in dialog fragment.
   // One listener for every dialog in the app, so no template needs `onclick` or
-  // `hx-on:` (stage 3: markup describes *what*, this file decides *how*).
+  // `hx-on:` (markup describes *what*, this file decides *how*). Native
+  // `<dialog>` answers `close()`, Bootstrap modal answers `hide()`.
   document.addEventListener('click', function (event) {
     var elt = event.target.closest('[data-close-dialog]');
     if (!elt) return;
-    var dialog = elt.closest('.modal');
-    if (!dialog) return;
-    var instance = window.bootstrap.Modal.getInstance(dialog);
+    var native = elt.closest('dialog');
+    if (native) {
+      native.close();
+      return;
+    }
+    var owner = elt.closest('.modal');
+    if (!owner) return;
+    var instance = window.bootstrap.Modal.getInstance(owner);
     if (instance) instance.hide();
+  });
+
+  // `dialog[data-close-on-backdrop]` — the HTML spec only closes a modal
+  // `<dialog>` on Escape or an explicit `close()`, so a click on the backdrop
+  // does nothing unless it is wired by hand. The click's target is the dialog
+  // itself only for the backdrop; a click inside the body targets a descendant
+  // and is ignored.
+  document.addEventListener('click', function (event) {
+    if (event.target.matches && event.target.matches('dialog[data-close-on-backdrop]')) {
+      event.target.close();
+    }
   });
 
   /* ------------------------- 4. legacy screens, behaviour moved out of markup */

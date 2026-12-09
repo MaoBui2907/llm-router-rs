@@ -68,8 +68,7 @@
                         hx-post="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move"
                         hx-target="closest .card" hx-swap="outerHTML">
                     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                    {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-                    <input type="hidden" name="delta" value="-1">
+                                    <input type="hidden" name="delta" value="-1">
                     <button class="btn btn-sm btn-outline-secondary" type="submit" {% if k.first %}disabled{% endif %}
                             title="Đưa key lên trước">↑</button>
                   </form>
@@ -78,8 +77,7 @@
                         hx-post="/providers/{{ provider_id }}/keys/{{ k.row.id }}/move"
                         hx-target="closest .card" hx-swap="outerHTML">
                     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                    {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-                    <input type="hidden" name="delta" value="1">
+                                    <input type="hidden" name="delta" value="1">
                     <button class="btn btn-sm btn-outline-secondary" type="submit" {% if k.last %}disabled{% endif %}
                             title="Đưa key xuống sau">↓</button>
                   </form>
@@ -102,8 +100,7 @@
                         hx-post="/providers/{{ provider_id }}/keys/{{ k.row.id }}/toggle"
                         hx-target="closest .card" hx-swap="outerHTML">
                     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                    {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-                    <button class="btn btn-sm btn-outline-secondary" type="submit">{% if k.row.enabled() %}Tắt{% else %}Bật{% endif %}</button>
+                                    <button class="btn btn-sm btn-outline-secondary" type="submit">{% if k.row.enabled() %}Tắt{% else %}Bật{% endif %}</button>
                   </form>
                   <form method="post" action="/providers/{{ provider_id }}/keys/{{ k.row.id }}/archive"
                         hx-post="/providers/{{ provider_id }}/keys/{{ k.row.id }}/archive"
@@ -111,8 +108,7 @@
                         hx-trigger="confirmed"
                   data-confirm="Archive key này? Key sẽ không được dùng nữa; lịch sử usage vẫn giữ.">
                     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-                    {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-                    <button class="btn btn-sm btn-outline-danger" type="submit">Xoá</button>
+                                    <button class="btn btn-sm btn-outline-danger" type="submit">Xoá</button>
                   </form>
                 </div>
                 <div id="key-probe-{{ k.row.id }}" class="small text-body-secondary text-break mt-1" role="status"></div>
@@ -132,8 +128,7 @@
           hx-post="/providers/{{ provider_id }}" hx-target="closest .card" hx-swap="outerHTML">
       <input type="hidden" name="_csrf" value="{{ base.csrf }}">
       <input type="hidden" name="intent" value="key_strategy">
-      {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-      <input type="hidden" name="name" value="{{ name }}">
+        <input type="hidden" name="name" value="{{ name }}">
       <input type="hidden" name="display_name" value="{{ display_name }}">
       <input type="hidden" name="base_url" value="{{ base_url }}">
       <input type="hidden" name="extra_headers" value="">
@@ -181,8 +176,7 @@
     <form class="d-flex flex-column gap-2" method="post" action="/providers/{{ provider_id }}/keys"
           hx-post="/providers/{{ provider_id }}/keys" hx-target="closest .card" hx-swap="outerHTML">
       <input type="hidden" name="_csrf" value="{{ base.csrf }}">
-      {% if !keys_back.is_empty() %}<input type="hidden" name="back" value="{{ keys_back }}">{% endif %}
-      <fieldset class="border rounded p-3">
+        <fieldset class="border rounded p-3">
         <legend class="float-none w-auto px-1 fs-6">Thêm key</legend>
         <div class="row g-3">
           <div class="col-12 col-md-5">

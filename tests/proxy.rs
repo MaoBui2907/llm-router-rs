@@ -429,7 +429,7 @@ async fn a_disabled_provider_answers_403_without_calling_the_upstream() {
             &[("_csrf", &csrf)],
         )
         .await;
-    assert_eq!(reply.status, 302, "toggle: {}", reply.body);
+    assert_eq!(reply.status, 200, "toggle: {}", reply.body);
 
     let reply = harness
         .client()
@@ -1222,7 +1222,7 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "provider update: {}", reply.body);
+    assert_eq!(reply.status, 303, "provider update: {}", reply.body);
 
     // The same name on the decision plane, inserted the way the admin form would.
     let csrf = browser.csrf("/models").await;

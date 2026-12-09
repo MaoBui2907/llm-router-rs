@@ -191,7 +191,7 @@ async fn a_provider_outside_the_preset_list_still_saves() {
         )
         .await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "T2.12: a non-preset provider must save: {}",
         reply.body
     );
@@ -355,7 +355,7 @@ async fn an_openrouter_decision_alias_saves_after_enabling_the_card() {
     let enabled = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
 
     let row = provider_row(&harness.state, "openrouter").await;
     assert_eq!(
@@ -443,7 +443,7 @@ async fn the_admin_can_untick_decision_on_the_openrouter_form() {
             ],
         )
         .await;
-    assert_eq!(narrowed.status, 302, "{}", narrowed.body);
+    assert_eq!(narrowed.status, 303, "{}", narrowed.body);
 
     let row = provider_row(&harness.state, "openrouter").await;
     assert_eq!(
@@ -533,7 +533,7 @@ async fn create_provider(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     provider_row(&harness.state, name).await.id
 }
 
@@ -951,5 +951,5 @@ async fn the_custom_preset_renders_a_blank_form() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 }

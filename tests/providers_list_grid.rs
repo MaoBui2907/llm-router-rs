@@ -172,7 +172,7 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
     let enabled = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
     let provider_id = provider_id_after(&harness, "openrouter").await;
 
     // 2. First key, entered in the dialog (`back` = the card, so it returns there).
@@ -188,11 +188,11 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
             ],
         )
         .await;
-    assert_eq!(first.status, 302, "{}", first.body);
-    assert_eq!(
-        first.location.as_deref(),
-        Some("/providers?open=openrouter&ok=key_added"),
-        "a key added inside the dialog returns to that dialog"
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(
+        first.body.contains("Đã thêm key"),
+        "the add-key answer is the key card itself, not a redirect: {}",
+        first.body
     );
 
     // 3. Second key on the *same* provider, also from the UI.
@@ -208,7 +208,7 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
             ],
         )
         .await;
-    assert_eq!(second.status, 302, "{}", second.body);
+    assert_eq!(second.status, 200, "{}", second.body);
 
     // 4. One card, and it counts both keys.
     let page = browser.get("/providers").await;
@@ -460,16 +460,17 @@ async fn enabling_a_preset_is_a_guarded_idempotent_write() {
     let first = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(first.status, 302);
-    assert_eq!(
-        first.location.as_deref(),
-        Some("/providers?open=openrouter&ok=provider_created")
+    assert_eq!(first.status, 200);
+    assert!(
+        first.body.contains("Đã tạo provider từ preset"),
+        "the enable answer is the grid with its flash: {}",
+        first.body
     );
     let csrf = browser.csrf("/providers").await;
     let second = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(second.status, 302, "{}", second.body);
+    assert_eq!(second.status, 200, "{}", second.body);
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider WHERE name = 'openrouter'")
         .fetch_one(&harness.state.pool)
         .await
@@ -516,7 +517,7 @@ async fn enabling_a_keyless_preset_creates_a_keyless_row() {
     let reply = browser
         .post_form("/providers/preset/ollama/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
     let (auth_kind, cipher, last4, fingerprint): (String, String, String, String) = sqlx::query_as(
         "SELECT auth_kind, api_key_cipher, api_key_last4, api_key_fingerprint
            FROM provider WHERE name = 'ollama'",
@@ -599,8 +600,12 @@ async fn the_card_toggle_is_a_real_switch_that_flips_the_provider() {
         "the toggle still carries its CSRF field: {card}"
     );
     assert!(
-        card.contains("class=\"switch\""),
+        card.contains("role=\"switch\""),
         "the toggle is a switch, not a plain button: {card}"
+    );
+    assert!(
+        card.contains("class=\"btn"),
+        "and it is styled by the component library, not a bare button: {card}"
     );
     assert!(
         card.contains("aria-pressed=\"true\""),
@@ -620,11 +625,11 @@ async fn the_card_toggle_is_a_real_switch_that_flips_the_provider() {
     let reply = browser
         .post_form(&format!("/providers/{id}/toggle"), &[("_csrf", &csrf)])
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
-    assert_eq!(
-        reply.location.as_deref(),
-        Some("/providers?open=openrouter&ok=provider_toggled"),
-        "the toggle returns to the card's own dialog (HYP-405)"
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("provider-card"),
+        "the toggle answer is the grid itself (HYP-418 — no redirect at all): {}",
+        reply.body
     );
 
     let page = browser.get("/providers").await;
@@ -749,7 +754,7 @@ async fn a_card_shows_pool_size_alias_count_and_header_names_but_never_a_secret(
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "provider update: {}", reply.body);
+    assert_eq!(reply.status, 303, "provider update: {}", reply.body);
 
     let page = browser.get("/providers").await;
     let card = card_block(&page.body, "openrouter").to_string();
@@ -824,7 +829,7 @@ async fn the_grid_markup_survives_the_stylesheet_removal() {
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200);
     assert!(
-        page.body.matches("class=\"provider-grid\"").count() >= 1,
+        page.body.matches("provider-grid").count() >= 1,
         "every card still renders its grid container"
     );
 
@@ -850,7 +855,7 @@ async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
     let enabled = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
     let provider_id = provider_id_after(&harness, "openrouter").await;
 
     let csrf = browser.csrf("/providers").await;
@@ -867,7 +872,7 @@ async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
             ],
         )
         .await;
-    assert_eq!(renamed.status, 302, "{}", renamed.body);
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
 
     // `preset_slug` follows the base_url, not the name — that is what makes the
     // card survive a rename (and what the `0004` backfill relies on).
@@ -935,7 +940,7 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
     let enabled = browser
         .post_form("/providers/preset/openrouter/enable", &[("_csrf", &csrf)])
         .await;
-    assert_eq!(enabled.status, 302, "{}", enabled.body);
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
     let card_row = provider_id_after(&harness, "openrouter").await;
     let slug: Option<String> = sqlx::query_scalar("SELECT preset_slug FROM provider WHERE id = ?1")
         .bind(card_row)
@@ -1016,7 +1021,7 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
         )
         .await;
     assert_eq!(
-        custom.status, 302,
+        custom.status, 303,
         "a genuine custom upstream still works: {}",
         custom.body
     );

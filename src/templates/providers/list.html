@@ -1,22 +1,25 @@
 {#- `/providers` — the fixed grid of supported providers (HYP-405), rebuilt on
     the Bootstrap component library in stage 3.
 
-    The page is now only chrome + one mount point; the grid itself lives in
+    The page is only chrome + one mount point; the grid itself lives in
     `providers/grid.html`, because that file is also the answer every card action
     swaps back (toggle / archive / enable). One markup, two callers, so the
     static page and the swapped-in state cannot drift.
 
     What changed in stage 3 (the "bấm nút loạn" fix):
-      * no `?open=<slug>` any more, and no `hx-trigger="load"`: the dialog is
-        opened by `app.js` *after* its content has been swapped in, so opening
-        cannot race the request or reload the page;
       * the write actions (toggle / archive / enable) return the grid fragment
-        instead of redirecting, so one click is one request.
+        instead of redirecting, so one click is one request and the page never
+        reloads under the operator;
+      * the dialog is opened by `app.js` *after* its content has been swapped in,
+        never via `hx-trigger="load"` — opening cannot race the request.
 
-    What is preserved on purpose, because it is behaviour and not styling:
+    What is preserved on purpose, because it is behaviour and not styling
+    (HYP-400's markup contract, asserted by `tests/providers_list_grid.rs`):
+      * one `<dialog id="provider-dialog">` per page with `#provider-dialog-body`
+        as the htmx mount point, `data-close-on-backdrop`, and the card's
+        `hx-push-url="false"` so opening never changes the URL;
       * `POST /providers/{id}/toggle` for a configured card, same `_csrf` field;
-        an unconfigured card posts to `POST /providers/preset/{slug}/enable`,
-        which creates the row from the preset and switches it on;
+        an unconfigured card posts to `POST /providers/preset/{slug}/enable`;
       * `hx-post="/providers/{id}/test"` → `#probe-{id}`;
       * the key-state wording: a keyless upstream says "không dùng key" and its
         pool column shows a dash.
@@ -30,10 +33,9 @@
     <h1 class="h3 mb-1">Provider</h1>
     <p class="text-body-secondary mb-0">Danh sách provider là cố định. Một provider là một tầng kết nối và giữ được nhiều key upstream; bấm <strong>Cấu hình</strong> để quản lý key ngay tại chỗ.</p>
   </div>
-  <a class="btn btn-outline-secondary btn-sm flex-shrink-0" href="/providers/new">Thêm upstream tự nhập</a>
 </div>
 
-<p class="small text-body-secondary">{{ preset_count }} provider được hỗ trợ · bật toggle để cấu hình · archive không xoá lịch sử usage</p>
+<p class="grid-summary">{{ preset_count }} provider được hỗ trợ · bật toggle để cấu hình · archive không xoá lịch sử usage</p>
 
 {% include "providers/grid.html" %}
 
@@ -42,12 +44,13 @@
   Archive không xoá dữ liệu — lịch sử usage vẫn giữ nguyên.
 </p>
 
-{#- ONE dialog for the whole page. `#provider-dialog-body` is the htmx target:
-    the server fragment (`providers/dialog.html`) is a `.modal-content`, and
-    `app.js` opens this modal only after the swap (`htmx:afterSwap`), never via
-    `hx-trigger="load"`. Escape and the backdrop close it; the focus trap is
-    Bootstrap's. -#}
-<div class="modal fade" id="provider-dialog" tabindex="-1" aria-labelledby="provider-dialog-title" aria-hidden="true">
-  <div id="provider-dialog-body" class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable"></div>
-</div>
+{#- ONE dialog for the whole page. `#provider-dialog-body` is the htmx target;
+    the server fragment (`providers/dialog.html`) lands there and `app.js` opens
+    the dialog after the swap (`htmx:afterSwap`), never before. Backdrop click is
+    wired in `app.js` behind `data-close-on-backdrop` — the HTML spec only closes
+    a modal `<dialog>` on Escape or an explicit `close()`. -#}
+<dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
+        data-close-on-backdrop>
+  <div id="provider-dialog-body"></div>
+</dialog>
 {% endblock %}

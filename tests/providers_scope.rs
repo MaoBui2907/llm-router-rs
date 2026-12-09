@@ -57,7 +57,7 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
 
     let reply = create(&mut browser, "ollama", "http://127.0.0.1:11434/v1", "", "").await;
     assert_eq!(
-        reply.status, 302,
+        reply.status, 303,
         "a keyless provider must be accepted: {}",
         reply.body
     );
@@ -131,7 +131,7 @@ async fn a_keyless_provider_stores_nulls_and_renders_on_every_page() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let after = provider_row(&harness.state, "ollama").await;
     assert_eq!(
         after.auth_kind, "none",
@@ -195,7 +195,7 @@ async fn ticking_remove_key_turns_a_keyed_provider_keyless() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
 
     let after = provider_row(&harness.state, "deepseek").await;
     assert_eq!(after.auth_kind, "none", "T2.8: the kind flips to 'none'");
@@ -578,7 +578,7 @@ async fn an_empty_header_textarea_keeps_the_sealed_set() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let after: String = sqlx::query_scalar("SELECT extra_headers_json FROM provider WHERE id = ?1")
         .bind(id)
         .fetch_one(&harness.state.pool)
@@ -604,7 +604,7 @@ async fn an_empty_header_textarea_keeps_the_sealed_set() {
             ],
         )
         .await;
-    assert_eq!(reply.status, 302, "{}", reply.body);
+    assert_eq!(reply.status, 303, "{}", reply.body);
     let replaced: String =
         sqlx::query_scalar("SELECT extra_headers_json FROM provider WHERE id = ?1")
             .bind(id)

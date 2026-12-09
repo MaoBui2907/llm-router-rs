@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { LEGACY_UNSTYLED, RULES, THEME_CSS_LINE_BUDGET, runGate } from './ui-gate.mjs';
+import { HOOK_CLASSES, LEGACY_UNSTYLED, RULES, THEME_CSS_LINE_BUDGET, runGate } from './ui-gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const roots = [];
@@ -229,6 +229,21 @@ test('sai thứ tự load asset → asset-load-order', () => {
 test('class không có rule ở Bootstrap/theme.css → classes-have-rules', () => {
   const root = fixture();
   write(root, 'src/templates/dashboard.html', '<div class="card khong-ton-tai"></div>\n');
+  assert.ok(failing(runGate(root)).includes('classes-have-rules'));
+});
+
+test('class hook (contract, không styling) được miễn — nhưng chỉ đúng bộ đó', () => {
+  const root = fixture();
+  // The card hooks are how tests slice the grid; they have no rule by design.
+  write(
+    root,
+    'src/templates/dashboard.html',
+    '<ul class="provider-grid"><li class="provider-card is-off">x</li></ul>\n',
+  );
+  assert.ok(!failing(runGate(root)).includes('classes-have-rules'));
+  assert.ok(HOOK_CLASSES.has('is-off'));
+  // …and the exemption is the closed set: `is-archived` is not on it.
+  write(root, 'src/templates/dashboard.html', '<li class="is-archived">x</li>\n');
   assert.ok(failing(runGate(root)).includes('classes-have-rules'));
 });
 

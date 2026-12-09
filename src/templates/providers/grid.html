@@ -16,10 +16,11 @@
 -#}
 {% import "macros.html" as ui %}
 {% import "providers/icons.html" as icons %}
-<ul class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 list-unstyled mb-0" id="providers-grid"
+<ul class="provider-grid row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 list-unstyled mb-0" id="providers-grid"
     data-preset-count="{{ preset_count }}">
   {% for card in cards %}
-  <li class="col" data-provider-card="{{ card.slug }}"
+  <li class="provider-card{% if !card.configured %} is-unconfigured{% else if !card.enabled %} is-off{% endif %}"
+      data-provider-card="{{ card.slug }}"
       data-state="{% if !card.configured %}unconfigured{% else if card.enabled %}on{% else %}off{% endif %}">
     <div class="card h-100 shadow-sm">
       <div class="card-header bg-white d-flex align-items-center gap-2">
@@ -37,7 +38,7 @@
               hx-push-url="false">
           <input type="hidden" name="_csrf" value="{{ base.csrf }}">
           <button class="btn btn-sm {% if card.enabled %}btn-success{% else %}btn-outline-secondary{% endif %}"
-                  type="submit"
+                  type="submit" role="switch"
                   aria-pressed="{% if card.enabled %}true{% else %}false{% endif %}"
                   aria-label="Bật/tắt provider {{ card.slug }}"
                   data-focus-id="toggle-{{ card.slug }}">
@@ -91,7 +92,8 @@
               the page's single modal (`#provider-dialog-body`). -#}
           <a class="btn btn-sm btn-primary" href="{{ card.fallback_url }}"
              hx-get="{{ card.dialog_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
-             hx-push-url="false" data-focus-id="open-{{ card.slug }}">Cấu hình</a>
+             hx-push-url="false" data-open-dialog="{{ card.slug }}"
+             data-focus-id="open-{{ card.slug }}">Cấu hình</a>
           {% if card.has_probe() %}
             <button class="btn btn-sm btn-outline-secondary" type="button"
                     hx-post="/providers/{{ card.probe_id() }}/test"
