@@ -153,7 +153,10 @@ pub fn flash_from(query: &HashMap<String, String>) -> (&'static str, &'static st
 
 /// The copy behind a flash code, without its banner level.
 fn flash_text(query: &HashMap<String, String>) -> &'static str {
-    match (query.get("ok").map(String::as_str), query.get("err").map(String::as_str)) {
+    match (
+        query.get("ok").map(String::as_str),
+        query.get("err").map(String::as_str),
+    ) {
         (Some(code), _) => flash_ok(code).unwrap_or(""),
         (None, Some(code)) => flash_err(code).unwrap_or(""),
         _ => "",
@@ -200,9 +203,7 @@ pub fn flash_err(code: &str) -> Option<&'static str> {
         "key_not_found" => "Không tìm thấy client key, hoặc key đã bị thu hồi trước đó.",
         "invalid" => "Dữ liệu gửi lên không hợp lệ — kiểm tra lại các ô được đánh dấu.",
         "settings_invalid" => "Cài đặt không hợp lệ — kiểm tra lại các ô được đánh dấu.",
-        "session_not_found" => {
-            "Không tìm thấy phiên admin (có thể đã hết hạn hoặc bị thu hồi)."
-        }
+        "session_not_found" => "Không tìm thấy phiên admin (có thể đã hết hạn hoặc bị thu hồi).",
         _ => return None,
     })
 }

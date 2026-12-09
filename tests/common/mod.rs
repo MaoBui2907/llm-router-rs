@@ -317,6 +317,18 @@ impl Browser {
     }
 
     pub async fn post_form(&mut self, path: &str, fields: &[(&str, &str)]) -> Reply {
+        self.post_form_with_headers(path, fields, &[]).await
+    }
+
+    /// Form POST with extra request headers — the only way to drive the htmx
+    /// branch of a handler (`HX-Request: true`) from a test, and the reason the
+    /// two answer shapes can be asserted instead of assumed.
+    pub async fn post_form_with_headers(
+        &mut self,
+        path: &str,
+        fields: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Reply {
         let body = fields
             .iter()
             .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
@@ -330,6 +342,9 @@ impl Browser {
                 "application/x-www-form-urlencoded",
             )
             .body(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
         if let Some(cookies) = self.cookie_header() {
             request = request.header(reqwest::header::COOKIE, cookies);
         }

@@ -222,8 +222,13 @@ pub(crate) fn hx_flash(level: &str, text: &str) -> HeaderValue {
     HeaderValue::from_str(&body).unwrap_or_else(|_| HeaderValue::from_static("{}"))
 }
 
-/// Minimal JSON string escaping: enough for our own fixed copy, and never a
-/// silent truncation if a message ever grows a quote or a backslash.
+/// Minimal JSON string escaping, ASCII-only on purpose.
+///
+/// `HeaderValue::from_str` accepts visible ASCII (plus tab) and nothing else, so
+/// an unescaped Vietnamese message would fail to build the header and silently
+/// degrade to `{}` — a flash that never shows. Escaping every non-ASCII char as
+/// `\uXXXX` keeps the header legal and the JSON still decodes back to the same
+/// text in `app.js`.
 fn json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -233,7 +238,12 @@ fn json_escape(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push(' '),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7E => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -399,6 +409,26 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/login", get(login_page).post(login))
         .route("/static/{*path}", get(static_file))
         .merge(protected)
+        // A mistyped admin URL is still an operator looking at the dashboard, so
+        // it gets the same error screen as every handler failure instead of
+        // axum's bare "404 Not Found" text. Deliberately outside `protected`: a
+        // 404 says nothing about whether a session exists, and it must not
+        // redirect (a redirect loop is worse than a card).
+        .fallback(unknown_route)
+}
+
+/// Any URL the admin router does not know. Renders `error.html` with a 404.
+///
+/// The OpenAI-compatible surface is excluded on purpose: `/v1/*` is an API for
+/// clients, so an unknown path there keeps the bare `404` it has always returned
+/// instead of an HTML page a client cannot parse.
+async fn unknown_route(request: Request) -> Response {
+    let path = request.uri().path();
+    if path == "/v1" || path.starts_with("/v1/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    AdminError::NotFound("Đường dẫn này không tồn tại trong dashboard quản trị.".to_string())
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------

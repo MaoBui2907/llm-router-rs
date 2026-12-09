@@ -1,0 +1,456 @@
+//! Stage 2 of the UI rebuild (HYP-417): the component library and the four light
+//! screens that prove it — login, error, sessions, settings (`docs/ui-v2.md`).
+//!
+//! What is asserted here is **behaviour**, not markup decoration:
+//!
+//! 1. every rebuilt page is built from the shared vocabulary (one navbar, one
+//!    flash region, one confirm dialog, zero inline handlers), so a later stage
+//!    reuses the same fragments instead of inventing its own;
+//! 2. the two answer shapes on one route actually both exist: an htmx POST gets a
+//!    fragment plus `HX-Trigger`, a plain form POST still gets the `302` a
+//!    browser without JS needs (progressive enhancement is a claim, so it is
+//!    tested from both sides);
+//! 3. the static assets the layout points at are served, are pinned bytes, and
+//!    cannot be escaped with a path traversal.
+//!
+//! The static contract for the *sources* (no new stylesheet, tokens-only theme,
+//! frozen legacy CSS, vendored hashes) is `scripts/ci/ui-gate.mjs`, which runs in
+//! CI as its own job with its own tests; this file is the runtime half.
+
+mod common;
+
+use common::*;
+
+/// The four classes of change this stage introduces, in one place.
+const HTMX: &[(&str, &str)] = &[("HX-Request", "true")];
+
+/// Every page that extends `base.html` must carry exactly one of each shared
+/// fragment. Two flash regions or two confirm dialogs is the bug class this
+/// stage exists to prevent — "bấm nút loạn" starts with duplicated handlers.
+fn assert_shared_layout(body: &str, page: &str) {
+    assert_eq!(
+        body.matches("data-flash-region").count(),
+        1,
+        "{page}: phải có đúng một flash region"
+    );
+    assert_eq!(
+        body.matches("id=\"confirm-dialog\"").count(),
+        1,
+        "{page}: phải có đúng một confirm dialog"
+    );
+    assert!(
+        body.contains("class=\"navbar "),
+        "{page}: thiếu navbar dùng chung"
+    );
+    assert_component_library(body, page);
+}
+
+/// The vocabulary every rebuilt page shares, logged-in or not: Bootstrap dist,
+/// the token theme, and **no** behaviour hidden in markup attributes.
+fn assert_component_library(body: &str, page: &str) {
+    assert!(
+        body.contains("/static/vendor/bootstrap.min.css") && body.contains("/static/theme.css"),
+        "{page}: thiếu asset của component library"
+    );
+    // `docs/ui-v2.md §4`: hành vi nằm trong app.js, không nằm trong attribute.
+    assert!(
+        !body.contains("onclick=") && !body.contains("onsubmit=") && !body.contains("onchange="),
+        "{page}: còn inline handler"
+    );
+    assert!(!body.contains("style=\""), "{page}: còn inline style");
+}
+
+/// Read the flash copy out of the `HX-Trigger` JSON.
+///
+/// The header is ASCII-only (`json_escape` writes `\uXXXX` for every non-ASCII
+/// char, because `HeaderValue` rejects UTF-8), so decoding here is what proves
+/// `app.js` will see the Vietnamese sentence and not mojibake.
+fn trigger_text(trigger: &str) -> String {
+    let key = "\"text\":\"";
+    let Some(start) = trigger.find(key) else {
+        return String::new();
+    };
+    let rest = &trigger[start + key.len()..];
+    let end = rest.find('"').unwrap_or(rest.len());
+    let mut out = String::new();
+    let mut chars = rest[..end].chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('u') => {
+                let mut hex = String::new();
+                for _ in 0..4 {
+                    if let Some(digit) = chars.next() {
+                        hex.push(digit);
+                    }
+                }
+                if let Ok(code) = u16::from_str_radix(&hex, 16) {
+                    // BMP only: mọi câu copy đều là tiếng Việt, không có emoji.
+                    if let Some(decoded) = char::from_u32(u32::from(code)) {
+                        out.push(decoded);
+                    }
+                }
+            }
+            Some(other) => out.push(other),
+            None => break,
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn login_page_is_built_from_the_component_library() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let page = browser.get("/login").await;
+
+    assert_eq!(page.status, 200);
+    // Login is standalone on purpose: no session, so no navbar — but it is built
+    // from the same card/button/alert vocabulary.
+    assert_component_library(&page.body, "/login");
+    assert!(page.body.contains("card"), "login dùng card của Bootstrap");
+    assert!(page.body.contains("btn btn-dark"), "nút chính dùng .btn");
+    // The form still posts the classic way: the page must work before app.js.
+    assert!(page.body.contains("method=\"post\""));
+    assert!(page.body.contains("name=\"_csrf\""));
+    // No password ever reaches the page — the prototype's mock had no login at
+    // all, so this is the guard that the real form did not grow a value.
+    assert!(!page.body.contains(ADMIN_PASSWORD));
+}
+
+#[tokio::test]
+async fn rebuilt_screens_share_one_vocabulary() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+
+    for page in ["/", "/sessions", "/settings"] {
+        let reply = admin.get(page).await;
+        assert_eq!(reply.status, 200, "{page}");
+        assert_shared_layout(&reply.body, page);
+    }
+}
+
+#[tokio::test]
+async fn error_page_uses_the_same_card() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+
+    let reply = admin.get("/khong-ton-tai").await;
+    assert_eq!(reply.status, 404);
+    assert_component_library(&reply.body, "404");
+    assert!(reply.body.contains("Không tìm thấy"));
+
+    // The API surface keeps its bare 404: a client parsing JSON must never get
+    // an HTML page back (the fallback excludes `/v1/*`).
+    let api = admin.get("/v1/khong-co").await;
+    assert_eq!(api.status, 404);
+    assert!(!api.body.contains("<!DOCTYPE html>"));
+}
+
+#[tokio::test]
+async fn static_assets_are_served_from_the_binary() {
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+
+    let theme = browser.get("/static/theme.css").await;
+    assert_eq!(theme.status, 200);
+    assert!(
+        theme.body.contains("--bs-"),
+        "theme.css phải là token --bs-*"
+    );
+    assert!(!theme.body.contains("!important"));
+
+    let bootstrap = browser.get("/static/vendor/bootstrap.min.css").await;
+    assert_eq!(bootstrap.status, 200);
+    assert!(
+        bootstrap.body.len() > 100_000,
+        "Bootstrap dist phải được nhúng"
+    );
+
+    let bundle = browser.get("/static/vendor/bootstrap.bundle.min.js").await;
+    assert_eq!(bundle.status, 200);
+
+    // app.js is the only behavioural JS we own, and it is a thin glue layer.
+    let app = browser.get("/static/app.js").await;
+    assert_eq!(app.status, 200);
+    assert!(app.body.contains("router:flash"));
+    assert!(app.body.contains("data-confirm"));
+
+    // Anything not in the allow-list is a 404 — no traversal, no source files.
+    for path in [
+        "/static/vendor/README.md",
+        "/static/../Cargo.toml",
+        "/static/%2e%2e/Cargo.toml",
+        "/static/main.rs",
+    ] {
+        assert_eq!(browser.get(path).await.status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn revoking_another_session_over_htmx_swaps_the_table() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    // A second live session (another browser logged in as the same operator).
+    let mut other = harness.client();
+    other.login().await;
+    let victim_hash: String =
+        sqlx::query_scalar("SELECT token_hash FROM admin_session WHERE token_hash <> ?1")
+            .bind(llm_router::crypto::sha256_hex(
+                &admin.cookies_get("router_session").expect("cookie"),
+            ))
+            .fetch_one(&harness.state.pool)
+            .await
+            .expect("a second session row");
+
+    let csrf = admin.csrf("/sessions").await;
+    let reply = admin
+        .post_form_with_headers(
+            &format!("/sessions/{victim_hash}/revoke"),
+            &[("_csrf", &csrf)],
+            HTMX,
+        )
+        .await;
+
+    assert_eq!(reply.status, 200, "htmx nhận fragment, không phải redirect");
+    assert_eq!(reply.location, None, "không có Location khi swap tại chỗ");
+    // The answer *is* the swap target: one table, no page chrome.
+    assert!(reply.body.contains("id=\"sessions-table\""));
+    assert!(
+        reply.body.starts_with("<table"),
+        "chỉ fragment, không cả trang"
+    );
+    assert!(!reply.body.contains("<nav class=\"navbar"));
+
+    let trigger = reply.header("hx-trigger").unwrap_or_default();
+    assert!(trigger.contains("router:flash"), "{trigger}");
+    assert_eq!(trigger_text(trigger), "Đã thu hồi phiên admin.");
+    assert!(trigger.contains("\"level\":\"success\""), "{trigger}");
+
+    // ... and it is a real revoke, not just a re-render.
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM admin_session WHERE token_hash = ?1")
+        .bind(&victim_hash)
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("count");
+    assert_eq!(left, 0, "hàng phiên phải bị xoá");
+}
+
+#[tokio::test]
+async fn revoking_a_session_that_is_already_gone_still_tells_the_truth() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let csrf = admin.csrf("/sessions").await;
+
+    let htmx = admin
+        .post_form_with_headers("/sessions/khong-co/revoke", &[("_csrf", &csrf)], HTMX)
+        .await;
+    assert_eq!(htmx.status, 200);
+    assert!(htmx
+        .header("hx-trigger")
+        .map(trigger_text)
+        .unwrap_or_default()
+        .contains("Không tìm thấy phiên admin"));
+
+    // Without JS the same failure is the old redirect, with the old flash code.
+    let plain = admin
+        .post_form("/sessions/khong-co/revoke", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(plain.status, 302);
+    assert_eq!(
+        plain.location.as_deref(),
+        Some("/sessions?err=session_not_found")
+    );
+}
+
+#[tokio::test]
+async fn revoking_the_current_session_over_htmx_forces_a_full_navigation() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let token = admin.cookies_get("router_session").expect("cookie");
+    let hash = llm_router::crypto::sha256_hex(&token);
+    let csrf = admin.csrf("/sessions").await;
+
+    let reply = admin
+        .post_form_with_headers(
+            &format!("/sessions/{hash}/revoke"),
+            &[("_csrf", &csrf)],
+            HTMX,
+        )
+        .await;
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.header("hx-redirect"),
+        Some("/login"),
+        "phiên đang dùng mất rồi thì phải điều hướng cả trang, không swap"
+    );
+    assert_eq!(admin.get("/").await.status, 302, "phiên đã chết");
+}
+
+#[tokio::test]
+async fn settings_save_over_htmx_returns_only_the_form() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let csrf = admin.csrf("/settings").await;
+
+    let reply = admin
+        .post_form_with_headers(
+            "/settings",
+            &[
+                ("site_name", "Router nội bộ"),
+                ("warn_ratio_default", "75"),
+                ("usage_retention_days", "30"),
+                ("_csrf", &csrf),
+            ],
+            HTMX,
+        )
+        .await;
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.location, None);
+    assert!(
+        reply.body.starts_with("<form"),
+        "fragment, không phải cả trang"
+    );
+    assert!(reply.body.contains("id=\"settings-form\""));
+    assert!(reply.body.contains("hx-post=\"/settings\""));
+    assert!(!reply.body.contains("<nav class=\"navbar"));
+    // The fragment shows what the database now holds.
+    assert!(reply.body.contains("value=\"Router nội bộ\""));
+    assert!(reply.body.contains("value=\"75\""));
+    assert!(reply.body.contains("value=\"30\""));
+
+    let trigger = reply.header("hx-trigger").unwrap_or_default();
+    assert_eq!(
+        trigger_text(trigger),
+        "Đã lưu cài đặt — áp dụng ngay cho request kế tiếp."
+    );
+    assert!(trigger.contains("\"level\":\"success\""), "{trigger}");
+
+    let saved = llm_router::settings::load(&harness.state.pool)
+        .await
+        .expect("settings load");
+    assert_eq!(saved.site_name, "Router nội bộ");
+    assert_eq!(saved.warn_ratio_pct, 75);
+    assert_eq!(saved.usage_retention_days, 30);
+}
+
+#[tokio::test]
+async fn settings_validation_over_htmx_keeps_errors_inside_the_form() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let csrf = admin.csrf("/settings").await;
+
+    let reply = admin
+        .post_form_with_headers(
+            "/settings",
+            &[
+                ("site_name", "   "),
+                ("warn_ratio_default", "0"),
+                ("usage_retention_days", "999999"),
+                ("_csrf", &csrf),
+            ],
+            HTMX,
+        )
+        .await;
+
+    // 200, not 400: htmx only swaps a 2xx answer, and the errors belong inside
+    // the form the operator is still looking at.
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains("id=\"settings-form\""));
+    assert_eq!(
+        reply.body.matches("is-invalid").count(),
+        3,
+        "cả ba ô đều sai"
+    );
+    assert!(reply.body.contains("Tên hiển thị không được để trống."));
+    assert!(reply.body.contains("1–100%"));
+    assert!(reply
+        .body
+        .contains("Số ngày lưu usage phải nằm trong khoảng 1–"));
+
+    let trigger = reply.header("hx-trigger").unwrap_or_default();
+    assert!(trigger.contains("\"level\":\"danger\""), "{trigger}");
+    assert!(
+        trigger_text(trigger).contains("Cài đặt không hợp lệ"),
+        "{trigger}"
+    );
+
+    // Nothing was written: a typo in one box cannot save the other two.
+    let saved = llm_router::settings::load(&harness.state.pool)
+        .await
+        .expect("settings load");
+    assert_eq!(saved.site_name, llm_router::settings::DEFAULT_SITE_NAME);
+    assert_eq!(
+        saved.warn_ratio_pct,
+        llm_router::settings::DEFAULT_WARN_RATIO_PCT
+    );
+    assert_eq!(
+        saved.usage_retention_days,
+        llm_router::settings::DEFAULT_USAGE_RETENTION_DAYS
+    );
+}
+
+#[tokio::test]
+async fn settings_validation_without_js_is_still_a_400() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let csrf = admin.csrf("/settings").await;
+
+    let reply = admin
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "Router"),
+                ("warn_ratio_default", "0"),
+                ("usage_retention_days", "30"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+
+    assert_eq!(reply.status, 400);
+    assert!(reply.body.contains("is-invalid"));
+    assert!(
+        reply.body.contains("class=\"navbar "),
+        "cả trang, không fragment"
+    );
+}
+
+#[tokio::test]
+async fn settings_success_without_js_redirects_with_the_flash_code() {
+    let harness = Harness::start().await;
+    let mut admin = harness.admin().await;
+    let csrf = admin.csrf("/settings").await;
+
+    let reply = admin
+        .post_form(
+            "/settings",
+            &[
+                ("site_name", "Router nội bộ"),
+                ("warn_ratio_default", "70"),
+                ("usage_retention_days", "45"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+
+    assert_eq!(reply.status, 302);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/settings?ok=settings_saved")
+    );
+
+    // The redirect target renders the message the htmx path sends as a header:
+    // one copy, two transports.
+    let page = admin.get("/settings?ok=settings_saved").await;
+    assert_eq!(page.status, 200);
+    assert!(page
+        .body
+        .contains("Đã lưu cài đặt — áp dụng ngay cho request kế tiếp."));
+    assert!(page.body.contains("alert-success"));
+}
