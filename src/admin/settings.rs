@@ -38,10 +38,11 @@ pub fn routes() -> Router<AppState> {
 // ---------------------------------------------------------------------------
 
 /// Everything the settings form renders. One struct feeds both templates: the
-/// page (`settings/form.html`) and the fragment (`settings/_form.html`) that
-/// replaces `#settings-form` after an htmx POST.
+/// page (`settings/form.html`, which pulls in `settings/_form.html`) and the
+/// fragment (`settings/_form.html` on its own) that replaces `#settings-form`
+/// after an htmx POST. `base` sits next to `view` because `base.html` reads
+/// `base.*` directly, including the CSRF token in the form.
 pub struct SettingsView {
-    pub base: Base,
     pub site_name: String,
     pub warn_ratio_pct: String,
     pub usage_retention_days: String,
@@ -56,18 +57,19 @@ pub struct SettingsView {
 #[derive(Template)]
 #[template(path = "settings/form.html")]
 struct SettingsPage {
+    base: Base,
     view: SettingsView,
 }
 
 #[derive(Template)]
 #[template(path = "settings/_form.html")]
 struct SettingsForm {
+    base: Base,
     view: SettingsView,
 }
 
-fn settings_view(settings: &Settings, base: Base, errors: [String; 3]) -> SettingsView {
+fn settings_view(settings: &Settings, errors: [String; 3]) -> SettingsView {
     SettingsView {
-        base,
         site_name: settings.site_name.clone(),
         warn_ratio_pct: settings.warn_ratio_pct.to_string(),
         usage_retention_days: settings.usage_retention_days.to_string(),
@@ -87,7 +89,8 @@ async fn settings_page(
     let settings = settings::load(&state.pool).await?;
     let base = Base::from_settings(&settings, &session, Nav::Settings, view::flash_from(&query));
     let body = SettingsPage {
-        view: settings_view(&settings, base, Default::default()),
+        view: settings_view(&settings, Default::default()),
+        base,
     };
     Ok(Html(body.render()?).into_response())
 }
@@ -138,14 +141,12 @@ async fn save_settings(
             warn_ratio.err().unwrap_or_default(),
             retention.err().unwrap_or_default(),
         ];
-        let body = SettingsPage {
-            view: settings_view(&current, base.clone(), errors.clone()),
-        };
         if htmx {
             // 200 on purpose: htmx only swaps a 2xx answer by default, and the
             // errors belong *inside* the form, not in a global banner.
             let fragment = SettingsForm {
-                view: settings_view(&current, base, errors),
+                view: settings_view(&current, errors),
+                base,
             };
             let message = view::flash_err("settings_invalid").unwrap_or_default();
             return Ok(crate::admin::with_header(
@@ -154,6 +155,10 @@ async fn save_settings(
                 crate::admin::hx_flash("danger", message),
             ));
         }
+        let body = SettingsPage {
+            view: settings_view(&current, errors),
+            base,
+        };
         return Ok((StatusCode::BAD_REQUEST, Html(body.render()?)).into_response());
     }
 
@@ -199,7 +204,8 @@ async fn save_settings(
         let saved = settings::load(&state.pool).await?;
         let base = Base::from_settings(&saved, &session, Nav::Settings, view::Flash::NONE);
         let fragment = SettingsForm {
-            view: settings_view(&saved, base, Default::default()),
+            view: settings_view(&saved, Default::default()),
+            base,
         };
         let message = view::flash_ok("settings_saved").unwrap_or_default();
         return Ok(crate::admin::with_header(

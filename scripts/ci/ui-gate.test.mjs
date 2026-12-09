@@ -1,0 +1,206 @@
+// Tests for `scripts/ci/ui-gate.mjs` — one test per rule, each proving the rule
+// **fires** when the tree is wrong and stays quiet when it is right.
+//
+//   node --test scripts/ci/ui-gate.test.mjs
+//
+// Every test runs against a throwaway fixture tree, never against the real repo:
+// a rule that only ever sees a clean tree is indistinguishable from a rule that
+// does nothing. The fixture is the smallest tree that satisfies all 10 rules;
+// each test breaks exactly one thing and asserts the matching rule reports it.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { LEGACY_INLINE_HANDLERS, runGate } from './ui-gate.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const roots = [];
+
+function write(root, file, body) {
+  const full = join(root, file);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, body);
+  return full;
+}
+
+const BASE_HTML = `<!doctype html>
+<html><head>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/theme.css">
+</head><body>
+  <div class="{% block container_class %}container{% endblock %}">{% block content %}{% endblock %}</div>
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/vendor/bootstrap.bundle.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</body></html>
+`;
+
+/** Minimal tree that passes every rule. */
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'ui-gate-'));
+  roots.push(root);
+
+  write(root, 'src/templates/base.html', BASE_HTML);
+  write(root, 'src/templates/dashboard.html', '{% extends "base.html" %}{% block content %}<div class="card"></div>{% endblock %}');
+
+  // Legacy screens: exactly as many inline handlers as the gate's list expects,
+  // so the baseline passes and a "grew by one" test has something to grow.
+  for (const [file, count] of LEGACY_INLINE_HANDLERS) {
+    write(root, file, `${'<button onclick="go()">x</button>'.repeat(count)}\n`);
+  }
+
+  write(root, 'src/static/app.css', '.card { display: flex; }\n');
+  write(root, 'src/static/theme.css', ':root {\n  --bs-body-bg: #fff;\n}\n');
+  write(root, 'src/static/app.js', 'export {};\n');
+  write(root, 'src/static/htmx.min.js', 'var htmx = 1;\n');
+  write(
+    root,
+    'src/static/vendor/bootstrap.min.css',
+    '.container { width: 100%; }\n.card { }\n',
+  );
+  write(root, 'src/static/vendor/bootstrap.bundle.min.js', '/*! Bootstrap v5.3.3 — MIT */\n');
+
+  // README pins the three vendored files by hash; produced the same way the real
+  // README is, so the fixture exercises the real comparison.
+  const hash = (file) =>
+    createHash('sha256').update(readFileSync(join(root, file))).digest('hex');
+  write(
+    root,
+    'src/static/vendor/README.md',
+    [
+      '# fixture',
+      '',
+      '```',
+      `${hash('src/static/vendor/bootstrap.min.css')}  bootstrap.min.css`,
+      `${hash('src/static/vendor/bootstrap.bundle.min.js')}  bootstrap.bundle.min.js`,
+      `${hash('src/static/htmx.min.js')}  ../htmx.min.js`,
+      '```',
+      '',
+    ].join('\n'),
+  );
+
+  // The class rule shells out to the real script; give the fixture a copy.
+  mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+  cpSync(join(HERE, 'class-rules.mjs'), join(root, 'scripts/ci/class-rules.mjs'));
+
+  return root;
+}
+
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+const failing = (result) => result.errors.map((error) => error.rule);
+
+test('fixture sạch: mọi rule pass', () => {
+  const result = runGate(fixture());
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.ok, true);
+  assert.equal(result.checks, 10);
+});
+
+test('inline handler trong template đã migrate → no-inline-handlers', () => {
+  const root = fixture();
+  write(root, 'src/templates/dashboard.html', '<button onclick="boom()">x</button>\n');
+  assert.ok(failing(runGate(root)).includes('no-inline-handlers'));
+});
+
+test('inline style= bị chặn', () => {
+  const root = fixture();
+  write(root, 'src/templates/dashboard.html', '<div style="color:red">x</div>\n');
+  assert.ok(failing(runGate(root)).includes('no-inline-handlers'));
+});
+
+test('màn legacy thêm handler mới → no-inline-handlers', () => {
+  const root = fixture();
+  const [file, count] = [...LEGACY_INLINE_HANDLERS][0];
+  write(root, file, `${'<button onclick="go()">x</button>'.repeat(count + 1)}\n`);
+  assert.ok(failing(runGate(root)).includes('no-inline-handlers'));
+});
+
+test('danh sách legacy trỏ vào file không tồn tại → legacy-list-is-real', () => {
+  const root = fixture();
+  const [file] = [...LEGACY_INLINE_HANDLERS][0];
+  rmSync(join(root, file));
+  assert.ok(failing(runGate(root)).includes('legacy-list-is-real'));
+});
+
+test('theme.css có selector ngoài :root → theme-css-is-tokens', () => {
+  const root = fixture();
+  write(root, 'src/static/theme.css', ':root { --bs-body-bg: #fff; }\n.btn { color: red; }\n');
+  assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
+test('theme.css dùng !important → theme-css-is-tokens', () => {
+  const root = fixture();
+  write(root, 'src/static/theme.css', ':root { --bs-body-bg: #fff !important; }\n');
+  assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
+test('app.css phình quá ngân sách → app-css-is-frozen', () => {
+  const root = fixture();
+  write(root, 'src/static/app.css', '.card{ }\n'.repeat(3000));
+  assert.ok(failing(runGate(root)).includes('app-css-is-frozen'));
+});
+
+test('stylesheet tự viết mới → no-new-stylesheet', () => {
+  const root = fixture();
+  write(root, 'src/static/extra.css', '.x { }\n');
+  assert.ok(failing(runGate(root)).includes('no-new-stylesheet'));
+});
+
+test('asset trỏ ra ngoài origin → no-off-origin-assets', () => {
+  const root = fixture();
+  write(root, 'src/templates/base.html', BASE_HTML.replace('/static/theme.css', 'https://cdn.example/theme.css'));
+  assert.ok(failing(runGate(root)).includes('no-off-origin-assets'));
+});
+
+test('file vendor bị sửa tay → vendored-bytes-pinned', () => {
+  const root = fixture();
+  write(root, 'src/static/vendor/bootstrap.min.css', '.container { width: 100%; }\n.card { color: red; }\n');
+  assert.ok(failing(runGate(root)).includes('vendored-bytes-pinned'));
+});
+
+test('còn mock extension của prototype → no-prototype-mock', () => {
+  const root = fixture();
+  write(root, 'src/templates/dashboard.html', '<div hx-ext="mock"></div>\n');
+  assert.ok(failing(runGate(root)).includes('no-prototype-mock'));
+});
+
+test('sai thứ tự load asset → asset-load-order', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/templates/base.html',
+    BASE_HTML.replace(
+      '  <link rel="stylesheet" href="/static/app.css">\n  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">',
+      '  <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">\n  <link rel="stylesheet" href="/static/app.css">',
+    ),
+  );
+  assert.ok(failing(runGate(root)).includes('asset-load-order'));
+});
+
+test('class không có rule ở Bootstrap/app.css → classes-have-rules', () => {
+  const root = fixture();
+  write(root, 'src/templates/dashboard.html', '<div class="card khong-ton-tai"></div>\n');
+  assert.ok(failing(runGate(root)).includes('classes-have-rules'));
+});
+
+test('CLI: exit 0 khi sạch, exit 1 khi vi phạm', () => {
+  const script = join(HERE, 'ui-gate.mjs');
+  const clean = spawnSync(process.execPath, [script, '--root', fixture()], { encoding: 'utf8' });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+
+  const dirty = fixture();
+  write(dirty, 'src/static/extra.css', '.x { }\n');
+  const broken = spawnSync(process.execPath, [script, '--root', dirty], { encoding: 'utf8' });
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /FAIL no-new-stylesheet/);
+});

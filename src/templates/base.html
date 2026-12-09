@@ -49,15 +49,15 @@
   </header>
   <main id="main">
     <div class="{% block container_class %}container-xxl{% endblock %} py-4">
-      {{ ui::flash_region() }}
+      {% call ui::flash_region() %}
       {#- `?ok=` / `?err=` codes map to `ok` / `error` in `view::flash_from`; the
           Bootstrap variant is chosen here so the copy stays level-free. -#}
       {% if !base.flash.is_empty() %}
-        {{ ui::alert(base.flash.level, base.flash.text) }}
+        {% call ui::alert(base.flash.level, base.flash.text) %}
       {% endif %}
       {% block content %}{% endblock %}
     </div>
   </main>
-  {{ ui::confirm_dialog() }}
+  {% call ui::confirm_dialog() %}
 </body>
 </html>

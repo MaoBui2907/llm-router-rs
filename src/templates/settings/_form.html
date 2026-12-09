@@ -4,7 +4,7 @@
     the root element — the swap target and the form are the same node. -#}
 <form class="card mb-4" id="settings-form" method="post" action="/settings"
       hx-post="/settings" hx-target="#settings-form" hx-swap="outerHTML">
-  <input type="hidden" name="_csrf" value="{{ view.base.csrf }}">
+  <input type="hidden" name="_csrf" value="{{ base.csrf }}">
   <div class="card-header"><h2 class="h6 mb-0">Giá trị toàn cục</h2></div>
   <div class="card-body">
     <div class="mb-3">

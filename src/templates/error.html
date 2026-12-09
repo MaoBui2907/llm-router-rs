@@ -27,7 +27,7 @@
               <p class="text-uppercase small text-body-secondary mb-1">HTTP {{ status }}</p>
               <h1 class="h4 mb-2">{{ title }}</h1>
               <p class="text-body-secondary">{{ message }}</p>
-              {{ ui::alert("info", "Đây là trang lỗi của dashboard quản trị, không phải lỗi của /v1.") }}
+              {% call ui::alert("info", "Đây là trang lỗi của dashboard quản trị, không phải lỗi của /v1.") %}
               <div class="d-flex gap-2">
                 <a class="btn btn-dark btn-sm" href="/">Về tổng quan</a>
                 <a class="btn btn-outline-secondary btn-sm" href="/login">Đăng nhập lại</a>

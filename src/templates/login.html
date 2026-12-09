@@ -28,7 +28,7 @@
               <h1 class="h4 mb-3">Đăng nhập</h1>
 
               {% if !error.is_empty() %}
-                {{ ui::alert("error", error) }}
+                {% call ui::alert("error", error) %}
               {% endif %}
 
               <form method="post" action="/login" autocomplete="on">

@@ -53,9 +53,9 @@
       <p class="display-6 lh-1 mb-1 font-monospace">{{ total_missing }}</p>
       <p class="mb-0">
         {% if total_missing > 0 %}
-          {{ ui::badge("warning", total_missing ~ " request upstream không trả usage") }}
+          {% call ui::badge("warning", missing_text) %}
         {% else %}
-          {{ ui::badge("success", "đủ usage") }}
+          {% call ui::badge("success", "đủ usage") %}
         {% endif %}
       </p>
     </div></div>
@@ -96,8 +96,8 @@
             <td class="text-end font-monospace">{{ d.prompt_tokens }}</td>
             <td class="text-end font-monospace">{{ d.completion_tokens }}</td>
             <td class="text-end font-monospace">{{ d.cost }}</td>
-            <td class="text-end font-monospace">{% if d.missing != "0" %}{{ ui::badge("warning", d.missing) }}{% else %}{{ d.missing }}{% endif %}</td>
-            <td class="text-end font-monospace">{% if d.failed != "0" %}{{ ui::badge("danger", d.failed) }}{% else %}{{ d.failed }}{% endif %}</td>
+            <td class="text-end font-monospace">{% if d.missing != "0" %}{% call ui::badge("warning", d.missing) %}{% else %}{{ d.missing }}{% endif %}</td>
+            <td class="text-end font-monospace">{% if d.failed != "0" %}{% call ui::badge("danger", d.failed) %}{% else %}{{ d.failed }}{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -201,9 +201,9 @@
           <tr>
             <td><a class="fw-semibold" href="/providers/{{ p.name }}">{{ p.display_name }}</a><span class="d-block small text-body-secondary font-monospace">{{ p.name }}</span></td>
             <td class="font-monospace text-break">{{ p.base_url }}</td>
-            <td>{% if p.key_label == "không dùng key" %}{{ ui::badge("secondary", p.key_label) }}{% else %}<span class="font-monospace">{{ p.key_label }}</span>{% endif %}</td>
+            <td>{% if p.key_label == "không dùng key" %}{% call ui::badge("secondary", p.key_label) %}{% else %}<span class="font-monospace">{{ p.key_label }}</span>{% endif %}</td>
             <td class="text-end font-monospace">{{ p.live_aliases }}</td>
-            <td>{% if p.enabled %}{{ ui::badge("success", "bật") }}{% else %}{{ ui::badge("secondary", "tắt") }}{% endif %}</td>
+            <td>{% if p.enabled %}{% call ui::badge("success", "bật") %}{% else %}{% call ui::badge("secondary", "tắt") %}{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

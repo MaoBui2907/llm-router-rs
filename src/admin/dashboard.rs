@@ -116,6 +116,9 @@ struct DashboardTemplate {
     total_requests: String,
     total_tokens: String,
     total_missing: i64,
+    /// The badge copy for `total_missing`, built here because askama 0.12 has no
+    /// string concatenation operator inside a call.
+    missing_text: String,
     total_failed: i64,
     providers_live: i64,
     providers_enabled: i64,
@@ -323,6 +326,7 @@ async fn index(
         total_requests,
         total_tokens,
         total_missing,
+        missing_text: format!("{total_missing} request upstream không trả usage"),
         total_failed,
         providers_live: totals.providers_live,
         providers_enabled: totals.providers_enabled,

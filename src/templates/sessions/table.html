@@ -20,7 +20,7 @@
     <tr>
       <td>
         <span class="fw-semibold">{{ s.email }}</span>
-        <span class="d-block small text-body-secondary">{{ s.role }}{% if s.is_current %} · {{ ui::badge("success", "phiên này") }}{% endif %}</span>
+        <span class="d-block small text-body-secondary">{{ s.role }}{% if s.is_current %} · {% call ui::badge("success", "phiên này") %}{% endif %}</span>
       </td>
       <td class="font-monospace text-break">{{ s.user_agent }}</td>
       <td class="font-monospace">{{ s.ip }}</td>
@@ -36,7 +36,7 @@
               hx-post="/sessions/{{ s.token_hash }}/revoke"
               hx-target="#sessions-table" hx-swap="outerHTML" hx-trigger="confirmed"
               data-confirm="Thu hồi phiên này? Người dùng phiên đó bị đẩy về /login ngay.">
-          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
           <button class="btn btn-sm btn-outline-danger" type="submit"{% if s.is_current %} disabled{% endif %}>Thu hồi</button>
         </form>
         {% if s.is_current %}<span class="d-block small text-body-secondary">Đây là phiên bạn đang dùng.</span>{% endif %}
