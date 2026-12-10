@@ -29,15 +29,15 @@ pub const MAX_CONNECTIONS: u32 = 8;
 pub const MIN_CONNECTIONS: u32 = 1;
 /// Wall-clock budget of one `Pool::acquire()` in production (`§7.4`).
 ///
-/// In `sqlx` 0.8 this is **not** only "how long to wait for a free connection":
-/// `pool/inner.rs::acquire` wraps the whole loop — waiting for a permit *and*
-/// establishing a new connection (`sqlite3_open` + `PRAGMA journal_mode = WAL`
-/// + the `after_connect` pragmas) — in `rt::timeout(acquire_timeout)`, and maps
-/// the elapsed case to `Error::PoolTimedOut` ("pool timed out while waiting for
-/// an open connection"). Because it is the same order of magnitude as
-/// [`BUSY_TIMEOUT_MS`], one lock-contended or IO-stalled connection attempt can
-/// eat the entire budget and surface as a pool timeout that names neither the
-/// statement nor the database.
+/// In `sqlx` 0.8 this is not only "how long to wait for a free connection":
+/// `pool/inner.rs::acquire` wraps the whole loop (waiting for a permit, then
+/// establishing a new connection: `sqlite3_open`, `PRAGMA journal_mode = WAL`
+/// and the `after_connect` pragmas) in `rt::timeout(acquire_timeout)`, and maps
+/// the elapsed case to `Error::PoolTimedOut`, printed as "pool timed out while
+/// waiting for an open connection". It is the same order of magnitude as
+/// [`BUSY_TIMEOUT_MS`], so one lock-contended or IO-stalled connection attempt
+/// can eat the entire budget and surface as a pool timeout that names neither
+/// the statement nor the database.
 pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The same budget for **test** pools (HYP-381).

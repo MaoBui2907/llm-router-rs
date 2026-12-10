@@ -58,7 +58,7 @@ async fn a_test_pool_survives_an_acquire_that_waits_longer_than_the_production_b
 
     let waiter = {
         let pool = pool.clone();
-        tokio::spawn(async move { pool.acquire().await.map(|conn| drop(conn)) })
+        tokio::spawn(async move { pool.acquire().await.map(drop) })
     };
 
     // The acquire has now been waiting for longer than production would allow.
