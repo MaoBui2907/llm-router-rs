@@ -210,7 +210,9 @@ try {
   check('added model appears in the active list', afterAdd.rows === 1 && afterAdd.text.includes('deepseek-chat'));
   check('Add dialog closed after a successful add', afterAdd.formOpen === false);
   check('Models dialog stays open', afterAdd.modelsOpen === true);
-  check('provider dialog stays open', afterAdd.providerOpen === true);
+  // HYP-444: Models mở từ card, nên dialog cấu hình phải **đóng** — không có
+  // dialog nào khác bật lên ngoài ý muốn.
+  check('configuration dialog stays closed', afterAdd.providerOpen === false);
   check('no full-page reload on add', afterAdd.marker === 'alive');
   await page.screenshot({ path: join(shots, 'active-models-3-added.png') });
 
@@ -295,6 +297,58 @@ try {
   await page.click('#provider-model-form-dialog button[type=submit]');
   await page.waitForSelector('#provider-active-models-table tbody tr', { timeout: 10000 });
   check('manual entry works when the catalogue is empty', true);
+
+  // ------------------------------------------- dialog geometry (HYP-444 AC4)
+  // The user's bug was a dialog that looked broken: no outer spacing, content
+  // touching the edges. These numbers are the contract, at the narrow viewport
+  // an operator actually uses.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openModelsDialog('probe-models');
+  const shell = await page.evaluate(() => {
+    const dialog = document.getElementById('provider-models-dialog');
+    const r = dialog.getBoundingClientRect();
+    const style = getComputedStyle(dialog);
+    const body = document.createTreeWalker(dialog, NodeFilter.SHOW_ELEMENT);
+    let pad = null;
+    while (body.nextNode()) {
+      const cs = getComputedStyle(body.currentNode);
+      if (parseFloat(cs.paddingTop) > 0) {
+        pad = body.currentNode;
+        break;
+      }
+    }
+    return {
+      insets: [
+        Math.round(r.left),
+        Math.round(window.innerWidth - r.right),
+        Math.round(r.top),
+        Math.round(window.innerHeight - r.bottom),
+      ],
+      pageOverflow: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
+      overflowY: style.overflowY,
+      innerPadding: pad ? parseFloat(getComputedStyle(pad).paddingTop) : 0,
+    };
+  });
+  check(
+    'Models dialog keeps 8px+ of air on every side at 360px',
+    shell.insets.every((n) => n >= 8),
+    shell.insets.join('/')
+  );
+  check('Models dialog does not push the page sideways', shell.pageOverflow <= 0, String(shell.pageOverflow));
+  check('Models dialog is the scroll container, not the page', shell.overflowY === 'auto', shell.overflowY);
+  check('Models dialog content has its own padding', shell.innerPadding > 0, String(shell.innerPadding));
+
+  // Closing gives focus back to the button that opened it — a swapped-in dialog
+  // replaces its own opener, so the browser's restore alone lands on `<body>`.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('provider-models-dialog').open === false);
+  await page.waitForTimeout(150);
+  const back = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active && active.getAttribute ? active.getAttribute('data-focus-id') : null;
+  });
+  check('focus returns to the card button that opened Models', back === 'models-probe-models', String(back));
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   // ------------------------------------------------------------- secrets
   const html = await page.evaluate(() => document.body.innerHTML);

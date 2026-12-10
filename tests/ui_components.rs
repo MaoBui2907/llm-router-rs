@@ -219,6 +219,12 @@ async fn every_swap_target_restores_focus_through_a_stable_hook() {
         "isConnected",             // target cũ đã rời DOM sau outerHTML
         "!node.disabled",          // nút disabled không nhận focus
         "setAttribute('tabindex'", // fallback: focus vào chính region
+        // HYP-444: dialog trả focus về control đã mở nó. Fragment thay chính
+        // opener (`outerHTML`) hoặc mở lại dialog cha ở trạng thái đóng, nên
+        // phải nhớ hook theo id dialog và trả lại khi `close`.
+        "dialogOpeners",
+        "addEventListener('close'",
+        "focusin",
     ] {
         assert!(
             glue.body.contains(snippet),

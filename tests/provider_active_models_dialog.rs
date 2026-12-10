@@ -211,7 +211,7 @@ async fn the_models_button_lives_on_the_card_not_in_the_provider_dialog() {
         "the fragment replaces the placeholder itself: {card}"
     );
     assert!(
-        card.contains(&format!("data-focus-id=\"models-pooled\"")),
+        card.contains("data-focus-id=\"models-pooled\""),
         "focus comes back to the button that was pressed: {card}"
     );
     // Cùng hàng hành động với Cấu hình / Quota, cùng cỡ `btn-sm`.

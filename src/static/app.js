@@ -170,6 +170,21 @@
   });
 
   /* ------------------------------------------- 3. swap lifecycle (focus) */
+  // `data-focus-id` of the last control the operator focused — the dialog opener.
+  // htmx's `afterSwap` carries `detail.elt` as the swapped target for an
+  // `outerHTML` swap into a `<dialog>`, so the hook has to be remembered here
+  // instead of read off the event (measured, HYP-444).
+  var focusMemory = null;
+  // Which control opened each dialog, keyed by dialog id: a fragment that adds a
+  // nested dialog re-renders its parent as still-open, so the re-rendered parent
+  // must keep the *original* opener instead of the nested button that caused the
+  // swap.
+  var dialogOpeners = {};
+  document.addEventListener('focusin', function (event) {
+    var elt = event.target.closest && event.target.closest('[data-focus-id]');
+    if (elt) focusMemory = elt.getAttribute('data-focus-id');
+  }, true);
+
   document.body.addEventListener('htmx:afterSwap', function (event) {
     var target = event.detail.target;
     if (!target) return;
@@ -274,6 +289,37 @@
       );
     }
     openable.forEach(function (dialog) {
+      // Focus comes back to the control that opened the dialog. The browser's
+      // own restore is not enough: a click on the backdrop focuses the dialog
+      // itself, and the swap that brought a nested dialog in replaced its
+      // opener (`outerHTML` on the Models dialog replaces its Add button), so
+      // the operator ends up on `<body>`. Remember the hook and put focus back
+      // on the same `data-focus-id` in the new markup (HYP-444, measured in
+      // Chromium at 360px and 1440px).
+      // The fragment that adds a nested dialog re-renders its parent as closed,
+      // so the parent is opened again from inside itself: the remembered hook is
+      // then a control of the parent, not the control that opened it. Keep the
+      // first opener in that case — a control outside every dialog always wins.
+      if (!dialog.open && focusMemory) {
+        var openerEl = document.querySelector('[data-focus-id="' + focusMemory + '"]');
+        var nested = !!(openerEl && openerEl.closest('dialog'));
+        if (!dialogOpeners[dialog.id] || !nested) dialogOpeners[dialog.id] = focusMemory;
+      }
+      if (!dialog.dataset.focusBound) {
+        dialog.dataset.focusBound = '1';
+        dialog.addEventListener('close', function () {
+          var hook = dialogOpeners[dialog.id];
+          delete dialogOpeners[dialog.id];
+          if (!hook) return;
+          // Deferred: while the click that closed the dialog is still being
+          // dispatched, the browser moves focus on its own afterwards and would
+          // undo a synchronous restore (measured, backdrop click).
+          setTimeout(function () {
+            var back = document.querySelector('[data-focus-id="' + hook + '"]');
+            if (usable(back)) back.focus();
+          }, 0);
+        });
+      }
       if (dialog.open) return;
       if (typeof dialog.showModal === 'function') {
         dialog.showModal();               // top layer, stacked above its parent
