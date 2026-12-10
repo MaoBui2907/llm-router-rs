@@ -1,0 +1,248 @@
+//! Adapter dạng **billing credits + rate window** của một tổ chức: ba call tuần tự,
+//! call sau dùng `orgId` đọc được ở call trước (HYP-445, `docs/providers.md §6`).
+//!
+//! Contract (mức bằng chứng: **route probe verified against real service; body
+//! stub only** — xem `docs/providers.md §6`. Ba path dưới đây đo được là có thật
+//! trên host thật: không header → `401 Invalid 'Authorization' header or token.`,
+//! path lạ → `404`; body 2xx thì chưa ai đọc bằng key thật):
+//!
+//! ```text
+//! GET {origin}/alpha/whoami?limits=1          → {"org": {"id": "..."}}
+//! GET {origin}/alpha/billing/credits?orgId=   → {"credits": {"monthlyCredits": 12.5,
+//!                                                  "purchasedCredits": 5, "freeCredits": 2},
+//!                                                "windowLimits": {"fiveHour": {...},
+//!                                                                 "weekly": {...}}}
+//! GET {origin}/alpha/billing/subscriptions?orgId= → {"data": {"planId": "...",
+//!                                                    "currentPeriodEnd": "..."}}
+//! ```
+//!
+//! Mỗi window là `{used, cap, resetAt, exceeded}`. Cap chỉ lấy từ `windowLimits` do
+//! upstream tự khai: **không** có bảng plan → cap hard-code, `planId` chỉ là nhãn.
+//! Field nào vắng thì không có metric đó — không suy ra số 0.
+//!
+//! Endpoint nằm ở **gốc host** (`/alpha/...`, không dưới version prefix của
+//! `base_url`) nên URL dựng từ `origin_of(base_url)`.
+//!
+//! Tên upstream không xuất hiện trong file này: có một guard quét nội dung file
+//! dưới `src/` và chỉ cho phép nhắc tên nhà cung cấp ở tầng form quản trị.
+
+use super::{format_amount, number_of, origin_of, QuotaAdapter, QuotaMetric};
+
+pub struct Adapter;
+
+impl QuotaAdapter for Adapter {
+    fn id(&self) -> &'static str {
+        "alpha-billing"
+    }
+
+    fn evidence(&self) -> &'static str {
+        "route probe verified; body stub only"
+    }
+
+    fn endpoint(&self, base_url: &str) -> Result<String, String> {
+        Ok(format!("{}/alpha/whoami?limits=1", origin_of(base_url)?))
+    }
+
+    fn follow_up(
+        &self,
+        base_url: &str,
+        prior: &[serde_json::Value],
+    ) -> Result<Option<String>, String> {
+        let Some(whoami) = prior.first() else { return Ok(None) };
+        let path = match prior.len() {
+            1 => "/alpha/billing/credits",
+            2 => "/alpha/billing/subscriptions",
+            _ => return Ok(None),
+        };
+        let org_id = whoami
+            .get("org")
+            .and_then(|org| org.get("id"))
+            .and_then(text_of)
+            .ok_or_else(|| "Upstream không trả `org.id` — không đọc được quota.".to_string())?;
+        Ok(Some(with_org(&origin_of(base_url)?, path, &org_id)?))
+    }
+
+    fn parse(&self, _body: &serde_json::Value) -> Result<Vec<QuotaMetric>, String> {
+        // Adapter nhiều call: metric đọc từ cả chuỗi ở `parse_all`.
+        Err("Adapter này đọc cả chuỗi body qua parse_all.".to_string())
+    }
+
+    fn parse_all(&self, bodies: &[serde_json::Value]) -> Result<Vec<QuotaMetric>, String> {
+        let credits_body = bodies
+            .get(1)
+            .ok_or_else(|| "Upstream không trả body billing/credits.".to_string())?;
+        let credits = credits_body
+            .get("credits")
+            .ok_or_else(|| "Upstream không trả trường `credits`.".to_string())?;
+
+        let mut metrics = Vec::new();
+        for (label, key) in [
+            ("Credit tháng", "monthlyCredits"),
+            ("Credit đã mua", "purchasedCredits"),
+            ("Credit miễn phí", "freeCredits"),
+        ] {
+            if let Some(value) = number_of(credits.get(key)) {
+                metrics.push(QuotaMetric::new(label, format_amount(value)));
+            }
+        }
+
+        for (label, key) in [("Window 5 giờ", "fiveHour"), ("Window tuần", "weekly")] {
+            let Some(window) = credits_body
+                .get("windowLimits")
+                .and_then(|limits| limits.get(key))
+            else {
+                continue;
+            };
+            // Cả `used` lẫn `cap` vắng ⇒ window không có số liệu, không bịa 0/0.
+            let (Some(used), Some(cap)) = (number_of(window.get("used")), number_of(window.get("cap")))
+            else {
+                continue;
+            };
+            let mut metric =
+                QuotaMetric::new(label, format!("{}/{}", format_amount(used), format_amount(cap)));
+            if let Some(reset) = window.get("resetAt").and_then(text_of) {
+                metric = metric.with_reset(reset);
+            }
+            metrics.push(metric);
+        }
+
+        if let Some(subscription) = bodies.get(2).and_then(|body| body.get("data")) {
+            if let Some(plan) = subscription.get("planId").and_then(text_of) {
+                let mut metric = QuotaMetric::new("Gói", plan);
+                if let Some(end) = subscription.get("currentPeriodEnd").and_then(text_of) {
+                    metric = metric.with_reset(end);
+                }
+                metrics.push(metric);
+            }
+        }
+
+        Ok(metrics)
+    }
+}
+
+/// `{origin}{path}?orgId=...`, org id được percent-encode.
+fn with_org(origin: &str, path: &str, org_id: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(&format!("{origin}{path}"))
+        .map_err(|_| "base_url của provider không phải URL hợp lệ".to_string())?;
+    url.query_pairs_mut().append_pair("orgId", org_id);
+    Ok(url.into())
+}
+
+fn text_of(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn credits_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "credits": {"monthlyCredits": 12.5, "purchasedCredits": 5, "freeCredits": 2},
+            "windowLimits": {
+                "fiveHour": {"used": 3, "cap": 10, "resetAt": "2026-12-10T20:00:00Z"},
+                "weekly": {"used": "8.5", "cap": 70}
+            }
+        })
+    }
+
+    #[test]
+    fn whoami_lives_at_the_host_root() {
+        assert_eq!(
+            Adapter
+                .endpoint("https://api.example.test/provider/v1")
+                .unwrap(),
+            "https://api.example.test/alpha/whoami?limits=1"
+        );
+    }
+
+    #[test]
+    fn the_second_call_carries_the_org_id_from_the_first_body() {
+        let whoami = serde_json::json!({"org": {"id": "org 42/1"}});
+        let url = Adapter
+            .follow_up("https://api.example.test/v1", &[whoami])
+            .unwrap()
+            .expect("a second call");
+        assert_eq!(
+            url,
+            "https://api.example.test/alpha/billing/credits?orgId=org+42%2F1"
+        );
+        let whoami = serde_json::json!({"org": {"id": "o"}});
+        let third = Adapter
+            .follow_up("https://api.example.test/v1", &[whoami.clone(), credits_fixture()])
+            .unwrap()
+            .expect("a third call");
+        assert_eq!(
+            third,
+            "https://api.example.test/alpha/billing/subscriptions?orgId=o"
+        );
+        // After three bodies the chain ends — no fourth call is invented.
+        assert_eq!(
+            Adapter
+                .follow_up(
+                    "https://api.example.test/v1",
+                    &[whoami, credits_fixture(), serde_json::json!({})]
+                )
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_body_without_org_id_is_an_error_not_a_guess() {
+        assert!(Adapter
+            .follow_up("https://api.example.test/v1", &[serde_json::json!({"org": {}})])
+            .is_err());
+    }
+
+    #[test]
+    fn metrics_are_read_from_the_credits_and_subscription_bodies() {
+        let metrics = Adapter
+            .parse_all(&[
+                serde_json::json!({"org": {"id": "o"}}),
+                credits_fixture(),
+                serde_json::json!({"data": {"planId": "individual-pro", "currentPeriodEnd": "2027-01-01T00:00:00Z"}}),
+            ])
+            .unwrap();
+        let pairs: Vec<(&str, &str)> = metrics
+            .iter()
+            .map(|metric| (metric.label.as_str(), metric.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Credit tháng", "12.50"),
+                ("Credit đã mua", "5"),
+                ("Credit miễn phí", "2"),
+                ("Window 5 giờ", "3/10"),
+                ("Window tuần", "8.50/70"),
+                ("Gói", "individual-pro"),
+            ]
+        );
+        assert_eq!(metrics[3].reset_at, "2026-12-10T20:00:00Z");
+        assert_eq!(metrics[5].reset_at, "2027-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_window_without_numbers_is_skipped_not_rendered_as_zero() {
+        let metrics = Adapter
+            .parse_all(&[
+                serde_json::json!({}),
+                serde_json::json!({"credits": {}, "windowLimits": {"fiveHour": {"used": 4}}}),
+                serde_json::json!({}),
+            ])
+            .unwrap();
+        assert!(metrics.is_empty(), "{metrics:?}");
+    }
+
+    #[test]
+    fn a_body_without_credits_is_an_error_not_a_fake_zero() {
+        assert!(Adapter
+            .parse_all(&[serde_json::json!({}), serde_json::json!({"unexpected": true})])
+            .is_err());
+        assert!(Adapter.parse_all(&[]).is_err());
+    }
+}
