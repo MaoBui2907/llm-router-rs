@@ -108,19 +108,28 @@
         </div>
         <div class="col-md-6">
           <label class="form-label" for="upstream_model">Model upstream <span class="text-danger" aria-hidden="true">*</span></label>
-          <input class="form-control" id="upstream_model" name="upstream_model" type="text" value="{{ upstream_model }}"
-                 required maxlength="200" placeholder="deepseek-chat" autocomplete="off">
-          <div class="form-text">Gửi nguyên văn tới upstream trong field <code>model</code>.</div>
+          {#- HYP-429/T3: the model comes from `provider_model`, i.e. what the admin
+              activated in the provider dialog, and the server refuses anything else.
+              A refused submission keeps its typed value as an option so the operator
+              sees what is rejected instead of being silently repointed. -#}
+          <select class="form-select" id="upstream_model" name="upstream_model" required data-model-select>
+            <option value="">— chọn model đã active —</option>
+            {% if !seed_model_active && !upstream_model.is_empty() %}
+              <option value="{{ upstream_model }}" data-provider="{{ provider_id }}" selected>{{ upstream_model }} (không còn active)</option>
+            {% endif %}
+            {% for m in active_models %}
+              <option value="{{ m.upstream_model }}" data-provider="{{ m.provider_id }}"
+                      {% if m.provider_id == provider_id && m.upstream_model == upstream_model %}selected{% endif %}>
+                {{ m.display_name }} · {{ m.upstream_model }}
+              </option>
+            {% endfor %}
+          </select>
+          <div class="form-text">
+            Chỉ chọn được model đã active của provider đang chọn — bật model ở dialog
+            <strong>Models</strong> trong <a href="/providers">cấu hình provider</a> trước.
+          </div>
         </div>
       </div>
-      <div class="d-flex align-items-center gap-2 mb-3">
-        <button class="btn btn-sm btn-outline-secondary" type="button"
-                data-suggest-from="#provider_id" data-suggest-url="/providers/{id}/models?pick=1" data-suggest-target="#model-suggestions">
-          Lấy model gợi ý từ provider
-        </button>
-        <span class="form-text mb-0">Liệt kê model mà router gọi được qua <code>/chat/completions</code>.</span>
-      </div>
-      <div id="model-suggestions"></div>
     </div>
   </div>
 
@@ -189,6 +198,9 @@
             }
           }
         }
+        // The model dropdown of the same form is filtered by this provider, so the
+        // select has to announce its new value: assigning it fires no event.
+        select.dispatchEvent(new Event('change'));
       }
     }
 
@@ -286,6 +298,9 @@
               {% else %}
                 {% call ui::badge("warning", "không phục vụ") %}
               {% endif %}
+              {% if !t.model_active %}
+                {% call ui::badge("warning", "model chưa active") %}
+              {% endif %}
             </h3>
             <p class="small text-body-secondary mb-0">{{ t.status }} · priority {{ t.row.priority }}</p>
           </div>
@@ -323,8 +338,25 @@
           </div>
           <div class="col-md-6">
             <label class="form-label" for="upstream_model_{{ t.row.id }}">Model upstream</label>
-            <input class="form-control" id="upstream_model_{{ t.row.id }}" name="upstream_model" type="text"
-                   value="{{ t.row.upstream_model }}" required maxlength="200" autocomplete="off">
+            {#- A target whose model was deactivated keeps that model as its own
+                option, still `selected`: the row keeps serving and the operator may
+                edit its prices. Re-pointing it is a deliberate choice, never a side
+                effect of a page load. -#}
+            <select class="form-select" id="upstream_model_{{ t.row.id }}" name="upstream_model" required data-model-select>
+              <option value="">— chọn model đã active —</option>
+              {% if !t.model_active %}
+                <option value="{{ t.row.upstream_model }}" data-provider="{{ t.row.provider_id }}" selected>{{ t.row.upstream_model }} (không còn active)</option>
+              {% endif %}
+              {% for m in active_models %}
+                <option value="{{ m.upstream_model }}" data-provider="{{ m.provider_id }}"
+                        {% if m.provider_id == t.row.provider_id && m.upstream_model == t.row.upstream_model %}selected{% endif %}>
+                  {{ m.display_name }} · {{ m.upstream_model }}
+                </option>
+              {% endfor %}
+            </select>
+            {% if !t.model_active %}
+              <div class="form-text text-warning-emphasis">Model này không còn active trong provider — alias vẫn phục vụ như cũ. Chọn lại nếu muốn đổi sang model đang active.</div>
+            {% endif %}
           </div>
         </div>
 
@@ -385,8 +417,18 @@
         </div>
         <div class="col-md-6">
           <label class="form-label" for="new_upstream_model">Model upstream <span class="text-danger" aria-hidden="true">*</span></label>
-          <input class="form-control" id="new_upstream_model" name="upstream_model" type="text" value="{{ upstream_model }}"
-                 required maxlength="200" placeholder="deepseek-chat" autocomplete="off">
+          <select class="form-select" id="new_upstream_model" name="upstream_model" required data-model-select>
+            <option value="">— chọn model đã active —</option>
+            {% if !seed_model_active && !upstream_model.is_empty() %}
+              <option value="{{ upstream_model }}" data-provider="{{ provider_id }}" selected>{{ upstream_model }} (không còn active)</option>
+            {% endif %}
+            {% for m in active_models %}
+              <option value="{{ m.upstream_model }}" data-provider="{{ m.provider_id }}"
+                      {% if m.provider_id == provider_id && m.upstream_model == upstream_model %}selected{% endif %}>
+                {{ m.display_name }} · {{ m.upstream_model }}
+              </option>
+            {% endfor %}
+          </select>
         </div>
       </div>
       <div class="row g-3 mb-2">
@@ -416,4 +458,40 @@
   </div>
 </div>
 {% endif %}
+{#- HYP-429/T3: the model dropdown of every target form (create, per row, add) only
+    offers the active models of the provider selected in **that same form**. Options
+    of other providers are disabled and hidden, and a selection that no longer
+    belongs to the chosen provider is cleared rather than guessed — the server
+    refuses a model that is not active, so an empty field is the honest state. -#}
+<script>
+  (function () {
+    function sync(form) {
+      var provider = form.querySelector('select[name="provider_id"]');
+      var model = form.querySelector('select[data-model-select]');
+      if (!provider || !model) { return; }
+      var owner = provider.value;
+      var selected = model.value;
+      var kept = selected === '';
+      for (var i = 0; i < model.options.length; i++) {
+        var option = model.options[i];
+        var provider_id = option.getAttribute('data-provider');
+        var usable = !provider_id || provider_id === owner;
+        option.disabled = !usable;
+        option.hidden = !usable;
+        if (usable && !kept && option.value === selected) { kept = true; }
+      }
+      if (!kept) { model.value = ''; }
+    }
+
+    var forms = document.querySelectorAll('form');
+    for (var i = 0; i < forms.length; i++) {
+      if (!forms[i].querySelector('select[data-model-select]')) { continue; }
+      (function (form) {
+        var provider = form.querySelector('select[name="provider_id"]');
+        if (provider) { provider.addEventListener('change', function () { sync(form); }); }
+        sync(form);
+      })(forms[i]);
+    }
+  })();
+</script>
 {% endblock %}
