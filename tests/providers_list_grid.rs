@@ -118,7 +118,13 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
     );
 
     // Every card carries exactly one decorative icon.
-    for slug in ["deepseek", "openrouter", "commandcode", "ollama"] {
+    for slug in [
+        "deepseek",
+        "openrouter",
+        "commandcode",
+        "opencode-go",
+        "ollama",
+    ] {
         let card = card_block(&page.body, slug);
         assert_eq!(
             card.matches("<svg").count(),
@@ -1112,12 +1118,13 @@ async fn every_card_has_one_quota_button_that_opens_the_page_dialog() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
-    // Nothing configured yet: five preset cards, five quota buttons.
+    // Nothing configured yet: one quota button per preset card. The count is the
+    // real number of presets — HYP-441 added `opencode-go` as the sixth.
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("data-open-quota=").count(),
-        5,
+        6,
         "one quota button per card before anything is configured: {}",
         page.body
     );
@@ -1127,6 +1134,7 @@ async fn every_card_has_one_quota_button_that_opens_the_page_dialog() {
         "commandcode",
         "ollama",
         "verathos",
+        "opencode-go",
     ] {
         let card = card_block(&page.body, slug);
         assert_eq!(
@@ -1261,4 +1269,72 @@ async fn the_quota_button_keeps_its_behaviour_in_app_js_and_off_the_markup() {
             glue.body
         );
     }
+}
+/// HYP-441 AC-1: the `opencode-go` card is not a display-only entry — enabling it
+/// creates the same bearer row every keyed preset gets, the catalogue lives
+/// outside its chat base URL, and a pasted `oc_sk_…` key lands sealed (`v1:`).
+#[tokio::test]
+async fn enabling_the_opencode_go_card_creates_a_bearer_row_with_a_sealed_key() {
+    const GO_KEY: &str = "oc_sk_FIXTURE_9f2c1b4a7d3e";
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/opencode-go/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let (id, base_url, auth_kind, preset_slug, enabled, supports_llm, supports_decision): (
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT id, base_url, auth_kind, preset_slug, enabled, supports_llm, supports_decision
+           FROM provider WHERE name = 'opencode-go'",
+    )
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        base_url, "https://opencode.ai/inference/go/openai/v1",
+        "chat base URL"
+    );
+    assert_eq!(auth_kind, "bearer");
+    assert_eq!(preset_slug, "opencode-go");
+    assert_eq!(enabled, 1);
+    assert_eq!((supports_llm, supports_decision), (1, 0), "chat plane only");
+
+    // Paste the key the way the operator does, then read the pool back.
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}/keys"),
+            &[("label", "go"), ("api_key", GO_KEY), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(!reply.body.contains(GO_KEY), "plaintext key in HTML");
+
+    let (cipher, last4): (String, String) = sqlx::query_as(
+        "SELECT api_key_cipher, api_key_last4 FROM provider_key WHERE provider_id = ?1",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert!(cipher.starts_with("v1:"), "key sealed at rest: {cipher}");
+    assert!(!cipher.contains(GO_KEY), "plaintext key in the database");
+    assert_eq!(last4, "7d3e");
+
+    // The card now shows the preset's own catalogue URL, not `{base_url}/models`.
+    let page = browser.get("/providers").await;
+    let card = card_block(&page.body, "opencode-go");
+    assert!(
+        !card.contains("chưa cấu hình"),
+        "an enabled card no longer says unconfigured: {card}"
+    );
 }

@@ -1401,4 +1401,87 @@ async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
         row.cost_micro_usd, COST_PER_REQUEST,
         "cost uses the alias price"
     );
+
+    // AC-4: the dashboard reads that row like any other provider's — by alias and
+    // by key — so the Go preset needs no reporting code of its own.
+    let usage = browser.get("/usage").await;
+    assert_eq!(usage.status, 200, "{}", usage.body);
+    // `/usage` prints alias + upstream model; the provider name is on the row we
+    // already asserted above.
+    for needle in ["go-flash", "deepseek-v4.1-flash", "0.000010"] {
+        assert!(
+            usage.body.contains(needle),
+            "/usage must show {needle}: {}",
+            usage.body
+        );
+    }
+    let dashboard = browser.get("/").await;
+    assert_eq!(dashboard.status, 200);
+    assert!(
+        dashboard.body.contains("0.000010"),
+        "the 14-day rollup carries the Go request's cost: {}",
+        dashboard.body
+    );
+}
+
+/// AC-4: a Go key the upstream rejects must surface as the upstream's own `401`
+/// with its error body — never a router `500` — and still leave one honest row.
+#[tokio::test]
+async fn a_rejected_opencode_go_key_comes_back_as_401_not_500() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_raw(
+            r#"{"error":{"message":"invalid api key","type":"authentication_error","code":"invalid_api_key"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "go-dead",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("go-dead"), Some(&key))
+        .await;
+    assert_eq!(
+        reply.status, 401,
+        "an upstream 401 is forwarded, not remapped: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("authentication_error"),
+        "the upstream error body is passed through: {}",
+        reply.body
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status_code, 401);
+    assert_eq!(rows[0].outcome, "upstream_error");
+    assert_eq!(rows[0].provider_name.as_deref(), Some("opencode-go"));
+    assert_eq!(rows[0].cost_micro_usd, 0, "a rejected call costs nothing");
 }

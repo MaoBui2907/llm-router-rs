@@ -572,3 +572,69 @@ async fn usage_with_cached_tokens_is_charged_per_section_7_1() {
     assert_eq!(rows[0].cached_tokens, Some(4));
     assert_eq!(rows[0].usage_source, "upstream");
 }
+
+// ---------------------------------------------------------------------------
+// HYP-441 AC-3, streaming half — the Go preset rides this same SSE path
+// ---------------------------------------------------------------------------
+
+/// `opencode-go` has no streaming code of its own: its row is an ordinary bearer
+/// provider, so the only thing worth pinning is that the shared path still holds
+/// when the chat base URL is `/go/openai/v1` and the usage row keeps the Go
+/// identity (provider, alias, `stream = 1`).
+#[tokio::test]
+async fn an_opencode_go_alias_streams_byte_identical_frames_and_logs_the_usage_row() {
+    let body: Vec<u8> = fixture_events().concat();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "text/event-stream"))
+        .mount(&server)
+        .await;
+
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "go-stream",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = stream(&harness, &key, "go-stream").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body(),
+        body,
+        "AC-3: the streamed body must be byte-identical through the Go base URL"
+    );
+    assert_eq!(
+        reply.header("content-type"),
+        Some("text/event-stream"),
+        "the Go alias answers as a stream"
+    );
+
+    let rows = usage_rows_when(&harness, 1).await;
+    let row = &rows[0];
+    assert_eq!(row.provider_name.as_deref(), Some("opencode-go"));
+    assert_eq!(row.alias.as_deref(), Some("go-stream"));
+    assert_eq!(row.upstream_model.as_deref(), Some("deepseek-v4.1-flash"));
+    assert_eq!(row.stream, 1, "the row records that it was a stream");
+    assert_eq!(row.status_code, 200);
+}
