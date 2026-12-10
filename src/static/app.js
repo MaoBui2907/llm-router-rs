@@ -243,6 +243,11 @@
       nativeDialog.close();
     }
 
+    // HYP-435: a quota fragment that landed in the dialog is summarised before
+    // the dialog opens, so the operator never sees a provider block claiming
+    // "available" above a list of failed keys.
+    if (landedInDialog) summarizeQuota(document.getElementById('provider-dialog-body'));
+
     // Content is in place first, then the dialog opens: opening before the swap
     // is what made the dialog flicker in the old UI, and `hx-trigger="load"`
     // (which opened it with a third request) is gone.
@@ -342,6 +347,180 @@
   document.addEventListener('click', function (event) {
     if (event.target.matches && event.target.matches('dialog[data-close-on-backdrop]')) {
       event.target.close();
+    }
+  });
+
+  /* ------------------------------------------------- 5. quota dialog (HYP-435) */
+  // One button per provider card opens the page's single `#provider-dialog` with
+  // the read-only quota fragment HYP-434 serves (`GET /providers/{id}/quota`).
+  // Three things live here because no template may carry behaviour:
+  //
+  //   1. a card with no row yet has no id to ask about — it gets a sentence in
+  //      the same dialog instead of a request that could only 404;
+  //   2. the fragment's **provider** block only says which adapter answers and
+  //      how many live keys exist; the numbers live in the **key** blocks. A
+  //      dialog that left the provider block reading `available` above a list of
+  //      failed keys would say "còn hàng" while nothing was readable, so the
+  //      dialog-level status is derived from the key blocks and the provider
+  //      block is neutralised when every key failed;
+  //   3. an unsupported provider must show its reason **verbatim** — never a
+  //      blank line — so the banner copies the fragment's own sentence.
+  //
+  // Nothing here reads a key: the fragment names a key by its label and its last
+  // four characters only, and this file only reads status/message attributes.
+  var QUOTA_UNCONFIGURED_TEXT =
+    'Provider này chưa được cấu hình — chưa có key upstream để đọc quota. ' +
+    'Bật toggle trên card để tạo kết nối rồi mở lại.';
+  var QUOTA_NOTHING_READABLE =
+    'Không key nào trong pool đọc được quota — xem lỗi của từng key bên dưới.';
+  var QUOTA_PROVIDER_NOTE =
+    'Trạng thái adapter ở trên không có nghĩa là còn quota — không key nào đọc được.';
+  var QUOTA_SOME_KEYS_FAILED =
+    'Một số key không đọc được quota — số liệu bên dưới chỉ là của những key đọc được.';
+  var QUOTA_NO_REASON =
+    'Provider này chưa hỗ trợ đọc quota qua API key.';
+
+  function quotaStatusOf(block) {
+    return (block && block.getAttribute('data-quota-status')) || '';
+  }
+
+  function quotaMessageOf(block) {
+    if (!block) return '';
+    var node = block.querySelector('[data-quota-message]');
+    return node ? node.textContent.trim() : '';
+  }
+
+  // `available` / `unsupported` / `error`, derived from the key blocks. With no
+  // key block at all the provider block is the only statement the fragment
+  // makes (no live key ⇒ the provider block already says `unsupported`).
+  function deriveQuotaStatus(root) {
+    var keys = root.querySelectorAll('section[data-quota-scope="key"]');
+    if (keys.length === 0) {
+      var only = root.querySelector('section[data-quota-scope="provider"]');
+      return quotaStatusOf(only) || 'unsupported';
+    }
+    var available = 0;
+    var error = 0;
+    var unsupported = 0;
+    for (var i = 0; i < keys.length; i += 1) {
+      var status = quotaStatusOf(keys[i]);
+      if (status === 'available') available += 1;
+      else if (status === 'error') error += 1;
+      else unsupported += 1;
+    }
+    if (available > 0) return 'available';
+    if (unsupported === keys.length) return 'unsupported';
+    return 'error';            // nothing readable, and at least one key really failed
+  }
+
+  function quotaBanner(level, role, text) {
+    var alert = document.createElement('div');
+    alert.className = 'alert alert-' + level + ' mb-2';
+    alert.setAttribute('role', role);
+    alert.setAttribute('data-quota-dialog-summary', '');
+    alert.textContent = text;
+    return alert;
+  }
+
+  // The fragment root is located by an **attribute**, never by a class. The two
+  // decorative classes the fragment carries today are being removed from it
+  // (HYP-436), and a `null` root below returns silently — no banner, and the
+  // provider block left reading `available` above a list of failed keys, which
+  // is exactly the state the HYP-434 review forbids. Anchoring on the attribute
+  // the fragment keeps, with a fallback to the parent of any quota section,
+  // means a template cleanup can never switch the dialog-level status off.
+  function quotaRoot(body) {
+    var root = body.querySelector('[data-quota-provider]');
+    if (root) return root;
+    var section = body.querySelector('section[data-quota-scope]');
+    return section ? section.parentElement : null;
+  }
+
+  // Runs on the swapped-in dialog body. Idempotent: the attribute it writes on
+  // the fragment root is also the guard, so a second `afterSwap` for the same
+  // content cannot stack a second banner.
+  function summarizeQuota(body) {
+    if (!body) return;
+    var root = quotaRoot(body);
+    if (!root || root.getAttribute('data-quota-dialog-status')) return;
+
+    var provider = root.querySelector('section[data-quota-scope="provider"]');
+    var keys = root.querySelectorAll('section[data-quota-scope="key"]');
+    var status = deriveQuotaStatus(root);
+    root.setAttribute('data-quota-dialog-status', status);
+
+    var failed = 0;
+    for (var i = 0; i < keys.length; i += 1) {
+      if (quotaStatusOf(keys[i]) === 'error') failed += 1;
+    }
+
+    if (status === 'error') {
+      if (provider) {
+        // The provider block must stop reading as "quota readable" — it only
+        // ever meant "an adapter exists and there are live keys".
+        provider.setAttribute('data-quota-status', 'error');
+        var note = document.createElement('p');
+        note.className = 'small text-danger mb-0';
+        note.setAttribute('data-quota-derived-note', '');
+        note.textContent = QUOTA_PROVIDER_NOTE;
+        provider.appendChild(note);
+      }
+      body.insertBefore(quotaBanner('danger', 'alert', QUOTA_NOTHING_READABLE), root);
+      return;
+    }
+
+    if (status === 'unsupported') {
+      var reason = '';
+      for (var k = 0; k < keys.length && !reason; k += 1) reason = quotaMessageOf(keys[k]);
+      if (!reason) reason = quotaMessageOf(provider);
+      if (!reason) reason = QUOTA_NO_REASON;
+      body.insertBefore(quotaBanner('secondary', 'status', reason), root);
+      return;
+    }
+
+    if (failed > 0) {
+      body.insertBefore(quotaBanner('warning', 'status', QUOTA_SOME_KEYS_FAILED), root);
+    }
+  }
+
+  // `[data-open-quota][data-quota-unconfigured]` — a card with no provider row.
+  // Same dialog, same mount point, no request.
+  document.addEventListener('click', function (event) {
+    var elt = event.target.closest && event.target.closest('[data-quota-unconfigured]');
+    if (!elt) return;
+    event.preventDefault();
+    var body = document.getElementById('provider-dialog-body');
+    var dialog = document.getElementById('provider-dialog');
+    if (!body || !dialog) return;
+
+    body.textContent = '';
+    var root = document.createElement('div');
+    // Same anchor as the swapped-in fragment: an attribute, not a class.
+    root.setAttribute('data-quota-provider', elt.getAttribute('data-open-quota') || '');
+    root.setAttribute('data-quota-dialog-status', 'unconfigured');
+
+    var head = document.createElement('div');
+    head.className = 'd-flex align-items-center gap-2 border-bottom pb-2 mb-3';
+    var title = document.createElement('h2');
+    title.className = 'h5 mb-0';
+    title.textContent = 'Quota · ' + (elt.getAttribute('data-open-quota') || '');
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'btn-close ms-auto';
+    close.setAttribute('data-close-dialog', '');
+    close.setAttribute('aria-label', 'Đóng');
+    head.append(title, close);
+
+    var message = document.createElement('p');
+    message.className = 'mb-0';
+    message.setAttribute('data-quota-message', '');
+    message.textContent = QUOTA_UNCONFIGURED_TEXT;
+
+    root.append(head, message);
+    body.appendChild(root);
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
     }
   });
 })();

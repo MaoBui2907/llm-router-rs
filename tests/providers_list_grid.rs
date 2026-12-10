@@ -1093,3 +1093,171 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
         "the OpenRouter card still drives the row the switch created: {card}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-435 — one quota button per card, wired to the page's single dialog
+// ---------------------------------------------------------------------------
+
+/// AC-1 (HYP-435): **every** provider card — configured or not — carries exactly
+/// one quota button, and the button opens the page's single dialog without
+/// touching the URL.
+///
+/// The unconfigured case is the one that is easy to get wrong: a card with no
+/// row has no `/providers/{id}/quota` to ask about, so it must not carry an
+/// `hx-get` that could only 404. It declares `data-quota-unconfigured` instead
+/// and `app.js` answers inside the same dialog.
+#[tokio::test]
+async fn every_card_has_one_quota_button_that_opens_the_page_dialog() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Nothing configured yet: five preset cards, five quota buttons.
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body.matches("data-open-quota=").count(),
+        5,
+        "one quota button per card before anything is configured: {}",
+        page.body
+    );
+    for slug in [
+        "deepseek",
+        "openrouter",
+        "commandcode",
+        "ollama",
+        "verathos",
+    ] {
+        let card = card_block(&page.body, slug);
+        assert_eq!(
+            card.matches("data-open-quota=").count(),
+            1,
+            "exactly one quota button on the card ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("data-open-quota=\"{slug}\"")),
+            "the button names its provider ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("data-focus-id=\"quota-{slug}\"")),
+            "focus follows the button through a grid swap ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("aria-label=\"Xem quota của provider {slug}\"")),
+            "the button is announced, not just drawn ({slug}): {card}"
+        );
+        assert!(
+            card.contains("data-quota-unconfigured"),
+            "a card with no row says so instead of asking a 404 ({slug}): {card}"
+        );
+        assert!(
+            !card.contains("/quota\""),
+            "there is no quota endpoint to fetch for a card with no row ({slug}): {card}"
+        );
+    }
+
+    // A configured preset card fetches the read-only fragment into the dialog.
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "sk-or-v1-FIXTURE-quota-button-9f2c1b",
+        )
+        .await;
+    // …and a hand-written (non-preset) upstream gets the same button.
+    let custom = harness
+        .create_provider(
+            &mut browser,
+            "myupstream",
+            "https://upstream.example.test/v1",
+            "sk-upstream-FIXTURE-quota-button-4a1d8e",
+        )
+        .await;
+
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (slug, provider_id) in [("openrouter", id), ("myupstream", custom)] {
+        let card = card_block(&page.body, slug);
+        assert_eq!(
+            card.matches("data-open-quota=").count(),
+            1,
+            "exactly one quota button on the card ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("hx-get=\"/providers/{provider_id}/quota\"")),
+            "the card fetches its quota fragment ({slug}): {card}"
+        );
+        assert!(
+            card.contains("hx-target=\"#provider-dialog-body\""),
+            "into the page's single dialog body ({slug}): {card}"
+        );
+        assert!(
+            card.contains("hx-swap=\"innerHTML\""),
+            "the fragment is the dialog's body ({slug}): {card}"
+        );
+        assert!(
+            card.contains("hx-push-url=\"false\""),
+            "opening quota must not change the URL ({slug}): {card}"
+        );
+        assert!(
+            card.contains(&format!("href=\"/providers/{provider_id}/quota\"")),
+            "a browser without htmx still reaches the fragment ({slug}): {card}"
+        );
+        assert!(
+            !card.contains("data-quota-unconfigured"),
+            "a configured card has a real endpoint ({slug}): {card}"
+        );
+    }
+
+    // The dialog contract HYP-400 pinned is untouched: one dialog, one mount.
+    assert_eq!(
+        page.body.matches("<dialog id=\"provider-dialog\"").count(),
+        1,
+        "the quota button must not add a second dialog: {}",
+        page.body
+    );
+    assert_eq!(
+        page.body.matches("id=\"provider-dialog-body\"").count(),
+        1,
+        "one htmx mount point for the whole page: {}",
+        page.body
+    );
+}
+
+/// The behaviour of that button lives in `app.js`, never in the markup
+/// (HYP-417: zero inline handlers). This pins the two halves that are easy to
+/// lose in a refactor — the unconfigured answer and the dialog-level status
+/// derived from the key blocks — to the asset the page actually serves.
+#[tokio::test]
+async fn the_quota_button_keeps_its_behaviour_in_app_js_and_off_the_markup() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        !page.body.contains("onclick=") && !page.body.contains("onsubmit="),
+        "no inline handler may come back with the quota button: {}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("style=\""),
+        "no inline style either — Bootstrap utility classes only: {}",
+        page.body
+    );
+
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    for needle in [
+        "data-quota-unconfigured",
+        "data-quota-dialog-summary",
+        "deriveQuotaStatus",
+        "section[data-quota-scope=\"key\"]",
+    ] {
+        assert!(
+            glue.body.contains(needle),
+            "app.js phải còn `{needle}` — hành vi của nút quota nằm ở đây: {}",
+            glue.body
+        );
+    }
+}
