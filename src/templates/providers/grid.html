@@ -115,9 +115,13 @@
                     data-focus-id="models-{{ card.slug }}"
                     aria-label="Quản lý model active của provider {{ card.slug }}">Models</button>
           {% else %}
+            {#- Bootstrap 5.3 `.btn:disabled` có `pointer-events: none`, nên `title`
+                không bao giờ hiện — lý do phải là **text thật** trong hàng, đọc
+                được ở 360px và bằng screen reader qua `aria-describedby`
+                (đúng pattern "một dòng text cạnh nút" CTO chọn ở HYP-444). -#}
             <button class="btn btn-sm btn-outline-secondary" type="button" disabled
                     data-focus-id="models-{{ card.slug }}"
-                    title="Chưa cấu hình — bật toggle để tạo kết nối trước"
+                    aria-describedby="models-hint-{{ card.slug }}"
                     aria-label="Quản lý model active của provider {{ card.slug }}">Models</button>
           {% endif %}
           {#- HYP-435: exactly one quota button per card, configured or not. A
@@ -156,7 +160,7 @@
               <button class="btn btn-sm btn-outline-danger" type="submit">Archive</button>
             </form>
           {% else %}
-            <span class="small text-body-secondary">bật toggle để tạo kết nối</span>
+            <span class="small text-body-secondary" id="models-hint-{{ card.slug }}">chưa cấu hình — bật toggle trước, chưa có model để quản lý</span>
           {% endif %}
         </div>
 

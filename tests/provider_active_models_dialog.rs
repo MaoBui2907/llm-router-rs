@@ -239,7 +239,10 @@ async fn the_models_button_lives_on_the_card_not_in_the_provider_dialog() {
     );
     assert!(!configured.body.contains("provider-models-dialog"));
 
-    // Card chưa cấu hình: nút Models vô hiệu, không `hx-get`, không 404.
+    // Card chưa cấu hình: nút Models vô hiệu, không `hx-get`, không 404 — và lý do
+    // phải **đọc được**: text thật trong hàng (360px) + `aria-describedby`
+    // (screen reader). `title` trên `.btn:disabled` không hiện được vì Bootstrap
+    // đặt `pointer-events: none` (CTO HYP-444).
     let unconfigured_card = card_block(&page.body, "ollama");
     assert!(
         unconfigured_card.contains("data-focus-id=\"models-ollama\""),
@@ -250,6 +253,19 @@ async fn the_models_button_lives_on_the_card_not_in_the_provider_dialog() {
         "no row ⇒ nothing to list, so the button is disabled: {unconfigured_card}"
     );
     assert!(!unconfigured_card.contains("active-models/dialog"));
+    assert!(
+        !unconfigured_card.contains("title="),
+        "no tooltip on a disabled button: {unconfigured_card}"
+    );
+    assert!(
+        unconfigured_card.contains("aria-describedby=\"models-hint-ollama\""),
+        "the reason is announced with the button: {unconfigured_card}"
+    );
+    assert!(
+        unconfigured_card.contains("id=\"models-hint-ollama\"")
+            && unconfigured_card.contains("chưa cấu hình — bật toggle trước"),
+        "the reason is visible text in the same action row, not a tooltip: {unconfigured_card}"
+    );
 }
 
 /// AC3 (HYP-444): dialog Models và dialog Add dùng đúng cấu trúc modal như
