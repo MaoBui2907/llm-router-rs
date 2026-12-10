@@ -11,9 +11,10 @@
  * repo. Dev-only: the runtime image has no node and this script is not wired
  * into CI (`docs/ci.md`).
  *
- * The probe starts its **own** throwaway upstream on 127.0.0.1 (two paths: one
- * serving `/models`, one answering 401), so nothing here touches the network and
- * the "provider không trả /models" AC is exercised for real.
+ * The probe starts its **own** throwaway upstream on 127.0.0.1 (three paths: one
+ * serving `/models`, one answering 401, one answering `200 {"data": []}`), so
+ * nothing here touches the network and both halves of the "admin không bị kẹt"
+ * AC are exercised for real.
  *
  * What it asserts:
  *
@@ -27,7 +28,10 @@
  *      through the confirm dialog, which must again be on top).
  *   4. A provider whose `/models` answers 401 gets a clear message and a manual
  *      `upstream_model` field — the admin is never stuck.
- *   5. No page error, and no upstream key anywhere in the DOM.
+ *   5. A provider whose `/models` answers **200 with an unusable catalogue**
+ *      (`data: []`, QA HYP-431 D1) gets the same manual path plus a clear
+ *      reason — never a `<select required>` with nothing to pick.
+ *   6. No page error, and no upstream key anywhere in the DOM.
  */
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
@@ -81,8 +85,20 @@ const upstream = createServer((req, res) => {
     return;
   }
   // The second provider's upstream: reachable, but it refuses `/models`.
-  res.writeHead(401, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ error: { message: 'no' } }));
+  if (req.url.startsWith('/v1-silent/models')) {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'no' } }));
+    return;
+  }
+  // The third provider's upstream: answers 200, but with nothing usable
+  // (QA HYP-431 D1 — an empty `data` must not leave the admin stuck).
+  if (req.url.startsWith('/v1-empty/models')) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data: [] }));
+    return;
+  }
+  res.writeHead(404, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ error: { message: 'not found' } }));
 });
 await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
 const upstreamBase = `http://127.0.0.1:${upstream.address().port}`;
@@ -248,6 +264,34 @@ try {
   await page.click('#provider-model-form-dialog button[type=submit]');
   await page.waitForSelector('#provider-active-models-table tbody tr', { timeout: 10000 });
   check('manual entry still activates a model', true);
+
+  // -------------- a provider answering 200 with an unusable catalogue (D1)
+  await createProvider('probe-empty', `${upstreamBase}/v1-empty`);
+  await openModelsDialog('probe-empty');
+  await page.click('#provider-models-dialog [data-focus-id="active-model-add"]');
+  await page.waitForSelector('#provider-model-form-dialog[open]', { timeout: 10000 });
+  const emptyCatalogue = await page.evaluate(() => ({
+    select: !!document.querySelector('#active_model_upstream'),
+    manual: !!document.querySelector('#active_model_upstream_manual'),
+    required: !!document.querySelector('#active_model_upstream[required]'),
+    text: document.getElementById('provider-model-form-dialog').textContent,
+  }));
+  check(
+    'a 200 catalogue with no usable model falls back to manual input',
+    !emptyCatalogue.select && emptyCatalogue.manual && !emptyCatalogue.required,
+    `select=${emptyCatalogue.select} manual=${emptyCatalogue.manual}`
+  );
+  check(
+    'the empty catalogue explains itself',
+    emptyCatalogue.text.includes('danh sách model rỗng') &&
+      emptyCatalogue.text.includes('0 model chat dùng được')
+  );
+  await page.screenshot({ path: join(shots, 'active-models-6-empty-catalogue.png') });
+  await page.fill('#active_model_upstream_manual', 'deepseek-chat');
+  await page.fill('#active_model_display', 'Nhập tay (catalogue rỗng)');
+  await page.click('#provider-model-form-dialog button[type=submit]');
+  await page.waitForSelector('#provider-active-models-table tbody tr', { timeout: 10000 });
+  check('manual entry works when the catalogue is empty', true);
 
   // ------------------------------------------------------------- secrets
   const html = await page.evaluate(() => document.body.innerHTML);

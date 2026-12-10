@@ -239,7 +239,9 @@ vẫn mở, không reload trang, đúng 1 request mutation; và confirm **ngoài
 
 `scripts/qa/ui-active-models-probe.mjs` cùng họ với probe ở mục 4: chạy Chromium thật,
 **không** nằm trong CI. Nó tự dựng upstream tạm trên `127.0.0.1` (một path trả `/models`,
-một path trả 401) nên không chạm mạng thật và vẫn chứng minh được nhánh fallback.
+một path trả 401, một path trả `200 {"data": []}`) nên không chạm mạng thật và vẫn chứng minh
+được **cả hai** nhánh fallback (không trả được `/models` và 200 nhưng không có model dùng được —
+QA HYP-431 D1).
 
 ```bash
 # router chạy sẵn với DB tạm (không dùng DB thật), rồi:
