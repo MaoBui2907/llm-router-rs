@@ -75,6 +75,7 @@ async fn the_new_form_offers_every_preset_with_deepseek_as_default() {
             "commandcode",
             "ollama",
             "verathos",
+            "opencode-go",
             "custom"
         ],
         "the dropdown lists every preset plus an escape hatch"
@@ -130,6 +131,16 @@ async fn each_preset_fills_its_documented_base_url_and_auth_kind() {
             "Ollama (local)",
             "http://localhost:11434/v1",
             false,
+        ),
+        (
+            // HYP-441: the chat path. The model catalogue is **not** under it
+            // (`{base_url}/models` is a measured 404) — `Preset::catalogue_url`
+            // carries it, asserted in `src/admin/providers.rs` where the preset
+            // table lives.
+            "opencode-go",
+            "OpenCode Go",
+            "https://opencode.ai/inference/go/openai/v1",
+            true,
         ),
     ] {
         let reply = page(&mut browser, &format!("/providers/new?preset={slug}")).await;
@@ -322,7 +333,7 @@ async fn the_openrouter_preset_arrives_with_both_planes_ticked() {
 
     // The other LLM presets stay LLM-only, and Verathos stays decision-only: the
     // change is one row of preset data, not a capability free-for-all.
-    for slug in ["deepseek", "commandcode", "ollama"] {
+    for slug in ["deepseek", "commandcode", "ollama", "opencode-go"] {
         let reply = page(&mut browser, &format!("/providers/new?preset={slug}")).await;
         assert_eq!(
             capability_boxes(&reply.body),
@@ -373,7 +384,7 @@ async fn an_openrouter_decision_alias_saves_after_enabling_the_card() {
     );
     assert_eq!(
         list.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "enabling a preset never adds a card: {}",
         list.body
     );

@@ -30,7 +30,7 @@ Preset **không** quyết định provider có auth hay không — điều đó 
 (§4.1). Preset `ollama` điền sẵn `auth_kind='none'`; nếu admin đổi sang `bearer` và nhập key thì
 provider đó **có** auth như mọi provider khác — đúng ý người dùng, không phải lỗi.
 
-## 2. Năm preset
+## 2. Sáu preset
 
 | preset | display_name | `base_url` | `auth_kind` mặc định | capability (`0005`) | header phụ | model gợi ý (§3) | nguồn giá |
 |---|---|---|---|---|---|---|---|
@@ -39,16 +39,26 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 | `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
 | `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
+| `opencode-go` | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `bearer` | `llm` | — | 17 model `api.chat-completions` (catalogue **không** ở `base_url`) | `cost.text.*` của catalogue (USD/1M) |
 
-Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); bốn preset
+Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); năm preset
 còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
-`0005`): `deepseek` / `commandcode` / `ollama` là `llm`, `openrouter` là `llm+decision`, `verathos` là
+`0005`): `deepseek` / `commandcode` / `ollama` / `opencode-go` là `llm`, `openrouter` là `llm+decision`, `verathos` là
 `decision` — form tạo provider tick sẵn ô tương ứng, và row
 dựng lười từ switch trên card ghi đúng capability của preset đó. **Mọi** `base_url` của preset phải gồm đoạn
 version của nó (`/v1`, `/api/v1`, `/provider/v1`): không chỗ nào trong code ghép `/v1` hộ, mọi consumer
 (`Preset::models_url()`, probe "Test kết nối", panel gợi ý model, probe từng key, và stage 2 với `/systemone`)
 nối thẳng vào `base_url`. Thiếu đoạn đó thì mọi request trả 404 — Command Code cần `/provider/v1`, Verathos
 cần `/v1`.
+
+**Ngoại lệ có chủ đích: catalogue ở path khác `base_url` (`opencode-go`, HYP-441).** Chat của Go là
+`POST /inference/go/openai/v1/chat/completions` nhưng catalogue là `GET /inference/go/v1/models` —
+`{base_url}/models` ở đó trả **404** (đo 10/12/2026). Vì vậy `Preset` có thêm field dữ liệu
+`catalogue_url` (`None` = suy ra `{base_url}/models` như cũ, đúng cho 5 preset kia). Row đã lưu tra
+`preset_slug` → preset → `catalogue_url` qua `providers::catalogue_url_for`; **không** có `if slug == …`
+trong probe/model panel, và guard `no_preset_awareness_outside_the_admin_form` vẫn xanh vì toàn bộ nằm
+trong `src/admin/providers.rs`. Hệ quả cần biết: một row Go **tự nhập** (không qua card ⇒ `preset_slug`
+NULL) sẽ đi tới `{base_url}/models` và nhận 404 — mở card `opencode-go` là đường đúng.
 
 **Verathos (`0005`, HYP-412).** Provider **chỉ decision**: nó phục vụ System One
 (`POST /v1/systemone`) và **không** nói `/chat/completions`, nên `supports_llm = 0`,
@@ -97,6 +107,9 @@ chat từ `/models` và vẫn lọc theo `supported_endpoints` (§3).
 | `GET https://api.commandcode.ai/provider/v1/models` | `200`, 107 model | `/models` công khai; base_url **phải** gồm `/provider/v1` |
 | `POST https://api.commandcode.ai/provider/v1/chat/completions` | `401` | Chat cần `Bearer` (Provider plan) |
 | `GET https://ollama.com/v1/models` | `200` | Ollama Cloud (có key) dùng `https://ollama.com/v1` |
+| `GET https://opencode.ai/inference/go/v1/models` | `200`, 37 model | Catalogue Go **công khai** (không cần key) — nhưng **không** nằm dưới `base_url` |
+| `GET https://opencode.ai/inference/go/openai/v1/models` | `404` | Nên `{base_url}/models` không dùng được cho Go ⇒ `Preset.catalogue_url` |
+| `POST https://opencode.ai/inference/go/openai/v1/chat/completions` | `400` (không key) | Route chat tồn tại; auth là `Authorization: Bearer oc_sk_…` |
 
 ## 2a. Một preset = **một** provider; key nằm bên trong (`0004`)
 
@@ -125,7 +138,7 @@ Từ migration `0004` (`docs/schema.md §3, §3.1`):
   (`src/db/reconcile.rs`). Không mất key, không mất dòng usage, không đứt `usage_log.provider_key_id`.
 - `preset_slug = NULL` = **upstream tự nhập ngoài preset** (vLLM, LM Studio, gateway nội bộ…). Đường
   `/providers/new` vẫn tồn tại cho việc này và nhiều row NULL cùng lúc là hợp lệ — ràng buộc unique chỉ
-  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; năm preset đã có card cố định, nên
+  áp cho preset. Đây là đường duy nhất còn tạo provider "từ đầu"; sáu preset đã có card cố định, nên
   dùng nó cho một preset đã cấu hình là 400 (`create`), không phải một row thứ hai.
 
 Hệ quả cho vận hành: muốn dùng 2 tài khoản OpenRouter, **không** tạo provider thứ hai — mở card
@@ -143,9 +156,14 @@ khác (gợi ý, không phải giới hạn).
 | `openrouter` | **bảng model live** (không hard-code tên) | `GET {base_url}/models` khi bấm nút trong UI — 471 model ngày 08/12/2026, đổi liên tục nên chỉ đọc từ upstream |
 | `commandcode` | **lọc theo `supported_endpoints`** | 95/107 model có `/chat/completions`; 12 model `claude-*` chỉ có `/messages` → **phải loại** (router không làm format translation Anthropic — ngoài phạm vi MVP) |
 | `ollama` | **bảng model live** | `GET {base_url}/models` liệt kê model đã `ollama pull` trên máy local |
+| `opencode-go` | **lọc theo `api`** | 37 model trong catalogue Go (đo 10/12/2026): chỉ giữ model có key `api.chat-completions` (16 model chỉ có nó + `minimax-m4` có thêm `messages` = **17**); 7 `responses`, 6 `messages`, 1 gemini, 3 `systemone`, 3 `embeddings` bị loại |
 
 Quy tắc lọc (mọi preset): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
-`"/chat/completions"`. OpenRouter **có** trả một field danh sách endpoint — nhưng tên nó là **`endpoints`**
+`"/chat/completions"`. OpenCode Go dùng một quy ước **khác** cho cùng câu hỏi: mỗi model khai `api`
+là map `{<họ API>: {base_url, …}}` (`chat-completions`, `responses`, `messages`, `systemone`,
+`embeddings`, …) ⇒ chỉ model có key `chat-completions` mới gọi được qua router. Một model khai
+**cả** `chat-completions` và `messages` (`minimax-m4`) vẫn giữ, vì nó gọi được qua
+`/chat/completions`. OpenRouter **có** trả một field danh sách endpoint — nhưng tên nó là **`endpoints`**
 (mảng chuỗi path, ví dụ `["/api/v1/chat/completions", "/api/v1/completions", …]`, có ở 476/476 model ngày
 08/12/2026), **không** phải `supported_endpoints` mà code đọc. Hai field khác nhau: OpenRouter **không** trả
 `supported_endpoints`, nên `provider_models::supports_chat` không thấy danh sách nào ⇒ giữ tất cả. Hành vi
@@ -173,11 +191,11 @@ Mỗi dòng in 7 trường, thiếu field thì `—` (**không** bịa `0`):
 | Cột | Nguồn trong payload | Quy ước |
 |---|---|---|
 | Model | `id` + `name` | `id` là **nút** điền vào ô `upstream_model` khi trang có ô đó (form alias, `?pick=1`); ở panel `/providers/{id}` — nơi **không** có `#upstream_model` — `id` in bằng `<span class="model-pick is-static">`, không cursor pointer, không tooltip, không `onclick` chết (CTO D2) |
-| Context | `context_length` | nhóm nghìn bằng thin space |
-| Output tối đa | `top_provider.max_completion_tokens` | 7/471 model hôm nay để `null` → `—` |
-| Giá in / out / cached | `pricing.prompt` / `.completion` / `.input_cache_read` (USD/token) | `× 1e12` → micro-USD/1M, in `2 500 000 (2.5)` = micro-USD + USD/1M |
-| Modality | `architecture.input_modalities → output_modalities` | `text+image→text` |
-| Badge `free` | `pricing.prompt == 0 && pricing.completion == 0` | **không** suy từ hậu tố `:free`: 4/15 model free hôm nay không có hậu tố (`stealth/tinsel-alpha`, `google/lyria-3-pro-preview`, `google/lyria-3-clip-preview`, `openrouter/free`) |
+| Context | `context_length` (OpenRouter) · `limit.context` (Go) | nhóm nghìn bằng thin space |
+| Output tối đa | `top_provider.max_completion_tokens` · `limit.output` (Go) | 7/471 model hôm nay để `null` → `—` |
+| Giá in / out / cached | `pricing.prompt` / `.completion` / `.input_cache_read` (USD/**token**, `× 1e12`) · `cost.text.input.price` / `.output.price` / `.input.cache.read` (USD/**1M token**, `× 1e6`) | micro-USD/1M, in `2 500 000 (2.5)` = micro-USD + USD/1M |
+| Modality | `architecture.input_modalities → output_modalities` · `modalities.input → output` (Go) | `text+image→text` |
+| Badge `free` | `pricing.prompt == 0 && pricing.completion == 0` (hoặc `cost.text.*` = 0 với Go) | **không** suy từ hậu tố `:free`: 4/15 model free hôm nay không có hậu tố (`stealth/tinsel-alpha`, `google/lyria-3-pro-preview`, `google/lyria-3-clip-preview`, `openrouter/free`) |
 | Badge `biến động` | `pricing.* == "-1"` | auto-router/Pareto: **không** quy đổi thành số, **không** phải free (9 model hôm nay) |
 
 `scaledown/summarize` có `completion == 0` nhưng `prompt > 0` ⇒ **không** free (có test riêng).
@@ -394,7 +412,7 @@ management key / phiên đăng nhập.
 
 ## 7. Ánh xạ sang AC
 
-- **T2.12** — preset chỉ là giá trị điền sẵn: 5 preset điền `base_url` + `auth_kind` + capability + model gợi ý
+- **T2.12** — preset chỉ là giá trị điền sẵn: 6 preset điền `base_url` + `auth_kind` + capability + model gợi ý
   (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.
 - **T2.13** — bảng validate `base_url` §4.2 (11 dòng assert, gồm `400`, cờ env, `*.localhost` theo RFC 6761, `host.docker.internal` đúng tên).
 - **T2.14** — `test connectivity` theo ma trận §4.4 (phân biệt `ok` thật vs `/models` công khai).

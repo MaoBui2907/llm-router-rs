@@ -4009,7 +4009,7 @@ mod tests {
                 .trim_start_matches("http://");
             let path = path.split_once('/').map(|(_, rest)| rest).unwrap_or("");
             assert!(
-                path.contains("/v1/"),
+                path.starts_with("v1/") || path.contains("/v1/"),
                 "{}: catalogue URL must carry its version prefix, got {url}",
                 preset.slug
             );

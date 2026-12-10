@@ -145,7 +145,8 @@ pub fn parse_models(payload: &Value, free_filter: bool) -> ModelCatalogue {
 ///   alongside `messages`, so **17** are callable; 7 `responses`, 6 `messages`,
 ///   1 gemini, 3 `systemone` and 3 `embeddings` are not.
 ///
-/// A payload with neither field (OpenRouter, DeepSeek) keeps every model — the
+/// A payload with neither field (an OpenAI-shaped `/models` upstream) keeps every
+/// model — the
 /// router cannot know, and dropping models it *can* call is worse than showing a
 /// model that may fail.
 pub fn supports_chat(model: &Value) -> bool {
@@ -164,7 +165,8 @@ pub fn supports_chat(model: &Value) -> bool {
 
 fn model_info(model: &Value, id: &str) -> ModelInfo {
     // Prices, context and modalities come in two shapes. OpenAI-style upstreams
-    // (OpenRouter) use `pricing.*` in USD **per token**; OpenCode Go's catalogue
+    // (an OpenAI-shaped `/models` upstream) use `pricing.*` in USD **per token**;
+    // OpenCode Go's catalogue
     // uses `cost.text.*` in USD **per 1M tokens** (deepseek-v4.1-flash: `0.15`),
     // `limit.*` instead of `context_length`, and a `modalities` pair instead of
     // `architecture`. Both land on the same micro-USD/1M cells — guessing the
@@ -300,7 +302,8 @@ fn to_i64(value: &Value) -> Option<i64> {
 
 /// `text+image->text` rebuilt from the two modality arrays, so the cell does not
 /// depend on the upstream's own `modality` string being present. The arrays are
-/// named `input_modalities`/`output_modalities` (OpenRouter `architecture`) or
+/// named `input_modalities`/`output_modalities` (an OpenAI-shaped `architecture`)
+/// or
 /// `input`/`output` (OpenCode Go `modalities`) — same content, two key sets.
 fn modality(architecture: Option<&Value>) -> String {
     let Some(architecture) = architecture else {

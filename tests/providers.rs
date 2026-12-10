@@ -1075,13 +1075,13 @@ async fn a_provider_stores_the_planes_it_serves_and_the_card_says_so() {
 
     // The grid shows the capability per card, and never a second card type.
     let page = browser.get("/providers").await;
-    // 5 preset cards, one of which owns our `verathos-manual` row (it has the
+    // 6 preset cards, one of which owns our `verathos-manual` row (it has the
     // preset's base_url, so it *is* that preset slot), plus the one genuinely
     // custom upstream. No card is ever split by capability.
     let cards = page.body.matches("<li class=\"provider-card").count();
     assert_eq!(
-        cards, 6,
-        "5 presets + 1 hand-written upstream: {}",
+        cards, 7,
+        "6 presets + 1 hand-written upstream: {}",
         page.body
     );
     assert!(
@@ -1182,7 +1182,7 @@ async fn enabling_the_verathos_card_creates_a_decision_only_row() {
     let page = browser.get("/providers").await;
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "enabling a preset never adds a card: {}",
         page.body
     );

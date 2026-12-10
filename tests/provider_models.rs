@@ -690,3 +690,158 @@ async fn an_above_ceiling_price_is_printed_and_never_written_into_the_form() {
     // assertable here is the value itself, above: printed, never clamped, never
     // written back into a form field.
 }
+
+// ---------------------------------------------------------------------------
+// HYP-441 — OpenCode Go: a different catalogue **shape**, the same rule
+// ---------------------------------------------------------------------------
+
+/// `GET https://opencode.ai/inference/go/v1/models`, fetched 10/12/2026 (public,
+/// no key, 37 models). Kept verbatim: the numbers below are the upstream's own.
+const GO_FIXTURE: &str = include_str!("fixtures/opencode_go_models.json");
+
+/// 37 published · 16 declare `api.chat-completions` alone · `minimax-m4` declares
+/// it next to `messages` and is callable too ⇒ **17**. The 20 dropped are 7
+/// `responses`, 6 anthropic `messages`, 1 gemini (`generate-content` /
+/// `interactions`), 3 `systemone` and 3 `embeddings` — planes this router does
+/// not translate.
+const GO_TOTAL: usize = 17;
+/// `iceman-contributor-free` and `beam-contributor`: `cost.text.*` is `0`.
+const GO_FREE: usize = 2;
+
+async fn provider_with_go_fixture(
+    harness: &Harness,
+    browser: &mut Browser,
+    name: &str,
+) -> (i64, MockServer) {
+    // A hand-written row: `preset_slug` stays NULL, so the catalogue URL is
+    // `{base_url}/models` — which is exactly the derivation this test pins. The
+    // preset's *override* (`.../go/v1/models`) is asserted where the preset table
+    // lives (`src/admin/providers.rs`), because a preset row's catalogue URL is
+    // the real opencode.ai host and no test may touch the network.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/openai/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(GO_FIXTURE))
+        .mount(&server)
+        .await;
+    let id = create_provider(
+        browser,
+        harness,
+        name,
+        format!("{}/inference/go/openai/v1", server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+    (id, server)
+}
+
+#[tokio::test]
+async fn the_go_catalogue_keeps_only_the_models_this_router_can_call() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_go_fixture(&harness, &mut browser, "go-upstream").await;
+
+    let reply = browser.get(&format!("/providers/{id}/models")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.header("x-provider-models-result"), Some("ok"));
+    let body = &reply.body;
+
+    assert!(
+        body.contains(&format!("data-model-count=\"{GO_TOTAL}\"")),
+        "17 of 37 models speak `api.chat-completions`: {body}"
+    );
+    assert!(
+        body.contains(&format!("hiển thị {GO_TOTAL}/{GO_TOTAL}")),
+        "the count line states what was dropped: {body}"
+    );
+
+    // A `chat-completions` model — and the one that also speaks `messages` must
+    // not be dropped: it is callable through this router.
+    for kept in ["deepseek-v4.1-flash", "minimax-m4", "glm-5.4", "kimi-k3.1-pro"] {
+        assert!(
+            body.contains(&format!("data-model=\"{kept}\"")),
+            "{kept} is callable and must be offered: {body}"
+        );
+    }
+    // Every other plane stays out — a suggested alias that always fails is worse
+    // than a shorter list.
+    for dropped in [
+        "gpt-6-luna",              // responses
+        "claude-haiku-5-5",        // anthropic messages
+        "qwen3.8-max",             // anthropic messages
+        "minimax-m3",              // messages only (m3.1-flash/m4 are the chat ones)
+        "gemini-4-argon",          // generate-content / interactions
+        "jev-1.14",                // systemone (decision plane)
+        "text-embedding-3-small",  // embeddings
+    ] {
+        assert!(
+            !body.contains(&format!("data-model=\"{dropped}\"")),
+            "{dropped} cannot be proxied and must not appear: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn go_prices_are_usd_per_million_not_per_token() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_go_fixture(&harness, &mut browser, "go-prices").await;
+
+    let body = browser.get(&format!("/providers/{id}/models")).await.body;
+    // deepseek-v4.1-flash: cost.text input 0.15 / output 0.6 / cache.read 0.003
+    // USD per 1M tokens ⇒ 150 000 / 600 000 / 3 000 micro-USD per 1M. Reading
+    // these as per-token would print 0.00000015 and under-charge by ×1e6.
+    assert!(
+        body.contains("150\u{202f}000 (0.15)"),
+        "input price from `cost.text.input.price`: {body}"
+    );
+    assert!(
+        body.contains("600\u{202f}000 (0.6)"),
+        "output price from `cost.text.output.price`: {body}"
+    );
+    assert!(
+        body.contains("3\u{202f}000 (0.003)"),
+        "cached price from `cost.text.input.cache.read`: {body}"
+    );
+    // `limit.context` / `limit.output` stand in for `context_length` /
+    // `top_provider.max_completion_tokens`.
+    assert!(
+        body.contains("1\u{202f}000\u{202f}000"),
+        "context from `limit.context`: {body}"
+    );
+    assert!(
+        body.contains("384\u{202f}000"),
+        "max output from `limit.output`: {body}"
+    );
+    // `modalities.input/output` stand in for `architecture.*`.
+    assert!(body.contains("→text"), "modality from `modalities`: {body}");
+    assert!(
+        body.contains("DeepSeek V4.1 Flash"),
+        "the catalogue's own display name: {body}"
+    );
+}
+
+#[tokio::test]
+async fn the_free_toggle_counts_go_models_with_a_zero_cost() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_go_fixture(&harness, &mut browser, "go-free").await;
+
+    let free = browser
+        .get(&format!("/providers/{id}/models?free=1"))
+        .await;
+    assert_eq!(free.header("x-provider-models-result"), Some("ok"));
+    assert!(
+        free.body
+            .contains(&format!("data-model-count=\"{GO_FREE}\"")),
+        "two Go models cost 0: {}",
+        free.body
+    );
+    assert!(free.body.contains("iceman-contributor-free"), "{}", free.body);
+    assert!(free.body.contains("beam-contributor"), "{}", free.body);
+    assert!(
+        !free.body.contains("deepseek-v4.1-flash"),
+        "a paid model must not survive the free filter: {}",
+        free.body
+    );
+}
