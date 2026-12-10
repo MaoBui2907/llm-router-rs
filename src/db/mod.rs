@@ -27,6 +27,53 @@ pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 pub const MAX_CONNECTIONS: u32 = 8;
 /// Keep one connection warm so the first proxy request does not pay a connect.
 pub const MIN_CONNECTIONS: u32 = 1;
+/// Wall-clock budget of one `Pool::acquire()` in production (`§7.4`).
+///
+/// In `sqlx` 0.8 this is **not** only "how long to wait for a free connection":
+/// `pool/inner.rs::acquire` wraps the whole loop — waiting for a permit *and*
+/// establishing a new connection (`sqlite3_open` + `PRAGMA journal_mode = WAL`
+/// + the `after_connect` pragmas) — in `rt::timeout(acquire_timeout)`, and maps
+/// the elapsed case to `Error::PoolTimedOut` ("pool timed out while waiting for
+/// an open connection"). Because it is the same order of magnitude as
+/// [`BUSY_TIMEOUT_MS`], one lock-contended or IO-stalled connection attempt can
+/// eat the entire budget and surface as a pool timeout that names neither the
+/// statement nor the database.
+pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The same budget for **test** pools (HYP-381).
+///
+/// A test run is not a router: 22 test binaries on a 4-core runner each convert
+/// a fresh file to WAL, run the migration chain and `VACUUM INTO` a snapshot, so
+/// a single connect can stall for seconds. With the production 5 s budget that
+/// stall is reported as `pool timed out` — a red CI that looks like a product
+/// regression and is not one. Production keeps [`ACQUIRE_TIMEOUT`]; only the
+/// test seam below uses this value.
+pub const TEST_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Pool sizing, so the production contract stays in one place and tests can opt
+/// into a longer acquire budget without touching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolTuning {
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout: Duration,
+}
+
+impl PoolTuning {
+    /// What the container runs (`§7.4`): 8 connections, one warm, 5 s to acquire.
+    pub const PROD: Self = Self {
+        max_connections: MAX_CONNECTIONS,
+        min_connections: MIN_CONNECTIONS,
+        acquire_timeout: ACQUIRE_TIMEOUT,
+    };
+
+    /// Test-only: identical sizing, a budget that survives a stalled connect.
+    pub const TEST: Self = Self {
+        max_connections: MAX_CONNECTIONS,
+        min_connections: MIN_CONNECTIONS,
+        acquire_timeout: TEST_ACQUIRE_TIMEOUT,
+    };
+}
 
 /// Tables the migrations must create (AC-3 + `0003_provider_keys.sql` +
 /// `0006_provider_active_models.sql`).
@@ -79,14 +126,24 @@ pub fn connect_options(db_path: &Path) -> SqliteConnectOptions {
     options.log_statements(tracing::log::LevelFilter::Trace)
 }
 
-/// Open (and create, if absent) the SQLite database.
+/// Open (and create, if absent) the SQLite database — the production contract.
 pub async fn open(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open_with(db_path, PoolTuning::PROD).await
+}
+
+/// Open with explicit pool sizing.
+///
+/// The pragmas are deliberately **not** parameterised: `journal_mode=WAL`,
+/// `synchronous=NORMAL`, `busy_timeout` and `foreign_keys=ON` are the same on
+/// every pool, so a test pool differs from production in the acquire budget
+/// only (HYP-381).
+pub async fn open_with(db_path: &Path, tuning: PoolTuning) -> Result<SqlitePool, sqlx::Error> {
     let options = connect_options(db_path);
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .min_connections(MIN_CONNECTIONS)
-        .acquire_timeout(Duration::from_secs(5))
+        .max_connections(tuning.max_connections)
+        .min_connections(tuning.min_connections)
+        .acquire_timeout(tuning.acquire_timeout)
         .idle_timeout(Duration::from_secs(600))
         .after_connect(|conn, _meta| {
             Box::pin(async move {
@@ -393,12 +450,17 @@ pub async fn close(pool: SqlitePool, grace: Duration) {
     }
 }
 
-/// Open a pool at `db_path` and migrate it. Convenience for tests and boot.
+/// Open a pool at `db_path` with the **test** acquire budget and migrate it.
+///
+/// Every caller of this helper is a test (`#[cfg(test)]` modules and `tests/`):
+/// the binary boots through [`open`] from `src/state.rs`, never through here.
+/// That is what lets the whole suite share the longer budget without a second
+/// code path in production (HYP-381).
 pub async fn open_and_migrate(db_path: &Path) -> anyhow::Result<SqlitePool> {
     if let Err(e) = ensure_parent_dir(db_path) {
         anyhow::bail!("cannot create directory for {}: {e}", db_path.display());
     }
-    let pool = open(db_path).await?;
+    let pool = open_with(db_path, PoolTuning::TEST).await?;
     migrate_with_snapshot(&pool, db_path).await?;
     Ok(pool)
 }

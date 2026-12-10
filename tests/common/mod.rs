@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use llm_router::clock::FixedClock;
+use llm_router::clock::{FixedClock, SystemClock};
 use llm_router::config::Config;
 use llm_router::state::{self, AppState};
 
@@ -113,11 +113,16 @@ impl Harness {
         }
 
         let config = Config::load(&env).expect("valid test config");
+        // Test pool: same boot path as production, longer acquire budget so a
+        // stalled connect on a loaded runner is not reported as `pool timed out`
+        // (HYP-381).
         let state = match clock {
-            Some(clock) => AppState::bootstrap_with(config, clock)
+            Some(clock) => AppState::bootstrap_for_test(config, clock)
                 .await
                 .expect("boots"),
-            None => AppState::bootstrap(config).await.expect("boots"),
+            None => AppState::bootstrap_for_test(config, Arc::new(SystemClock))
+                .await
+                .expect("boots"),
         };
         if seed_owner {
             llm_router::admin::bootstrap_owner(&state)
@@ -165,7 +170,9 @@ impl Harness {
         env.insert("RUST_LOG".to_string(), "warn".to_string());
 
         let config = Config::load(&env).expect("valid test config");
-        let state = AppState::bootstrap(config).await.expect("boots");
+        let state = AppState::bootstrap_for_test(config, Arc::new(SystemClock))
+            .await
+            .expect("boots");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("binds an ephemeral port");

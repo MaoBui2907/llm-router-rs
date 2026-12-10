@@ -63,13 +63,33 @@ impl AppState {
 
     /// [`AppState::bootstrap`] with an injected clock — the seam the tests use to
     /// move a key's quota period forward without waiting a month.
+    ///
+    /// Production pool sizing ([`db::PoolTuning::PROD`]). Tests that boot a real
+    /// state on a temporary file use [`AppState::bootstrap_for_test`] instead.
     pub async fn bootstrap_with(config: Config, clock: Arc<dyn Clock>) -> anyhow::Result<Self> {
+        Self::bootstrap_with_tuning(config, clock, db::PoolTuning::PROD).await
+    }
+
+    /// [`AppState::bootstrap_with`] on a **test** pool: identical code path and
+    /// identical pragmas, only the acquire budget differs (HYP-381).
+    ///
+    /// Without this seam a loaded CI runner turns one stalled connect into
+    /// `pool timed out` and a red build that reads like a product regression.
+    pub async fn bootstrap_for_test(config: Config, clock: Arc<dyn Clock>) -> anyhow::Result<Self> {
+        Self::bootstrap_with_tuning(config, clock, db::PoolTuning::TEST).await
+    }
+
+    async fn bootstrap_with_tuning(
+        config: Config,
+        clock: Arc<dyn Clock>,
+        tuning: db::PoolTuning,
+    ) -> anyhow::Result<Self> {
         if let Some(dir) = config.db_dir() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
         }
 
-        let pool = db::open(&config.db_path).await.map_err(|e| {
+        let pool = db::open_with(&config.db_path, tuning).await.map_err(|e| {
             anyhow::anyhow!("cannot open SQLite at {}: {e}", config.db_path.display())
         })?;
 
@@ -244,7 +264,9 @@ mod tests {
             dir.path().join("router.db").display().to_string(),
         );
         let config = Config::load(&env).expect("valid test config");
-        AppState::bootstrap(config).await.expect("boots")
+        AppState::bootstrap_for_test(config, Arc::new(SystemClock))
+            .await
+            .expect("boots")
     }
 
     async fn call(state: AppState, uri: &str) -> (StatusCode, serde_json::Value) {
