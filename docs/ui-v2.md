@@ -168,13 +168,14 @@ Ngoài 5 luồng của stage 1. Cùng cơ chế, không thêm cơ chế mới:
 | | |
 |---|---|
 | Trước | dialog provider đang mở (provider **đã cấu hình**), chưa có model active |
-| Thao tác | nút **Models** `hx-get=/providers/{id}/active-models/dialog` → `hx-target=#provider-active-models-mount` → `hx-swap=innerHTML`; `app.js` `showModal()` `#provider-models-dialog` **sau** swap |
+| Thao tác | nút **Models** `hx-get=/providers/{id}/active-models/dialog` → `hx-target=#provider-models-dialog` → `hx-swap=outerHTML` (thay chính placeholder `<dialog id="provider-models-dialog">` rỗng nằm trong thân `#provider-dialog`); `app.js` `showModal()` dialog vừa swap qua `data-open-on-swap` |
 | Sau | `<dialog>` thứ hai nằm trong top layer **trên** `#provider-dialog` (native `showModal()` — đúng hợp đồng "dialog mở sau xếp chồng lên trên"), empty state `chưa active model nào` |
 | Add | nút **Add** mở `<dialog>` thứ ba `#provider-model-form-dialog`: `display_name` + dropdown `upstream_model` lấy từ `GET {base_url}/models` (model đã active bị `disabled`) |
 | Sau add | bảng active đổi tại chỗ, **form dialog đóng**, cả hai dialog ngoài vẫn mở, **không reload trang** |
-| Upstream không trả `/models` | fragment báo `không trả được danh sách model` + ô nhập tay `#active_model_upstream_manual` |
+| Không có dropdown dùng được | fragment báo rõ lý do + ô nhập tay `#active_model_upstream_manual`. Cả hai ca: upstream **không trả được** `/models` (timeout / 401 / không tới được) **và** upstream trả `200` nhưng `data: []` hoặc chỉ có model không dùng được cho chat (`supports_chat` loại hết) — không bao giờ vẽ `<select required>` rỗng (QA HYP-431 D1) |
 | Request | 1 mỗi thao tác (toggle / gỡ qua `#confirm-dialog` cùng cơ chế `data-confirm` + `hx-trigger="confirmed"`) |
 | Lỗi | lỗi nghiệp vụ trả **200 + thông báo trong fragment** (giữ giá trị đã nhập); provider không tồn tại 404, thiếu CSRF 403, mất session → `/login` |
+| 404 giữa chừng (hành vi đã biết) | provider bị archive **khi dialog Models đang mở** ⇒ request kế tiếp trả `404`, htmx **không** swap câu trả lời khác 2xx nên dialog đứng yên và **không** hiện thông báo. Không phải 500, không mất dữ liệu; operator đóng dialog rồi tải lại trang. Chưa xử lý bằng flash/`HX-Retarget` — nếu cần thì là task riêng |
 
 ### Cơ chế dùng chung (Engineer không được tự chế cái khác)
 

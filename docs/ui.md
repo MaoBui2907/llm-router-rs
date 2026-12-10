@@ -858,13 +858,15 @@ nhất là 360/768/900/1024/1199/1200/1440px với −13px, tức badge chạm �
 ### 6.3.3 Hộp thoại con "Models" — active model của provider (HYP-429/T2, HYP-431)
 
 Từ trong `#provider-dialog` (provider **đã cấu hình**), nút **Models**
-(`data-focus-id="open-models-dialog"`, `hx-get="/providers/{id}/active-models/dialog"`)
-đắp fragment vào `#provider-active-models-mount` và mở **`<dialog>` native thứ hai**
-(`#provider-models-dialog`) bằng `showModal()` — nên nó nằm trong top layer **trên**
-`#provider-dialog`, bấm được bằng chuột thật (đã đo bằng browser: `elementFromPoint`
-tại tâm hộp thoại trả về chính nó). Nút **Add** mở tiếp `<dialog>` thứ ba
+(`data-focus-id="open-models-dialog"`, `hx-get="/providers/{id}/active-models/dialog"`,
+`hx-target="#provider-models-dialog"`, `hx-swap="outerHTML"`) **thay chính placeholder**
+`<dialog id="provider-models-dialog">` rỗng nằm trong thân `#provider-dialog` bằng fragment
+`providers/active_models.html`, rồi mở **`<dialog>` native thứ hai** đó bằng `showModal()` — nên nó
+nằm trong top layer **trên** `#provider-dialog`, bấm được bằng chuột thật (đã đo bằng browser:
+`elementFromPoint` tại tâm hộp thoại trả về chính nó). Nút **Add** mở tiếp `<dialog>` thứ ba
 (`#provider-model-form-dialog`) theo cùng cơ chế; `data-open-on-swap` trong `app.js`
-là chỗ duy nhất gọi `showModal()` sau swap.
+là chỗ duy nhất gọi `showModal()` sau swap. Không có phần tử mount trung gian nào: mọi thao tác
+(mở, add, toggle, gỡ) đều `outerHTML` vào `#provider-models-dialog`.
 
 - Fragment là **thân hộp thoại**, không có `<html>`: `providers/active_models.html`
   (danh sách + empty state) và `providers/active_models_form.html` (form Add).
@@ -874,11 +876,17 @@ là chỗ duy nhất gọi `showModal()` sau swap.
   JSON `/providers/{id}/active-models…` — hai bề mặt, một nguồn dữ liệu (`provider_model`).
 - Dropdown `upstream_model` lấy từ catalogue upstream `GET {base_url}/models`
   (`provider_models.rs`), **không** tạo bảng model thứ hai; model đã active bị `disabled`.
-- Upstream không trả được `/models`: fragment hiện câu `không trả được danh sách model`
-  và thay dropdown bằng ô nhập tay `#active_model_upstream_manual` — admin không bị kẹt.
+- **Không có dropdown dùng được** thì fragment hiện câu báo rõ lý do và thay dropdown bằng ô nhập tay
+  `#active_model_upstream_manual` — admin không bị kẹt. Cả hai ca đều rơi vào nhánh này: upstream
+  **không trả được** `/models` (timeout / 401 / không tới được), **và** upstream trả `200` mà
+  `data: []` hoặc chỉ có model không dùng được cho chat (bị `supports_chat` loại hết) — không bao giờ
+  vẽ `<select required>` rỗng (QA HYP-431 D1).
 - Lỗi nghiệp vụ (trùng, rỗng, catalogue lỗi) trả **HTTP 200 + thông báo trong fragment**
   (giữ nguyên giá trị đã nhập, form mở lại); provider không tồn tại/đã archive vẫn 404,
   thiếu CSRF 403, mất session thì redirect `/login`.
+- **Hành vi đã biết:** provider bị archive **khi dialog Models đang mở** ⇒ request kế tiếp trả `404`
+  và htmx không swap câu trả lời khác 2xx, nên dialog đứng yên và **không** hiện thông báo (không phải
+  500, không mất dữ liệu; operator đóng dialog rồi tải lại trang).
 - Fragment **không** chứa key, ciphertext, `api_key` hay header xác thực (test
   `no_fragment_ever_carries_a_key_or_ciphertext`).
 

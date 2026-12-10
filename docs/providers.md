@@ -202,8 +202,9 @@ UI (T2, HYP-431) là dialog con **Models** trong dialog provider:
 
 - dropdown `upstream_model` đọc catalogue upstream qua đúng `parse_models` + `supports_chat` (loại model
   không có `/chat/completions`), model đã active hiện `disabled`;
-- upstream không trả được `/models` (timeout/401) ⇒ **thông báo rõ + ô nhập tay** `upstream_model`, admin
-  không bị kẹt;
+- upstream không trả được `/models` (timeout/401) **hoặc** trả `200` mà catalogue rỗng / chỉ có model
+  không dùng được cho chat (`supports_chat` loại hết) ⇒ **thông báo rõ + ô nhập tay** `upstream_model`,
+  admin không bị kẹt (không bao giờ vẽ `<select required>` rỗng — QA HYP-431 D1);
 - toggle / gỡ ghi thẳng qua hàm T1 (`provider_active_models.rs`); route JSON `/providers/{id}/active-models…`
   của T1 **giữ nguyên**, route `/…/dialog` chỉ là bề mặt htmx trên cùng nguồn dữ liệu;
 - fragment không mang key, ciphertext hay header xác thực.
