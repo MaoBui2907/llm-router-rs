@@ -131,9 +131,27 @@ pub fn parse_models(payload: &Value, free_filter: bool) -> ModelCatalogue {
     }
 }
 
-/// `supported_endpoints` gate — public so the alias suggestion list and this
-/// catalogue cannot drift apart.
+/// A model this router can actually call.
+///
+/// Two upstream conventions, same question:
+///
+/// * `supported_endpoints` (Command Code): drop a model that lists endpoints and
+///   does not include `/chat/completions`.
+/// * `api` (OpenCode Go, `GET .../inference/go/v1/models`): a map keyed by API
+///   family — `chat-completions`, `responses`, `messages`, `systemone`,
+///   `embeddings`, … — plus the `base_url` each family answers on. A model is
+///   callable only when `chat-completions` is a key. Measured 10/12/2026: of 37
+///   models, 16 declare `chat-completions` alone and `minimax-m4` declares it
+///   alongside `messages`, so **17** are callable; 7 `responses`, 6 `messages`,
+///   1 gemini, 3 `systemone` and 3 `embeddings` are not.
+///
+/// A payload with neither field (OpenRouter, DeepSeek) keeps every model — the
+/// router cannot know, and dropping models it *can* call is worse than showing a
+/// model that may fail.
 pub fn supports_chat(model: &Value) -> bool {
+    if let Some(apis) = model.get("api").and_then(|apis| apis.as_object()) {
+        return apis.contains_key("chat-completions");
+    }
     match model.get("supported_endpoints").and_then(|e| e.as_array()) {
         // No list published → the router cannot know, so keep it.
         None => true,
@@ -145,10 +163,23 @@ pub fn supports_chat(model: &Value) -> bool {
 }
 
 fn model_info(model: &Value, id: &str) -> ModelInfo {
+    // Prices, context and modalities come in two shapes. OpenAI-style upstreams
+    // (OpenRouter) use `pricing.*` in USD **per token**; OpenCode Go's catalogue
+    // uses `cost.text.*` in USD **per 1M tokens** (deepseek-v4.1-flash: `0.15`),
+    // `limit.*` instead of `context_length`, and a `modalities` pair instead of
+    // `architecture`. Both land on the same micro-USD/1M cells — guessing the
+    // unit would under-charge by ×1e6.
     let pricing = model.get("pricing");
-    let prompt = pricing.and_then(|p| price(p, "prompt"));
-    let completion = pricing.and_then(|p| price(p, "completion"));
-    let cached = pricing.and_then(|p| price(p, "input_cache_read"));
+    let cost = model.get("cost").and_then(|cost| cost.get("text"));
+    let prompt = pricing
+        .and_then(|p| price(p, "prompt"))
+        .or_else(|| cost.and_then(|c| go_price(c, "input")));
+    let completion = pricing
+        .and_then(|p| price(p, "completion"))
+        .or_else(|| cost.and_then(|c| go_price(c, "output")));
+    let cached = pricing
+        .and_then(|p| price(p, "input_cache_read"))
+        .or_else(|| convert(cost?.get("input")?.get("cache")?.get("read")?, 1e6));
 
     let free = matches!(
         (prompt, completion),
@@ -158,6 +189,7 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
     // -1` with a fixed prompt still cannot be quoted as one price.
     let variable =
         matches!(prompt, Some(Price::Variable)) || matches!(completion, Some(Price::Variable));
+    let limit = model.get("limit");
 
     ModelInfo {
         id: id.to_string(),
@@ -166,16 +198,21 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
             .and_then(|name| name.as_str())
             .unwrap_or_default()
             .to_string(),
-        context: tokens(model.get("context_length")),
+        context: tokens(model.get("context_length").or_else(|| limit.and_then(|l| l.get("context")))),
         max_output: tokens(
             model
                 .get("top_provider")
-                .and_then(|t| t.get("max_completion_tokens")),
+                .and_then(|t| t.get("max_completion_tokens"))
+                .or_else(|| limit.and_then(|l| l.get("output"))),
         ),
         price_in: price_micro(prompt),
         price_out: price_micro(completion),
         price_cached: price_micro(cached),
-        modality: modality(model.get("architecture")),
+        modality: modality(
+            model
+                .get("architecture")
+                .or_else(|| model.get("modalities")),
+        ),
         free,
         variable,
     }
@@ -191,7 +228,20 @@ enum Price {
 }
 
 fn price(pricing: &Value, key: &str) -> Option<Price> {
-    let raw = pricing.get(key)?;
+    // Upstream sends strings (`"0.0000025"`); a number is accepted too because
+    // other OpenAI-shaped upstreams do that.
+    convert(pricing.get(key)?, 1e12)
+}
+
+/// `cost.text.input/output` on OpenCode Go's catalogue are `{"price": n}` in USD
+/// **per 1M tokens** (`0.15` = $0.15/M on `deepseek-v4.1-flash`), so `×1e6` gives
+/// micro-USD/1M — the unit every cell prints. Reading it as per-token would
+/// under-report the price by a million.
+fn go_price(cost: &Value, key: &str) -> Option<Price> {
+    convert(cost.get(key)?.get("price")?, 1e6)
+}
+
+fn convert(raw: &Value, factor: f64) -> Option<Price> {
     // Upstream sends strings (`"0.0000025"`); a number is accepted too because
     // other OpenAI-shaped upstreams do that.
     let text = match raw {
@@ -210,8 +260,9 @@ fn price(pricing: &Value, key: &str) -> Option<Price> {
         // `-1`, and anything else negative, is the variable-price marker.
         return Some(Price::Variable);
     }
-    // USD/token → micro-USD/1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12.
-    let micro = (per_token * 1e12).round();
+    // USD → micro-USD per 1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12 for a
+    // per-token price; ×1e6 for an upstream that already quotes per million.
+    let micro = (per_token * factor).round();
     if micro > i64::MAX as f64 {
         return None;
     }
@@ -248,15 +299,16 @@ fn to_i64(value: &Value) -> Option<i64> {
 }
 
 /// `text+image->text` rebuilt from the two modality arrays, so the cell does not
-/// depend on the upstream's own `modality` string being present.
+/// depend on the upstream's own `modality` string being present. The arrays are
+/// named `input_modalities`/`output_modalities` (OpenRouter `architecture`) or
+/// `input`/`output` (OpenCode Go `modalities`) — same content, two key sets.
 fn modality(architecture: Option<&Value>) -> String {
     let Some(architecture) = architecture else {
         return String::new();
     };
-    let side = |key: &str| -> String {
-        architecture
-            .get(key)
-            .and_then(|value| value.as_array())
+    let side = |keys: [&str; 2]| -> String {
+        keys.iter()
+            .find_map(|key| architecture.get(*key).and_then(|value| value.as_array()))
             .map(|list| {
                 list.iter()
                     .filter_map(|item| item.as_str())
@@ -265,8 +317,8 @@ fn modality(architecture: Option<&Value>) -> String {
             })
             .unwrap_or_default()
     };
-    let input = side("input_modalities");
-    let output = side("output_modalities");
+    let input = side(["input_modalities", "input"]);
+    let output = side(["output_modalities", "output"]);
     match (input.is_empty(), output.is_empty()) {
         (true, true) => architecture
             .get("modality")
