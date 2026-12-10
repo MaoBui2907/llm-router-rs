@@ -192,6 +192,22 @@ upstream (`PROBE_TIMEOUT` 10 s); **không** cache ở lượt này.
 Giá trong bảng là **tham khảo**, không phải nguồn sự thật của `model_alias`: không tự ghi vào DB, không
 điền sẵn ô giá (luật §5).
 
+### 3.2 Model đã active của provider — `provider_model` (HYP-429/T1–T2)
+
+Bảng `provider_model` (T1, HYP-430) là danh sách **model đã active** của một provider: `display_name` +
+`upstream_model` + bật/tắt + archive. Nó **không** phải bảng model thứ hai của upstream: nguồn danh sách
+model vẫn là `GET {base_url}/models` (§3, `provider_models.rs`).
+
+UI (T2, HYP-431) là dialog con **Models** trong dialog provider:
+
+- dropdown `upstream_model` đọc catalogue upstream qua đúng `parse_models` + `supports_chat` (loại model
+  không có `/chat/completions`), model đã active hiện `disabled`;
+- upstream không trả được `/models` (timeout/401) ⇒ **thông báo rõ + ô nhập tay** `upstream_model`, admin
+  không bị kẹt;
+- toggle / gỡ ghi thẳng qua hàm T1 (`provider_active_models.rs`); route JSON `/providers/{id}/active-models…`
+  của T1 **giữ nguyên**, route `/…/dialog` chỉ là bề mặt htmx trên cùng nguồn dữ liệu;
+- fragment không mang key, ciphertext hay header xác thực.
+
 ## 4. `base_url`, auth và `test connectivity`
 
 ### 4.1 Auth do dữ liệu quyết định: `auth_kind`

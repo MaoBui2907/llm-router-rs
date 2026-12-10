@@ -161,6 +161,21 @@ Mỗi luồng nằm trong một `[data-flow]` ở cuối prototype, **bấm đư
 
 **Tổng request 5 luồng: 7** (F1 1, F2 1, F3 2, F4 2, F5 1). Bản cũ: mỗi thao tác ghi = 1 POST + 1 GET redirect + render lại cả trang, và mỗi lần dialog mở lại là thêm 1–2 request.
 
+### F6 — dialog con **Models** trong dialog provider (HYP-429/T2, HYP-431)
+
+Ngoài 5 luồng của stage 1. Cùng cơ chế, không thêm cơ chế mới:
+
+| | |
+|---|---|
+| Trước | dialog provider đang mở (provider **đã cấu hình**), chưa có model active |
+| Thao tác | nút **Models** `hx-get=/providers/{id}/active-models/dialog` → `hx-target=#provider-active-models-mount` → `hx-swap=innerHTML`; `app.js` `showModal()` `#provider-models-dialog` **sau** swap |
+| Sau | `<dialog>` thứ hai nằm trong top layer **trên** `#provider-dialog` (native `showModal()` — đúng hợp đồng "dialog mở sau xếp chồng lên trên"), empty state `chưa active model nào` |
+| Add | nút **Add** mở `<dialog>` thứ ba `#provider-model-form-dialog`: `display_name` + dropdown `upstream_model` lấy từ `GET {base_url}/models` (model đã active bị `disabled`) |
+| Sau add | bảng active đổi tại chỗ, **form dialog đóng**, cả hai dialog ngoài vẫn mở, **không reload trang** |
+| Upstream không trả `/models` | fragment báo `không trả được danh sách model` + ô nhập tay `#active_model_upstream_manual` |
+| Request | 1 mỗi thao tác (toggle / gỡ qua `#confirm-dialog` cùng cơ chế `data-confirm` + `hx-trigger="confirmed"`) |
+| Lỗi | lỗi nghiệp vụ trả **200 + thông báo trong fragment** (giữ giá trị đã nhập); provider không tồn tại 404, thiếu CSRF 403, mất session → `/login` |
+
 ### Cơ chế dùng chung (Engineer không được tự chế cái khác)
 
 | Cơ chế | Hợp đồng |
