@@ -52,9 +52,9 @@ async fn schema_has_ten_tables_plus_the_daily_view() {
     let state = boot(&dir.path().join("router.db")).await;
 
     // 8 tables through `0002`, plus `provider_key` and `model_alias_target` from
-    // `0003` (`docs/schema.md §3`).
+    // `0003`, plus `provider_model` from `0006` (`docs/schema.md §3`, `§4b`).
     let tables = db::tables(&state.pool).await.unwrap();
-    assert_eq!(tables.len(), 10, "10 tables per schema: {tables:?}");
+    assert_eq!(tables.len(), 11, "11 tables per schema: {tables:?}");
     for expected in db::EXPECTED_TABLES {
         assert!(
             tables.iter().any(|t| t == expected),

@@ -100,6 +100,10 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | POST | `/providers/:id/test` | gọi `GET {base_url}/models`; `auth_kind='bearer'` thì gửi `Authorization: Bearer`, **`'none'` thì gọi không auth** → `ok/unauthorized/unreachable/timeout` (không trả key, **không** gọi `POST /chat/completions`). Vì OpenRouter/Command Code trả `/models` 200 **không cần key**, `bearer` cần **hai** request (không auth rồi có auth) để phân biệt — ma trận ở `docs/providers.md` §4.4 |
 | GET | `/providers/:id/models` | fragment HTML (htmx target) liệt kê model gọi được qua `/chat/completions`, kèm context · output tối đa · giá in/out/cached (micro-USD/1M) · modality · badge `free`/`biến động`. Query: `?free=1` lọc **server-side** chỉ model có `pricing.prompt == 0 && pricing.completion == 0`; `?page=N` phân trang 50 dòng/trang (dòng đếm luôn ghi `hiển thị N/M`, không cắt âm thầm). Header `x-provider-models-result` = `ok/unauthorized/unreachable/timeout` như `/test`; response không bao giờ chứa key. Dùng chung cho panel ở `/providers/:id` và vùng gợi ý ở form alias — xem `docs/providers.md` §3 |
 | POST | `/providers/:id/archive` | archive (không xoá) |
+| GET | `/providers/:id/active-models` | **JSON** (HYP-430): danh sách model đã active của provider, live-only; `?archived=1` kèm cả hàng đã gỡ. Provider không tồn tại/đã archive ⇒ `404` (không phải mảng rỗng) |
+| POST | `/providers/:id/active-models` | **JSON**: active thêm một model (`display_name` ≤ 100 ký tự, `upstream_model` ≤ 200 ký tự, cả hai không rỗng sau trim). Trùng model live ⇒ `400`; hai tab ghi cùng lúc ⇒ `409 duplicate_model` (partial unique index). `201` + `{"model":{…}}` |
+| POST | `/providers/:id/active-models/:model_id/toggle` | **JSON**: bật/tắt một model live. Hàng đã gỡ là trạng thái cuối ⇒ `404` |
+| POST | `/providers/:id/active-models/:model_id/archive` | **JSON**: gỡ (archive, không xoá) ⇒ tên upstream được giải phóng cho lần add sau. Gỡ lần hai ⇒ `404` |
 | GET | `/models` | danh sách alias + giá + provider |
 | GET | `/models/new`, `POST /models` | tạo alias (alias, **mặt phẳng** `llm`/`decision`, provider, upstream model, 3 giá micro-USD/1M). `GET /models/new?plane=decision` mở form đã chọn sẵn mặt phẳng decision và provider phục vụ được nó; `?plane=<khác>` ⇒ **400** (không đoán mặt phẳng). Đổi radio mặt phẳng trên form thì danh sách provider lọc lại tại chỗ theo `data-capability` — server vẫn là cổng chặn cuối |
 | GET/POST | `/models/:id` | sửa alias/giá |
@@ -115,6 +119,8 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | GET | `/sessions`, `POST /sessions/:id/revoke` | phiên admin đang mở (user_agent, ip, last_seen), thu hồi |
 
 Admin panel **không** có endpoint JSON công khai; htmx dùng lại chính các route trên với header `HX-Request: true` và trả fragment HTML.
+
+**Ngoại lệ duy nhất (HYP-430):** bốn route `/providers/:id/active-models*` trả **JSON**, không phải HTML — chúng là nền dữ liệu của lát cắt "model được active" (chưa có UI), và hai lát sau dựng fragment bằng chính các hàm trong `src/admin/provider_active_models.rs`. Auth/CSRF **giống hệt** các route admin khác: thiếu session ⇒ `302 /login`, POST thiếu/sai `_csrf` ⇒ `403`. Lỗi trả `{"error":{"code":"invalid_request|forbidden|not_found|duplicate_model|internal_error","message":"…"}}` — `internal_error` không bao giờ kèm chi tiết nội bộ. Không response nào chứa key/ciphertext upstream: view chỉ có `id`, `provider_id`, `upstream_model`, `display_name`, `enabled`, `archived_at`, `created_at`, `updated_at`.
 
 Chi tiết hành vi của các trang vận hành:
 

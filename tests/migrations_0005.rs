@@ -191,10 +191,14 @@ async fn old_rows_become_llm_and_the_verathos_row_becomes_decision() {
     assert_eq!(plane, "llm", "an alias that already serves is an LLM alias");
 
     // AC-1: still exactly the ten tables `0001`–`0003` created — `0005` only adds
-    // columns and indexes.
+    // columns and indexes. (`provider_model` arrives later, in `0006`, so this
+    // database does not have it.)
     let tables = db::tables(&pool).await.unwrap();
     assert_eq!(tables.len(), 10, "no table added: {tables:?}");
     for expected in db::EXPECTED_TABLES {
+        if expected == "provider_model" {
+            continue;
+        }
         assert!(tables.iter().any(|t| t == expected), "missing {expected}");
     }
 }

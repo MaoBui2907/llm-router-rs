@@ -18,6 +18,7 @@
 pub mod dashboard;
 pub mod keys;
 pub mod models;
+pub mod provider_active_models;
 pub mod provider_keys;
 pub mod provider_models;
 pub mod providers;
@@ -398,6 +399,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/logout", post(logout))
         .merge(dashboard::routes())
         .merge(providers::routes())
+        // HYP-429/T1: JSON surface for "model được active của provider".
+        .merge(provider_active_models::routes())
         .merge(models::routes())
         .merge(keys::routes())
         .merge(usage::routes())
