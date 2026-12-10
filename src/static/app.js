@@ -337,22 +337,6 @@
     window.location = elt.getAttribute('data-navigate') + encodeURIComponent(elt.value);
   });
 
-  // `data-suggest-url="/providers/{id}/models?pick=1"` — fetch a provider's model
-  // list into `data-suggest-target`, using the id currently in `data-suggest-from`.
-  // `{id}` is substituted here because htmx cannot interpolate a request path.
-  document.addEventListener('click', function (event) {
-    var elt = event.target.closest('[data-suggest-url]');
-    if (!elt) return;
-    var source = document.querySelector(elt.getAttribute('data-suggest-from'));
-    var target = elt.getAttribute('data-suggest-target');
-    if (!source || !source.value || !target) return;
-    event.preventDefault();
-    var url = elt
-      .getAttribute('data-suggest-url')
-      .replace('{id}', encodeURIComponent(source.value));
-    window.htmx.ajax('GET', url, { target: target, swap: 'innerHTML' });
-  });
-
   // `dialog[data-close-on-backdrop]` — a click on the backdrop (the dialog box
   // itself, not its content) closes it.
   document.addEventListener('click', function (event) {

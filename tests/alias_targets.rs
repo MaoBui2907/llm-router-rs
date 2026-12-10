@@ -109,7 +109,18 @@ fn target(provider_id: i64, upstream_model: &str, price_in: i64) -> TargetSpec<'
 }
 
 /// `POST /models/{id}/targets` — the "Thêm target" form.
-async fn add_target(browser: &mut Browser, alias_id: i64, spec: &TargetSpec<'_>) -> Reply {
+/// Add one target through the "Thêm target" form. The model is activated first:
+/// a target may only point at a model the provider has active (`HYP-429/T3`), so
+/// this mirrors the operator activating it in the provider dialog.
+async fn add_target(
+    harness: &Harness,
+    browser: &mut Browser,
+    alias_id: i64,
+    spec: &TargetSpec<'_>,
+) -> Reply {
+    harness
+        .activate_model(spec.provider_id, spec.upstream_model)
+        .await;
     let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
     let provider_id = spec.provider_id.to_string();
     let price_in = spec.price_in.to_string();
@@ -185,7 +196,7 @@ async fn three_targets_across_two_providers_keep_their_order_and_reorder() {
         target(primary, "deepseek-chat-v2", 250_000),
         target(backup, "deepseek/deepseek-chat", 300_000),
     ] {
-        let reply = add_target(&mut browser, alias_id, &spec).await;
+        let reply = add_target(&harness, &mut browser, alias_id, &spec).await;
         assert_eq!(reply.status, 303, "{}", reply.body);
         assert_eq!(
             reply.location.as_deref(),
@@ -343,6 +354,7 @@ async fn the_catalogue_follows_the_first_target_and_its_reorder() {
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
 
     let reply = add_target(
+        &harness,
         &mut browser,
         alias_id,
         &TargetSpec {
@@ -518,6 +530,7 @@ async fn an_alias_with_no_live_target_cannot_be_left_that_way() {
 
     // Once a second target exists, archiving the first is allowed.
     let reply = add_target(
+        &harness,
         &mut browser,
         alias_id,
         &target(provider_id, "deepseek-reasoner", 550_000),
@@ -742,6 +755,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
 
     // Same provider, same upstream model → refused, with an explanation.
     let reply = add_target(
+        &harness,
         &mut browser,
         alias_id,
         &target(provider_id, "deepseek-chat", 999_000),
@@ -761,6 +775,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
 
     // A different model on the same provider is fine.
     let reply = add_target(
+        &harness,
         &mut browser,
         alias_id,
         &target(provider_id, "deepseek-reasoner", 550_000),
@@ -819,6 +834,7 @@ async fn a_duplicate_provider_and_model_pair_is_refused() {
         .await;
     assert_eq!(archived.status, 303, "{}", archived.body);
     let reply = add_target(
+        &harness,
         &mut browser,
         alias_id,
         &target(provider_id, "deepseek-chat", 200_000),
@@ -891,6 +907,7 @@ async fn the_models_response_keeps_the_old_shape_with_targets() {
     assert_eq!(reply.status, 303, "{}", reply.body);
     let pro_id = stored_alias(&harness, "ds-pro").await.id;
     let reply = add_target(
+        &harness,
         &mut browser,
         pro_id,
         &target(backup, "backup-reasoner", 600_000),
@@ -1083,6 +1100,11 @@ async fn concurrent_target_creates_never_share_a_priority() {
     let candidates = [
         "m-a", "m-b", "m-c", "m-d", "m-e", "m-f", "m-g", "m-h", "m-i", "m-j", "m-k", "m-l",
     ];
+    // Every candidate is an active model of the provider (`HYP-429/T3`), otherwise
+    // the burst is refused for the wrong reason and the race is never reached.
+    for model in candidates {
+        harness.activate_model(provider_id, model).await;
+    }
 
     let url = format!("{}/models/{alias_id}/targets", harness.base);
     let cookie = browser.session_cookie();
@@ -1196,7 +1218,13 @@ async fn reordering_works_even_when_priorities_tie() {
     assert_eq!(reply.status, 303, "{}", reply.body);
     let alias_id = stored_alias(&harness, "ds-flash").await.id;
     for model in ["model-b", "model-a"] {
-        let reply = add_target(&mut browser, alias_id, &target(provider_id, model, 200_000)).await;
+        let reply = add_target(
+            &harness,
+            &mut browser,
+            alias_id,
+            &target(provider_id, model, 200_000),
+        )
+        .await;
         assert_eq!(reply.status, 303, "{}", reply.body);
     }
 

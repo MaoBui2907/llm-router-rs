@@ -740,3 +740,137 @@ async fn creating_an_alias_without_a_plane_is_refused() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// `HYP-429/T3`: once a provider declared its model list, the server refuses an
+/// `upstream_model` that is not active there — the dropdown is not the gate.
+///
+/// **Mutation check** (tiêu chí Done): bỏ `model_gate_error` khỏi `create`/`add_target`
+/// thì test này đỏ ở `assert_eq!(reply.status, 400)` (303 = alias đã tạo), đúng
+/// đường mà một POST tay đi qua.
+#[tokio::test]
+async fn a_new_alias_cannot_point_at_a_model_the_provider_has_not_activated() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "declared").await;
+    harness.activate_model(provider_id, "deepseek-chat").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let provider = provider_id.to_string();
+    let reply = browser
+        .post_form(
+            "/models",
+            &[
+                ("alias", "ds-flash"),
+                ("plane", "llm"),
+                ("provider_id", &provider),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 400,
+        "a model the provider did not activate is refused: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("deepseek-reasoner") && reply.body.contains("chưa được active"),
+        "the 400 names the refused model and why: {}",
+        reply.body
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_alias")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "nothing was written for a refused model");
+
+    // The active model still goes through — the gate is scoped to the pair.
+    let reply = create_alias(&mut browser, &csrf, provider_id, "ds-ok").await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+}
+
+/// `HYP-429/T3` AC-3: deactivating a model does **not** rewrite or block the alias
+/// that already points at it. The row keeps its model and prices, stays editable,
+/// and the edit page says so instead of silently repointing it.
+#[tokio::test]
+async fn an_alias_whose_model_was_deactivated_keeps_serving_and_stays_editable() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "declared").await;
+    harness.activate_model(provider_id, "deepseek-chat").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let reply = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let alias = stored_alias(&harness, "ds-flash").await;
+
+    // Admin turns the model off in the provider dialog.
+    sqlx::query("UPDATE provider_model SET enabled = 0 WHERE provider_id = ?1")
+        .bind(provider_id)
+        .execute(&harness.state.pool)
+        .await
+        .unwrap();
+
+    // Still serving: the alias and its target are untouched, and /v1/models lists it.
+    let after = stored_alias(&harness, "ds-flash").await;
+    assert_eq!(after.upstream_model, "deepseek-chat");
+    assert_eq!(after.enabled, 1);
+    assert_eq!(after.archived_at, None);
+
+    // The edit page warns instead of rewriting the model.
+    let page = browser.get(&format!("/models/{}", alias.id)).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("không còn active"),
+        "the target row says its model is no longer active: {}",
+        page.body
+    );
+
+    // Editing the same row's price is accepted: unchanged pair, not a new choice.
+    let provider = provider_id.to_string();
+    let reply = browser
+        .post_form(
+            &format!("/models/{}", alias.id),
+            &[
+                ("alias", "ds-flash"),
+                ("target_strategy", "fallback"),
+                ("sticky_limit", "1"),
+                ("provider_id", &provider),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "300000"),
+                ("price_out", "900000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 303,
+        "an unchanged pair must stay editable: {}",
+        reply.body
+    );
+    let after = stored_alias(&harness, "ds-flash").await;
+    assert_eq!(after.price_in, 300000, "the operator's reprice was saved");
+    assert_eq!(after.upstream_model, "deepseek-chat");
+
+    // A different target may not move onto any inactive model, though.
+    let reply = browser
+        .post_form(
+            &format!("/models/{}/targets", alias.id),
+            &[
+                ("provider_id", &provider),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "100000"),
+                ("price_out", "400000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("chưa được active"),
+        "the 400 explains the gate: {}",
+        reply.body
+    );
+}

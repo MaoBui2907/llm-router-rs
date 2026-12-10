@@ -154,7 +154,6 @@ async fn every_data_attribute_in_markup_has_a_handler_in_app_js() {
         "data-confirm",
         "data-fill",
         "data-navigate",
-        "data-suggest-url",
         "data-close-on-backdrop",
         // HYP-429/T2: dialog con (Models + form Add) tự mở sau khi htmx swap xong.
         "data-open-on-swap",

@@ -289,10 +289,15 @@ pub struct TargetView {
     pub first: bool,
     pub last: bool,
     pub status: String,
+    /// `false` when this target points at a model that is no longer active
+    /// (archived or disabled in the provider dialog). The row then keeps its
+    /// current model as a selectable option and shows a warning — it still
+    /// serves, and the operator is the one who decides to repoint it.
+    pub model_active: bool,
 }
 
 impl TargetView {
-    fn collect(rows: Vec<TargetRow>) -> Vec<Self> {
+    fn collect(rows: Vec<TargetRow>, active: &[ActiveModelOption]) -> Vec<Self> {
         let total = rows.len();
         rows.into_iter()
             .enumerate()
@@ -300,6 +305,9 @@ impl TargetView {
                 first: index == 0,
                 last: index + 1 == total,
                 status: row.status_text(),
+                model_active: active
+                    .iter()
+                    .any(|m| m.is_pair(row.provider_id, &row.upstream_model)),
                 row,
             })
             .collect()
@@ -334,6 +342,117 @@ impl ProviderOption {
     /// would refuse (the server still refuses it — the UI is not the gate).
     pub fn supports_plane(&self, plane: &str) -> bool {
         self.capabilities().supports(plane)
+    }
+}
+
+/// One `<option>` of the alias form's model dropdown: a model the admin
+/// **activated** for its provider (`provider_model`, HYP-429/T1).
+///
+/// The dropdown is built from this list only, and the same list is the server's
+/// gate (`model_gate_error`): a model that is not active here cannot be written
+/// into a target, so the UI and the API agree instead of the UI merely being
+/// nicer.
+#[derive(Debug, Clone, FromRow)]
+pub struct ActiveModelOption {
+    pub provider_id: i64,
+    pub upstream_model: String,
+    pub display_name: String,
+}
+
+impl ActiveModelOption {
+    fn is_pair(&self, provider_id: i64, upstream_model: &str) -> bool {
+        self.provider_id == provider_id && self.upstream_model == upstream_model
+    }
+}
+
+/// Every active model of every live provider, ordered so the dropdown is stable
+/// across reloads.
+///
+async fn active_model_options(state: &AppState) -> Result<Vec<ActiveModelOption>, AdminError> {
+    Ok(sqlx::query_as::<_, ActiveModelOption>(
+        "SELECT provider_id, upstream_model, display_name FROM provider_model \
+          WHERE archived_at IS NULL AND enabled = 1 \
+          ORDER BY provider_id, display_name, upstream_model",
+    )
+    .fetch_all(&state.pool)
+    .await?)
+}
+
+/// `true` when `(provider, model)` is an active model: live (not archived) and
+/// enabled in `provider_model`.
+async fn model_is_active(
+    state: &AppState,
+    provider_id: i64,
+    upstream_model: &str,
+) -> Result<bool, sqlx::Error> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM provider_model \
+          WHERE provider_id = ?1 AND upstream_model = ?2 \
+            AND archived_at IS NULL AND enabled = 1",
+    )
+    .bind(provider_id)
+    .bind(upstream_model)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(count > 0)
+}
+
+/// `true` when the admin ever declared a model list for this provider — any
+/// `provider_model` row, live or archived.
+///
+/// This is the migration line, not a loophole: a provider created before
+/// HYP-429 has no list at all, and the alias form/API must keep working for it
+/// exactly as before (free text), otherwise every existing client and every
+/// existing test breaks with no data migration. The moment the admin activates a
+/// model in the provider dialog, the list becomes the only source — and archiving
+/// the last model does **not** reopen free text: that provider declared its
+/// models, and saying "none are active" is a decision, not a missing answer.
+async fn provider_declares_models(state: &AppState, provider_id: i64) -> Result<bool, sqlx::Error> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider_model WHERE provider_id = ?1")
+            .bind(provider_id)
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(count > 0)
+}
+
+/// The 400 message for "this model is not active on this provider".
+///
+/// Names both sides, like `plane_mismatch_message`: the operator either picked the
+/// wrong provider or never activated the model, and a message without the model
+/// name leaves them guessing which.
+pub fn model_not_active_message(upstream_model: &str, provider: &ProviderOption) -> String {
+    format!(
+        "Model '{upstream_model}' chưa được active trong provider '{}' — bật nó ở dialog \
+         Models của provider rồi chọn lại. Alias chỉ trỏ tới model đã active.",
+        provider.name
+    )
+}
+
+/// The server gate: `Some(message)` when `(provider, upstream_model)` may **not**
+/// be written into a target.
+///
+/// Two exemptions, both deliberate:
+///
+/// * `unchanged` (T3 AC-3): a target that already stores exactly this pair keeps
+///   serving after its model is deactivated, so editing its prices — or any other
+///   field — must not be refused. Only a **new** pair has to be active. Nothing
+///   here rewrites or deletes an existing target: an alias is a live snapshot, and
+///   silently repointing it would change what clients pay.
+/// * the provider declared no model list at all (see `provider_declares_models`).
+async fn model_gate_error(
+    state: &AppState,
+    provider: &ProviderOption,
+    upstream_model: &str,
+    unchanged: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    if unchanged || !provider_declares_models(state, provider.id).await? {
+        return Ok(None);
+    }
+    if model_is_active(state, provider.id, upstream_model).await? {
+        Ok(None)
+    } else {
+        Ok(Some(model_not_active_message(upstream_model, provider)))
     }
 }
 
@@ -923,9 +1042,16 @@ struct FormTemplate {
     target_strategy: String,
     sticky_limit: String,
     providers: Vec<ProviderOption>,
+    /// Models the admin activated, one `<option>` group per provider: the only
+    /// values the model dropdown offers (T3).
+    active_models: Vec<ActiveModelOption>,
     /// Values for the "first target" (create) / "add target" (edit) form.
     provider_id: i64,
     upstream_model: String,
+    /// Whether `upstream_model` above is still an active model of `provider_id`.
+    /// A rejected submission keeps the typed value as a warning option instead of
+    /// silently swapping it for the first active model.
+    seed_model_active: bool,
     price_in: String,
     price_cached_in: String,
     price_out: String,
@@ -1161,6 +1287,7 @@ async fn new_form(
     let plane = plane_from_query(&query)?;
     let base = Base::load(&state, &session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(&state).await?;
+    let active_models = active_model_options(&state).await?;
     let seed = TargetSeed::empty_for_plane(&providers, &plane);
     Ok(Html(
         build_form(
@@ -1171,6 +1298,7 @@ async fn new_form(
             "fallback".to_string(),
             DEFAULT_STICKY_LIMIT.to_string(),
             providers,
+            active_models,
             Vec::new(),
             seed,
             String::new(),
@@ -1208,11 +1336,16 @@ fn build_form(
     target_strategy: String,
     sticky_limit: String,
     providers: Vec<ProviderOption>,
+    active_models: Vec<ActiveModelOption>,
     targets: Vec<TargetRow>,
     seed: TargetSeed,
     error: String,
 ) -> FormTemplate {
     let provider_missing = providers.is_empty();
+    let seed_model_active = active_models
+        .iter()
+        .any(|m| m.is_pair(seed.provider_id, &seed.upstream_model));
+    let targets = TargetView::collect(targets, &active_models);
     FormTemplate {
         base,
         is_new: row.is_none(),
@@ -1222,13 +1355,15 @@ fn build_form(
         target_strategy,
         sticky_limit,
         providers,
+        active_models,
         provider_id: seed.provider_id,
         upstream_model: seed.upstream_model,
+        seed_model_active,
         price_in: seed.price_in,
         price_cached_in: seed.price_cached_in,
         price_out: seed.price_out,
         context_window: seed.context_window,
-        targets: TargetView::collect(targets),
+        targets,
         error,
         provider_missing,
     }
@@ -1243,6 +1378,7 @@ async fn render_edit(
     error: String,
 ) -> Result<FormTemplate, AdminError> {
     let targets = list_targets(state, row.id).await?;
+    let active_models = active_model_options(state).await?;
     Ok(build_form(
         base,
         Some(row),
@@ -1251,6 +1387,7 @@ async fn render_edit(
         row.target_strategy.clone(),
         row.sticky_limit.to_string(),
         providers,
+        active_models,
         targets,
         seed,
         error,
@@ -1284,6 +1421,15 @@ async fn create(
     // Refused with a 400 that names both sides, never silently accepted and never
     // silently repointed to another provider.
     if let Some(message) = plane_mismatch(&input.plane, &provider) {
+        return new_page_error(&state, &session, form, message).await;
+    }
+
+    // T3: a new target may only point at a model the admin activated for that
+    // provider. UI and API share this list, so a hand-written POST cannot get
+    // past what the dropdown offers.
+    if let Some(message) =
+        model_gate_error(&state, &provider, &input.target.upstream_model, false).await?
+    {
         return new_page_error(&state, &session, form, message).await;
     }
 
@@ -1440,6 +1586,16 @@ async fn update(
                 if let Some(message) = plane_mismatch(&existing.plane, &provider) {
                     return edit_page_error(&state, &session, id, seed, message).await;
                 }
+                // The primary target may keep the model it already stores — that
+                // is how an alias whose model was deactivated stays editable and
+                // keeps serving (T3 AC-3) — but may not move to an inactive one.
+                let unchanged = targets[0].provider_id == target.provider_id
+                    && targets[0].upstream_model == target.upstream_model;
+                if let Some(message) =
+                    model_gate_error(&state, &provider, &target.upstream_model, unchanged).await?
+                {
+                    return edit_page_error(&state, &session, id, seed, message).await;
+                }
                 Some(target)
             }
             Err(message) => return edit_page_error(&state, &session, id, seed, message).await,
@@ -1579,6 +1735,11 @@ async fn add_target(
     if let Some(message) = plane_mismatch(&existing.plane, &provider) {
         return edit_page_error(&state, &session, id, seed, message).await;
     }
+    if let Some(message) =
+        model_gate_error(&state, &provider, &target.upstream_model, false).await?
+    {
+        return edit_page_error(&state, &session, id, seed, message).await;
+    }
 
     let live = live_target_count(&state, id).await?;
     if live >= MAX_TARGETS_PER_ALIAS {
@@ -1664,6 +1825,13 @@ async fn update_target(
         .await;
     };
     if let Some(message) = plane_mismatch(&existing.plane, &provider) {
+        return edit_page_error(&state, &session, id, seed, message).await;
+    }
+    let unchanged = current.provider_id == target.provider_id
+        && current.upstream_model == target.upstream_model;
+    if let Some(message) =
+        model_gate_error(&state, &provider, &target.upstream_model, unchanged).await?
+    {
         return edit_page_error(&state, &session, id, seed, message).await;
     }
     if triple_taken(
@@ -1986,6 +2154,7 @@ async fn new_page_error(
 ) -> Result<Response, AdminError> {
     let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(state).await?;
+    let active_models = active_model_options(state).await?;
     let seed = TargetSeed::from_alias_form(&form);
     let template = build_form(
         base,
@@ -2007,6 +2176,7 @@ async fn new_page_error(
             form.sticky_limit
         },
         providers,
+        active_models,
         Vec::new(),
         seed,
         message,
