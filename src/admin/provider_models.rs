@@ -134,8 +134,8 @@ pub fn parse_models(payload: &Value, free_filter: bool) -> ModelCatalogue {
 /// `supported_endpoints` gate — public so the alias suggestion list and this
 /// catalogue cannot drift apart.
 ///
-/// Two shapes mean the same thing: OpenRouter/Command Code publish
-/// `supported_endpoints` (paths), the OpenCode Go catalogue publishes `api` (an
+/// Two shapes mean the same thing: a gateway may publish
+/// `supported_endpoints` (paths), while the Go catalogue publishes `api` (an
 /// object keyed by API family). A model that declares either one is kept only
 /// when it offers `chat-completions`; this router does no format translation, so
 /// a `responses` / `messages` / gemini / decision / embeddings model would be an
@@ -202,8 +202,8 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
 }
 
 /// The three prices of a model, in whichever vocabulary the upstream speaks:
-/// OpenRouter/Command Code `pricing.*` (USD **per token**) or the OpenCode
-/// catalogue `cost.text.*` (USD **per 1M**). Reading only one shape would print
+/// the usual `pricing.*` (USD **per token**) or the Go catalogue's
+/// `cost.text.*` (USD **per 1M**). Reading only one shape would print
 /// `—` for every Go model.
 fn prices(model: &Value) -> (Option<Price>, Option<Price>, Option<Price>) {
     if let Some(pricing) = model.get("pricing") {
@@ -668,5 +668,86 @@ mod tests {
         );
         assert_eq!(price_cell(None, true), "biến động");
         assert_eq!(price_cell(Some(0), false), "0 (0)");
+    }
+
+    /// HYP-441 — the OpenCode Go catalogue (`GET .../go/v1/models`, real payload,
+    /// no key needed) speaks a different shape than the gateways above:
+    ///
+    /// * `api: {<family>: …}` instead of `supported_endpoints` — 17 of its 37
+    ///   models are `chat-completions`; the `responses` / `messages` / gemini /
+    ///   decision / embeddings ones are unusable through this router;
+    /// * `cost.text.*` in USD **per 1M** instead of `pricing.*` in USD per token;
+    /// * `limit.context` / `limit.output` instead of `context_length` /
+    ///   `top_provider.max_completion_tokens`;
+    /// * `modalities.{input,output}` with MIME types.
+    ///
+    /// Every number below is the upstream's own; the fixture is the payload as
+    /// it came back (no hand-editing), so a catalogue change shows up as a diff
+    /// rather than as a silently wrong price.
+    const GO_FIXTURE: &str = include_str!("../../tests/fixtures/opencode_go_models.json");
+
+    fn go_catalogue() -> ModelCatalogue {
+        parse_models(
+            &serde_json::from_str(GO_FIXTURE).expect("fixture is JSON"),
+            false,
+        )
+    }
+
+    #[test]
+    fn the_go_catalogue_keeps_only_chat_completions_models() {
+        let catalogue = go_catalogue();
+        assert_eq!(
+            catalogue.total(),
+            17,
+            "17 of 37 Go models answer /chat/completions"
+        );
+        let ids: Vec<&str> = catalogue.all.iter().map(|m| m.id.as_str()).collect();
+        for kept in [
+            "deepseek-v4.1-flash",
+            "glm-5.4",
+            "kimi-k3.1-pro",
+            "minimax-m4",
+        ] {
+            assert!(ids.contains(&kept), "{kept} is a chat model: {ids:?}");
+        }
+        for dropped in [
+            "grok-4.7",               // responses
+            "claude-haiku-5-5",       // anthropic /messages
+            "gemini-4-argon",         // google generate-content
+            "jev-1.14",               // decision /systemone
+            "text-embedding-3-small", // embeddings
+        ] {
+            assert!(!ids.contains(&dropped), "{dropped} is not callable here");
+        }
+    }
+
+    #[test]
+    fn go_cost_text_is_usd_per_million_not_per_token() {
+        let catalogue = go_catalogue();
+        let flash = catalogue
+            .all
+            .iter()
+            .find(|m| m.id == "deepseek-v4.1-flash")
+            .expect("deepseek-v4.1-flash in the Go catalogue");
+        // `cost.text.input.price: 0.15` → 150 000 micro-USD / 1M tokens.
+        assert_eq!(flash.price_in, Some(150_000));
+        assert_eq!(flash.price_out, Some(600_000));
+        assert_eq!(flash.price_cached, Some(3_000));
+        assert!(!flash.free);
+        assert_eq!(flash.context, "1\u{202f}000\u{202f}000");
+        assert_eq!(flash.max_output, "384\u{202f}000");
+        assert_eq!(flash.modality, "text+image→text");
+        assert_eq!(flash.name, "DeepSeek V4.1 Flash 1017");
+    }
+
+    #[test]
+    fn the_go_free_tier_models_are_priced_zero_not_guessed() {
+        let catalogue = go_catalogue();
+        let free: Vec<&str> = catalogue.free_only.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            free,
+            vec!["iceman-contributor-free", "beam-contributor"],
+            "free is decided by cost 0/0, per the catalogue"
+        );
     }
 }

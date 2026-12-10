@@ -49,12 +49,12 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
 
     // Nothing configured: every supported provider is still on screen.
     // HYP-412: `verathos` (decision-only) is a preset like any other and gets
-    // exactly one card — 5 presets, 5 cards, no second card type.
+    // exactly one card — 6 presets, 6 cards, no second card type.
     let page = browser.get("/providers").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "one card per preset before anything is configured: {}",
         page.body
     );
@@ -64,6 +64,7 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
         "commandcode",
         "ollama",
         "verathos",
+        "opencode-go",
     ] {
         let card = card_block(&page.body, slug);
         assert!(
@@ -97,7 +98,7 @@ async fn the_grid_shows_every_preset_even_before_it_is_configured() {
     let page = browser.get("/providers").await;
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "configuring a preset must not add a card: {}",
         page.body
     );
@@ -214,7 +215,7 @@ async fn two_keys_on_one_provider_stay_one_card_that_counts_both() {
     let page = browser.get("/providers").await;
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "one card per preset, never one per key: {}",
         page.body
     );
@@ -905,7 +906,7 @@ async fn a_merged_row_keeps_its_card_even_when_its_name_is_not_the_slug() {
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "the renamed row is still the OpenRouter card, not an extra one: {}",
         page.body
     );
@@ -1083,8 +1084,8 @@ async fn every_route_that_creates_a_preset_row_stamps_preset_slug() {
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(
         page.body.matches("<li class=\"provider-card").count(),
-        6,
-        "five presets + one hand-written upstream: {}",
+        7,
+        "six presets + one hand-written upstream: {}",
         page.body
     );
     let card = card_block(&page.body, "openrouter");

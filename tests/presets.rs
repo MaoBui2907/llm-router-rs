@@ -75,6 +75,7 @@ async fn the_new_form_offers_every_preset_with_deepseek_as_default() {
             "commandcode",
             "ollama",
             "verathos",
+            "opencode-go",
             "custom"
         ],
         "the dropdown lists every preset plus an escape hatch"
@@ -131,6 +132,12 @@ async fn each_preset_fills_its_documented_base_url_and_auth_kind() {
             "http://localhost:11434/v1",
             false,
         ),
+        (
+            "opencode-go",
+            "OpenCode Go",
+            "https://opencode.ai/inference/go/openai/v1",
+            true,
+        ),
     ] {
         let reply = page(&mut browser, &format!("/providers/new?preset={slug}")).await;
         assert_eq!(
@@ -161,6 +168,14 @@ async fn each_preset_fills_its_documented_base_url_and_auth_kind() {
     // that dropping it produces a 404 on the real upstream.
     let reply = page(&mut browser, "/providers/new?preset=commandcode").await;
     assert!(input_value(&reply.body, "base_url").ends_with("/provider/v1"));
+
+    // HYP-441: OpenCode Go's catalogue is **not** under its chat base_url
+    // (`.../go/openai/v1/models` is a measured 404), so the preset carries it.
+    use llm_router::admin::providers::preset_by_slug;
+    assert_eq!(
+        preset_by_slug("opencode-go").models_url(),
+        "https://opencode.ai/inference/go/v1/models"
+    );
 
     // An unknown preset id must not error — it falls back to the default.
     let reply = page(&mut browser, "/providers/new?preset=does-not-exist").await;
@@ -322,7 +337,7 @@ async fn the_openrouter_preset_arrives_with_both_planes_ticked() {
 
     // The other LLM presets stay LLM-only, and Verathos stays decision-only: the
     // change is one row of preset data, not a capability free-for-all.
-    for slug in ["deepseek", "commandcode", "ollama"] {
+    for slug in ["deepseek", "commandcode", "ollama", "opencode-go"] {
         let reply = page(&mut browser, &format!("/providers/new?preset={slug}")).await;
         assert_eq!(
             capability_boxes(&reply.body),
@@ -373,7 +388,7 @@ async fn an_openrouter_decision_alias_saves_after_enabling_the_card() {
     );
     assert_eq!(
         list.body.matches("<li class=\"provider-card").count(),
-        5,
+        6,
         "enabling a preset never adds a card: {}",
         list.body
     );

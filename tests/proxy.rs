@@ -1330,3 +1330,75 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
     );
     assert_eq!(received(&server).await.len(), 1, "no new upstream call");
 }
+
+// ---------------------------------------------------------------------------
+// HYP-441 — an alias on the `opencode-go` preset proxies chat and logs cost
+// ---------------------------------------------------------------------------
+
+/// The Go preset has no chat-specific code path: its row is an ordinary bearer
+/// provider at `https://opencode.ai/inference/go/openai/v1`, so this asserts the
+/// **shared** proxy/usage path with the preset's row identity in place — the half
+/// of the AC that a catalogue test cannot show.
+#[tokio::test]
+async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let alias = harness
+        .create_alias(
+            &mut browser,
+            "go-flash",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(alias.status, 303, "alias create: {}", alias.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("go-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    // The upstream saw exactly one call on the Go chat path, with the pool key.
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/go/openai/v1/chat/completions");
+    assert_eq!(
+        requests[0].headers.get("authorization").unwrap(),
+        format!("Bearer {UPSTREAM_KEY}").as_str()
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.provider_name.as_deref(), Some("opencode-go"));
+    assert_eq!(row.alias.as_deref(), Some("go-flash"));
+    assert_eq!(row.upstream_model.as_deref(), Some("deepseek-v4.1-flash"));
+    assert_eq!(row.status_code, 200);
+    assert_eq!(
+        row.cost_micro_usd, COST_PER_REQUEST,
+        "cost uses the alias price"
+    );
+}

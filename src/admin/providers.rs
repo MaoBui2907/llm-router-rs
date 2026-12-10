@@ -425,10 +425,21 @@ impl Preset {
 ///
 /// One helper for the three consumers (model panel, connectivity probe, per-key
 /// probe), so a preset whose catalogue lives elsewhere cannot be partly fixed.
+/// The preset's catalogue is used only when the row still points at the preset's
+/// own `base_url`: a row renamed to a slug keeps its own connection, and the
+/// preset URL is a fact about that upstream, not about the name.
 pub fn row_models_url(row: &ProviderRow) -> String {
-    row_preset(row)
+    let base = row.base_url.trim_end_matches('/');
+    let catalogue = row_preset(row)
         .and_then(|slug| PRESETS.iter().find(|preset| preset.slug == slug))
-        .map_or_else(|| models_url(&row.base_url), Preset::models_url)
+        .filter(|preset| {
+            preset
+                .base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(base)
+        })
+        .and_then(|preset| preset.catalogue_url);
+    catalogue.map_or_else(|| models_url(&row.base_url), str::to_string)
 }
 
 /// The six presets, `deepseek` first because it is the default
@@ -2608,10 +2619,7 @@ impl ModelFetch {
 }
 
 async fn fetch_models(state: &AppState, row: &ProviderRow, free_filter: bool) -> ModelFetch {
-    let mut request = state
-        .http
-        .get(row_models_url(row))
-        .timeout(PROBE_TIMEOUT);
+    let mut request = state.http.get(row_models_url(row)).timeout(PROBE_TIMEOUT);
 
     if row.has_key() {
         match decrypt_key(state, row).await {
@@ -3999,7 +4007,10 @@ mod tests {
             assert!(
                 path.starts_with("v1/")
                     || path.starts_with("api/v1/")
-                    || path.starts_with("provider/v1/"),
+                    || path.starts_with("provider/v1/")
+                    // HYP-441: OpenCode Go's catalogue is `inference/go/v1/models`
+                    // while its chat base_url is `inference/go/openai/v1`.
+                    || path.starts_with("inference/go/v1/"),
                 "{}: base_url must carry its version prefix, got {url}",
                 preset.slug
             );
@@ -4332,6 +4343,44 @@ mod tests {
         assert!(validate_key_strategy("random").is_err());
     }
 
+    /// HYP-441 — OpenCode Go answers chat at `/go/openai/v1` but publishes its
+    /// catalogue at `/go/v1/models`; `{base_url}/models` there is a measured 404.
+    /// So the preset carries its own catalogue URL, and a **stored** row resolves
+    /// through it — otherwise the `opencode-go` card would show "không tới được
+    /// upstream" for a healthy provider.
+    #[test]
+    fn the_opencode_go_catalogue_url_is_not_derived_from_its_chat_base_url() {
+        let preset = preset_by_slug("opencode-go");
+        assert_eq!(preset.slug, "opencode-go");
+        assert_eq!(
+            preset.base_url,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(
+            preset.models_url(),
+            "https://opencode.ai/inference/go/v1/models"
+        );
+        assert_ne!(
+            preset.models_url(),
+            models_url(preset.base_url),
+            "the chat prefix must not be reused for the catalogue"
+        );
+
+        let mut row = card_row("opencode-go", 7);
+        row.base_url = preset.base_url.to_string();
+        assert_eq!(row.preset_slug.as_deref(), Some("opencode-go"));
+        assert_eq!(row_models_url(&row), preset.models_url());
+
+        // A hand-written row (no preset) keeps the old convention.
+        let mut custom = card_row("my-gateway", 8);
+        custom.base_url = "https://gateway.internal.example/v1".to_string();
+        assert_eq!(custom.preset_slug, None);
+        assert_eq!(
+            row_models_url(&custom),
+            "https://gateway.internal.example/v1/models"
+        );
+    }
+
     #[test]
     fn the_sticky_limit_is_bounded_and_defaults_to_three() {
         assert_eq!(validate_sticky_limit("").unwrap(), 3);
@@ -4476,7 +4525,8 @@ mod tests {
                 "openrouter",
                 "commandcode",
                 "ollama",
-                "verathos"
+                "verathos",
+                "opencode-go"
             ],
             "the grid keeps PRESETS order so the layout is stable"
         );
