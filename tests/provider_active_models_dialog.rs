@@ -216,14 +216,18 @@ async fn the_models_button_lives_on_the_card_not_in_the_provider_dialog() {
     );
     // Cùng hàng hành động với Cấu hình / Quota, cùng cỡ `btn-sm`.
     assert!(
-        card.contains("btn btn-sm btn-outline-secondary\" type=\"button\"\n                    hx-get"),
+        card.contains(
+            "btn btn-sm btn-outline-secondary\" type=\"button\"\n                    hx-get"
+        ),
         "a btn-sm button in the card's action row: {card}"
     );
 
     // Placeholder nằm ở cấp trang, cạnh `#provider-dialog` — không nằm trong
     // fragment của dialog cấu hình.
     assert_eq!(
-        page.body.matches("<dialog id=\"provider-models-dialog\"").count(),
+        page.body
+            .matches("<dialog id=\"provider-models-dialog\"")
+            .count(),
         1,
         "exactly one placeholder for the whole page: {}",
         page.body
@@ -288,7 +292,10 @@ async fn both_models_dialogs_use_the_provider_dialog_modal_structure() {
 
     // Form là **con** của `.modal-body`, không phải bản thân nó, và nút submit
     // nằm ngoài form trong `.modal-footer` (gắn bằng `form="…"`).
-    let body_at = form.body.find("<div class=\"modal-body\">").expect("modal-body");
+    let body_at = form
+        .body
+        .find("<div class=\"modal-body\">")
+        .expect("modal-body");
     let form_at = form
         .body
         .find("<form id=\"provider-model-form\"")
