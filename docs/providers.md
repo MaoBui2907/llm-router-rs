@@ -1,4 +1,4 @@
-# Provider presets — OpenRouter, DeepSeek, Command Code, Ollama, Verathos
+# Provider presets — OpenRouter, DeepSeek, Command Code, Ollama, Verathos, OpenCode Go
 
 Nguồn chuẩn cho preset provider ở T2 (`docs/tasks.md` §T2, AC T2.12–T2.16). Mọi con số dưới đây được
 kiểm bằng request thật ngày **02/12/2026**; phần giá là dữ liệu của nhà cung cấp, **không** phải hằng
@@ -11,7 +11,7 @@ Preset = **giá trị điền sẵn cho form tạo provider**, không phải pro
 - Chỉ là dữ liệu UI (`base_url` mặc định, tên hiển thị, gợi ý model, header gợi ý).
 - **Không** tạo row nào cho tới khi admin bấm lưu **hoặc bật switch trên card của preset đó**
   (`POST /providers/preset/{slug}/enable`, HYP-405 — row được dựng lười từ đúng dữ liệu preset ở
-  trên, không phải một preset ẩn thứ hai). Một install mới có 0 row nhưng vẫn có đủ 5 card.
+  trên, không phải một preset ẩn thứ hai). Một install mới có 0 row nhưng vẫn có đủ 6 card.
 - **Không** có nhánh code nào rẽ theo tên preset ở tầng proxy/routing
   (`if preset == "ollama"` ở tầng proxy/routing là lỗi review). Ánh xạ row ↔ preset chỉ để dựng
   card: `provider.name == Preset.slug`, chấm hết (`preset_slug_of_name()` trong
@@ -30,7 +30,7 @@ Preset **không** quyết định provider có auth hay không — điều đó 
 (§4.1). Preset `ollama` điền sẵn `auth_kind='none'`; nếu admin đổi sang `bearer` và nhập key thì
 provider đó **có** auth như mọi provider khác — đúng ý người dùng, không phải lỗi.
 
-## 2. Năm preset
+## 2. Sáu preset
 
 | preset | display_name | `base_url` | `auth_kind` mặc định | capability (`0005`) | header phụ | model gợi ý (§3) | nguồn giá |
 |---|---|---|---|---|---|---|---|
@@ -39,10 +39,11 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 | `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
 | `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
+| `opencode-go` | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `bearer` | `llm` | `x-opencode-session` (bắt buộc, preset tự điền — §2b) | bảng model live (catalogue riêng, §2b) | `GET .../go/v1/models` → `cost.text` |
 
-Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); bốn preset
+Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); các preset
 còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
-`0005`): `deepseek` / `commandcode` / `ollama` là `llm`, `openrouter` là `llm+decision`, `verathos` là
+`0005`): `deepseek` / `commandcode` / `ollama` / `opencode-go` là `llm`, `openrouter` là `llm+decision`, `verathos` là
 `decision` — form tạo provider tick sẵn ô tương ứng, và row
 dựng lười từ switch trên card ghi đúng capability của preset đó. **Mọi** `base_url` của preset phải gồm đoạn
 version của nó (`/v1`, `/api/v1`, `/provider/v1`): không chỗ nào trong code ghép `/v1` hộ, mọi consumer
@@ -85,6 +86,48 @@ admin nhập `price_in` / `price_out` của alias như mọi alias khác (§5), 
 
 **Mặt LLM không đổi** vì thay đổi này: OpenRouter vẫn là provider `bearer`, vẫn dùng key pool, vẫn lấy model
 chat từ `/models` và vẫn lọc theo `supported_endpoints` (§3).
+
+### 2b. OpenCode Go (`opencode-go`, HYP-441)
+
+Gói **OpenCode Go** (opencode.ai) là upstream OpenAI-compatible như mọi provider khác: `bearer` key
+`oc_sk_…`, key pool, alias → model Go, proxy `/v1/chat/completions`, usage/cost trên dashboard. Preset chỉ
+khác các preset còn lại ở **ba** điểm dữ liệu:
+
+1. **Catalogue không nằm dưới `base_url`.** Chat là `https://opencode.ai/inference/go/openai/v1`, catalogue
+   là `https://opencode.ai/inference/go/v1/models` — `Preset::models_url()` ghép `/models` vào `base_url` sẽ
+   ra `.../go/openai/v1/models`, đo được **404**. Vì vậy `Preset` có field `catalogue_url` (dữ liệu, **không**
+   `if slug == "opencode-go"`); row đã lưu resolve qua `providers::row_models_url`, dùng catalogue của preset
+   **chỉ khi** `base_url` của row đúng là `base_url` của preset, ngược lại vẫn `{base_url}/models`. Cùng một
+   helper đó phục vụ panel model, nút *Test kết nối* và probe từng key — không có đường nào bị bỏ sót.
+2. **Catalogue khai họ API bằng `api`, không phải `supported_endpoints`.** `GET .../go/v1/models` (công khai,
+   không cần key) trả 37 model; mỗi model có `api: {chat-completions|responses|messages|generate-content|
+   interactions|systemone|embeddings: {base_url, …}}`. Router chỉ proxy được `/chat/completions`, nên
+   `provider_models::supports_chat` giữ model có key `chat-completions` — **17/37** hôm 10/12/2026; các model
+   `responses`, anthropic `messages`, gemini, `systemone` và embedding bị loại.
+
+3. **Chat plane bắt buộc header session.** `POST .../go/openai/v1/chat/completions` trả **`400
+   MissingSessionID`** *trước* khi kiểm key (đo 10/12/2026) nếu thiếu `x-opencode-session`, nên một client
+   OpenAI bình thường sẽ không bao giờ tới được auth nếu router không gửi header này. Preset khai nó bằng
+   **dữ liệu**: `Preset::default_headers = [("x-opencode-session", "{session}")]`, được seal vào
+   `provider.extra_headers_json` lúc tạo row (card enable hoặc form `/providers/new`) — proxy chỉ đọc header
+   của row, không biết slug. `{session}` là placeholder **dùng chung** mà proxy thay bằng một id ổn định theo
+   hội thoại (blake3 của message **đầu tiên** trong body, vì client OpenAI là stateless; body không phải JSON
+   thì hash cả body). Client tự gửi `x-opencode-session` thì giá trị của client thắng — router không ghi đè.
+   Đổi lại, test proxy của preset mount stub **từ chối** request thiếu header (400 như thật), nên thiếu header
+   là đỏ ngay chứ không còn "stub only".
+
+Mặt phẳng **decision** của Go (`/go/systemone/v1`) **không** thuộc preset này: một row chỉ có một `base_url`,
+router ghép `/systemone` lên đó, nên không thể phục vụ cả chat (`/go/openai/v1`) và decision
+(`/go/systemone/v1`) bằng một card — mở issue riêng khi cần.
+
+**Quota của gói Go không có API số dư.** Console chỉ có usage export CSV (cần key Console riêng quyền
+`Usage › Read`), còn `go.monthly_usage` trong catalogue là dữ liệu tĩnh theo plan (`go` / `go-plus` /
+`go-teams`). Vì vậy provider này rơi vào nhánh "không có adapter đọc quota qua API key" như mọi upstream
+không công bố số dư; usage **nội bộ** (đã dùng bao nhiêu, tốn bao nhiêu) vẫn đếm bình thường trong
+`usage_log` và hiện trên dashboard.
+
+**Free-tier của OpenCode không dùng được từ client ngoài** (chat model free trả `403` khi không phải
+OpenCode); model trả phí đi được, nên đường proxy của router hợp lệ. Đừng hứa "model free của Go".
 
 ### Bằng chứng (02/12/2026, không dùng key thật)
 
@@ -143,9 +186,12 @@ khác (gợi ý, không phải giới hạn).
 | `openrouter` | **bảng model live** (không hard-code tên) | `GET {base_url}/models` khi bấm nút trong UI — 471 model ngày 08/12/2026, đổi liên tục nên chỉ đọc từ upstream |
 | `commandcode` | **lọc theo `supported_endpoints`** | 95/107 model có `/chat/completions`; 12 model `claude-*` chỉ có `/messages` → **phải loại** (router không làm format translation Anthropic — ngoài phạm vi MVP) |
 | `ollama` | **bảng model live** | `GET {base_url}/models` liệt kê model đã `ollama pull` trên máy local |
+| `opencode-go` | **lọc theo `api` key của catalogue Go** | `GET https://opencode.ai/inference/go/v1/models` (công khai); chỉ model có `api["chat-completions"]` |
 
 Quy tắc lọc (mọi preset): nếu response model có `supported_endpoints` thì chỉ giữ model chứa
-`"/chat/completions"`. OpenRouter **có** trả một field danh sách endpoint — nhưng tên nó là **`endpoints`**
+`"/chat/completions"`. Catalogue OpenCode Go không có field đó — nó khai `api` (object theo họ API), và
+`supports_chat` đọc đúng shape thứ hai: có `api` thì chỉ giữ model có key `chat-completions`. Hai shape,
+một luật "chỉ model `/chat/completions`", cùng một hàm cho danh sách id lẫn bảng model. OpenRouter **có** trả một field danh sách endpoint — nhưng tên nó là **`endpoints`**
 (mảng chuỗi path, ví dụ `["/api/v1/chat/completions", "/api/v1/completions", …]`, có ở 476/476 model ngày
 08/12/2026), **không** phải `supported_endpoints` mà code đọc. Hai field khác nhau: OpenRouter **không** trả
 `supported_endpoints`, nên `provider_models::supports_chat` không thấy danh sách nào ⇒ giữ tất cả. Hành vi
@@ -190,7 +236,9 @@ fragment (toggle, `‹ Trang trước`, `Trang sau ›`, "bỏ lọc để xem t
 upstream (`PROBE_TIMEOUT` 10 s); **không** cache ở lượt này.
 
 Giá trong bảng là **tham khảo**, không phải nguồn sự thật của `model_alias`: không tự ghi vào DB, không
-điền sẵn ô giá (luật §5).
+điền sẵn ô giá (luật §5). Catalogue OpenCode Go khai giá theo shape khác — `cost.text.input.price` là USD
+**per 1M token** (×1e6 ra micro-USD/1M), không phải `pricing.prompt` USD per token (×1e12) — parser đọc cả
+hai shape nên panel in đúng số cho cả Go; cách quy đổi không đổi luật "chỉ in, không điền sẵn".
 
 ### 3.2 Model đã active của provider — `provider_model` (HYP-429/T1–T2)
 
@@ -402,7 +450,7 @@ management key / phiên đăng nhập.
 
 ## 7. Ánh xạ sang AC
 
-- **T2.12** — preset chỉ là giá trị điền sẵn: 5 preset điền `base_url` + `auth_kind` + capability + model gợi ý
+- **T2.12** — preset chỉ là giá trị điền sẵn: 6 preset điền `base_url` + `auth_kind` + capability + model gợi ý
   (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.
 - **T2.13** — bảng validate `base_url` §4.2 (11 dòng assert, gồm `400`, cờ env, `*.localhost` theo RFC 6761, `host.docker.internal` đúng tên).
 - **T2.14** — `test connectivity` theo ma trận §4.4 (phân biệt `ok` thật vs `/models` công khai).

@@ -856,6 +856,24 @@ fn body_error_code(body: &Bytes) -> Option<String> {
 /// `tests/proxy.rs` pins (proved by `tests/systemone.rs`'s LLM-plane control case).
 /// Every other byte — `state`, `questions`, `images`, unknown fields, key order —
 /// leaves this function untouched, and retries reuse the same buffer.
+/// The value behind a `{session}` placeholder in a static header.
+///
+/// An OpenAI-compatible client is stateless, so the only part of a request that
+/// stays put across the turns of one conversation is its **first** message
+/// (system prompt, or the opening user turn). Hashing that keeps one upstream
+/// session per conversation, which is what such a header is for; a body that is
+/// not JSON (never seen on these planes) falls back to the body itself.
+fn session_id(body: &Bytes) -> String {
+    let seed = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|payload| payload.get("messages")?.as_array()?.first().cloned())
+        .map_or_else(
+            || blake3::hash(body).to_hex().to_string(),
+            |first| first.to_string(),
+        );
+    blake3::hash(seed.as_bytes()).to_hex()[..32].to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_once(
     state: &AppState,
@@ -931,6 +949,19 @@ async fn send_once(
     })
     .map_err(UpstreamFault::Config)?;
     for (name, value) in extra {
+        let value = if value.contains(crate::admin::providers::SESSION_PLACEHOLDER) {
+            // The client's own value wins: it knows its conversation better than
+            // a stateless body does, and a duplicate header would be ambiguous.
+            if client_headers.contains_key(name.as_str()) {
+                continue;
+            }
+            value.replace(
+                crate::admin::providers::SESSION_PLACEHOLDER,
+                &session_id(body),
+            )
+        } else {
+            value
+        };
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(&value),
@@ -940,4 +971,49 @@ async fn send_once(
     }
 
     request.send().await.map_err(UpstreamFault::Transport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(value: serde_json::Value) -> Bytes {
+        Bytes::from(value.to_string())
+    }
+
+    /// HYP-441 Defect 1: `{session}` must be one id for a conversation and a
+    /// different one for another conversation — that is what the header is for.
+    #[test]
+    fn the_session_placeholder_survives_a_growing_conversation() {
+        let turn_1 = body(serde_json::json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [{"role": "user", "content": "hello"}]
+        }));
+        let turn_2 = body(serde_json::json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hi"},
+                {"role": "user", "content": "and again"}
+            ]
+        }));
+        let other = body(serde_json::json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [{"role": "user", "content": "something else"}]
+        }));
+        assert_eq!(session_id(&turn_1), session_id(&turn_2));
+        assert_ne!(session_id(&turn_1), session_id(&other));
+        assert!(
+            session_id(&turn_1).len() >= 16,
+            "long enough to be a session"
+        );
+    }
+
+    /// A body that is not JSON must still produce a value: the header is a
+    /// routing hint, never a reason to refuse a request the upstream accepts.
+    #[test]
+    fn a_non_json_body_still_gets_a_session_id() {
+        let raw = Bytes::from_static(b"not json");
+        assert!(!session_id(&raw).is_empty());
+    }
 }

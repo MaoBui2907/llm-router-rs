@@ -381,9 +381,20 @@ pub struct Preset {
     /// Placeholder in the "header phụ" box — attribution headers OpenRouter
     /// accepts, never a secret.
     pub extra_headers_hint: &'static str,
+    /// Headers a row of this preset is **born** with, sealed like any header the
+    /// admin types (`docs/providers.md §2b`). `{session}` inside a value is the
+    /// proxy's per-request placeholder for an id that is stable across the turns
+    /// of one conversation — so a gate that demands a session id (OpenCode Go:
+    /// `x-opencode-session`) is data on the row, not a branch on a slug.
+    pub default_headers: &'static [(&'static str, &'static str)],
     /// Suggested upstream model names. No prices: a stale pre-filled price
     /// silently under-charges quota (`docs/providers.md §4`).
     pub model_hints: &'static [&'static str],
+    /// The catalogue endpoint when the upstream does **not** answer it at
+    /// `{base_url}/models` (HYP-441: OpenCode Go serves chat at
+    /// `/go/openai/v1` and its catalogue at `/go/v1/models`). `None` = the
+    /// convention holds. Data, not a branch: resolved through [`row_models_url`].
+    pub catalogue_url: Option<&'static str>,
     /// Which plane(s) this upstream serves (`0005`). A preset only supplies the
     /// **initial** value: the admin can change both toggles afterwards, and the
     /// router never branches on a preset slug — only on the stored columns.
@@ -409,20 +420,70 @@ impl Preset {
     /// (**without** a key), which is what makes the model hints real instead of
     /// guessed (`https://verathos.ai/docs/api.md`).
     pub fn models_url(&self) -> String {
-        models_url(self.base_url)
+        match self.catalogue_url {
+            Some(url) => url.to_string(),
+            None => models_url(self.base_url),
+        }
     }
 }
 
-/// The five presets, `deepseek` first because it is the default
+/// Per-request placeholder in a static header value: replaced by the proxy with
+/// an id that stays the same for every turn of one conversation.
+pub(crate) const SESSION_PLACEHOLDER: &str = "{session}";
+
+/// The headers a new row is created with: the admin's, plus the preset's own
+/// when the admin left that name out (case-insensitive). Pure, so the merge is
+/// asserted without a database; the caller seals the result.
+fn with_preset_headers(
+    preset: Option<&Preset>,
+    mut headers: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    if let Some(preset) = preset {
+        for (name, value) in preset.default_headers {
+            if !headers
+                .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+            {
+                headers.push(((*name).to_string(), (*value).to_string()));
+            }
+        }
+    }
+    headers
+}
+
+/// The catalogue URL of a **stored** row: its preset's, else `{base_url}/models`.
+///
+/// One helper for the three consumers (model panel, connectivity probe, per-key
+/// probe), so a preset whose catalogue lives elsewhere cannot be partly fixed.
+/// The preset's catalogue is used only when the row still points at the preset's
+/// own `base_url`: a row renamed to a slug keeps its own connection, and the
+/// preset URL is a fact about that upstream, not about the name.
+pub fn row_models_url(row: &ProviderRow) -> String {
+    let base = row.base_url.trim_end_matches('/');
+    let catalogue = row_preset(row)
+        .and_then(|slug| PRESETS.iter().find(|preset| preset.slug == slug))
+        .filter(|preset| {
+            preset
+                .base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(base)
+        })
+        .and_then(|preset| preset.catalogue_url);
+    catalogue.map_or_else(|| models_url(&row.base_url), str::to_string)
+}
+
+/// The six presets, `deepseek` first because it is the default
 /// (`docs/providers.md §2`). Order is the dropdown order.
-pub const PRESETS: [Preset; 5] = [
+pub const PRESETS: [Preset; 6] = [
     Preset {
         slug: "deepseek",
         display_name: "DeepSeek API",
         base_url: "https://api.deepseek.com/v1",
         auth_kind: "bearer",
         extra_headers_hint: "",
+        default_headers: &[],
         model_hints: &["deepseek-flash", "deepseek-v4-pro"],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Mặc định của router. Giá theo bảng peak/off-peak của DeepSeek — nhập giá peak.",
     },
@@ -432,7 +493,9 @@ pub const PRESETS: [Preset; 5] = [
         base_url: "https://openrouter.ai/api/v1",
         auth_kind: "bearer",
         extra_headers_hint: "HTTP-Referer: https://your-site.example\nX-Title: llm-router",
+        default_headers: &[],
         model_hints: &[],
+        catalogue_url: None,
         // HYP-409: `/api/v1/systemone` is a real route on OpenRouter — measured
         // 08/12/2026: POST → 401 (behind the auth gate, same shape as
         // `/chat/completions`), a garbage path → 404, GET → 404 (POST only). So
@@ -451,7 +514,9 @@ pub const PRESETS: [Preset; 5] = [
         base_url: "https://api.commandcode.ai/provider/v1",
         auth_kind: "bearer",
         extra_headers_hint: "",
+        default_headers: &[],
         model_hints: &[],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages).",
     },
@@ -461,7 +526,9 @@ pub const PRESETS: [Preset; 5] = [
         base_url: "http://localhost:11434/v1",
         auth_kind: "none",
         extra_headers_hint: "",
+        default_headers: &[],
         model_hints: &[],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Không cần key. Trong Docker dùng http://host.docker.internal:11434/v1 + extra_hosts host-gateway.",
     },
@@ -480,12 +547,39 @@ pub const PRESETS: [Preset; 5] = [
         base_url: "https://api.verathos.ai/v1",
         auth_kind: "bearer",
         extra_headers_hint: "",
+        default_headers: &[],
         // Từ `GET https://api.verathos.ai/v1/models` (endpoint **không** cần key).
         // Chỉ là gợi ý: giá và `max_state_tokens` vẫn phải nhập/copy tay.
         model_hints: &["d3-mini", "d3-flash", "kev-4b", "clef-flash"],
+        catalogue_url: None,
         capabilities: Capabilities::DECISION_ONLY,
         note: "Chỉ phục vụ mặt phẳng Decision (System One, POST /v1/systemone) — không có /chat/completions. \
                Model + giá lấy từ GET /v1/models (không cần key).",
+    },
+    Preset {
+        slug: "opencode-go",
+        display_name: "OpenCode Go",
+        // Chat is `.../go/openai/v1`; the catalogue is **not** under it
+        // (`.../go/openai/v1/models` → 404), so `catalogue_url` carries the
+        // real one. Only the `chat-completions` models of the catalogue are
+        // callable from here; `responses` / `messages` / gemini / decision /
+        // embeddings rows are dropped by `provider_models::supports_chat`.
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        auth_kind: "bearer",
+        extra_headers_hint: "",
+        // The Go chat plane rejects a request without a session id `400
+        // MissingSessionID` **before** it looks at the key (measured 10/12/2026),
+        // so the card is unusable for a plain OpenAI client without this header.
+        // Value is the proxy's placeholder: a per-conversation id, not a constant.
+        default_headers: &[("x-opencode-session", SESSION_PLACEHOLDER)],
+        // No hard-coded names: the catalogue is public and changes often.
+        model_hints: &[],
+        catalogue_url: Some("https://opencode.ai/inference/go/v1/models"),
+        capabilities: Capabilities::LLM_ONLY,
+        note: "Catalogue riêng: GET https://opencode.ai/inference/go/v1/models (không cần key), \
+               không phải base_url/models. Chỉ model khai báo `chat-completions` gọi được; model \
+               free-tier của OpenCode trả 403 cho client ngoài. Gói Go không có API số dư — xem usage \
+               trên console OpenCode.",
     },
 ];
 
@@ -1766,6 +1860,10 @@ async fn enable_preset(
             // sealed key; the autoincrement id does not exist yet (`create`).
             let uid = Uuid::now_v7().to_string();
             let now = now_ms();
+            // The preset's own headers, sealed exactly like an admin-typed one:
+            // the proxy reads them from the row and never learns the slug.
+            let extra_headers_json =
+                seal_headers(&state, &uid, &with_preset_headers(Some(preset), Vec::new()))?;
             // `preset_slug` is written here for the same reason `create` writes
             // it: `ux_provider_preset_live` is a **partial** index
             // (`WHERE preset_slug IS NOT NULL`), so a row inserted with NULL sits
@@ -1778,7 +1876,7 @@ async fn enable_preset(
                      api_key_last4, api_key_fingerprint, extra_headers_json, enabled, \
                      created_at, updated_at, key_strategy, key_sticky_limit, preset_slug, \
                      supports_llm, supports_decision) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', '{}', 1, ?6, ?6, 'fill_first', 3, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?10, 1, ?6, ?6, 'fill_first', 3, ?7, ?8, ?9)",
             )
             .bind(&uid)
             .bind(preset.slug)
@@ -1789,6 +1887,7 @@ async fn enable_preset(
             .bind(preset.slug)
             .bind(preset.capabilities.llm as i64)
             .bind(preset.capabilities.decision as i64)
+            .bind(&extra_headers_json)
             .execute(&state.pool)
             .await;
 
@@ -1937,7 +2036,14 @@ async fn create(
         "none"
     };
 
-    let extra_headers_json = seal_headers(&state, &uid, &input.headers)?;
+    let extra_headers_json = seal_headers(
+        &state,
+        &uid,
+        &with_preset_headers(
+            preset_slug_for(&input.base_url, &input.name).map(preset_by_slug),
+            input.headers.clone(),
+        ),
+    )?;
     let now = now_ms();
 
     // `preset_slug` is what makes "one card per preset" enforceable in the DB
@@ -2565,10 +2671,7 @@ impl ModelFetch {
 }
 
 async fn fetch_models(state: &AppState, row: &ProviderRow, free_filter: bool) -> ModelFetch {
-    let mut request = state
-        .http
-        .get(models_url(&row.base_url))
-        .timeout(PROBE_TIMEOUT);
+    let mut request = state.http.get(row_models_url(row)).timeout(PROBE_TIMEOUT);
 
     if row.has_key() {
         match decrypt_key(state, row).await {
@@ -2793,7 +2896,7 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = models_url(&row.base_url);
+        let url = row_models_url(row);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
@@ -3175,7 +3278,7 @@ async fn probe_one_key(
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = models_url(&row.base_url);
+        let url = row_models_url(row);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
@@ -3956,7 +4059,10 @@ mod tests {
             assert!(
                 path.starts_with("v1/")
                     || path.starts_with("api/v1/")
-                    || path.starts_with("provider/v1/"),
+                    || path.starts_with("provider/v1/")
+                    // HYP-441: OpenCode Go's catalogue is `inference/go/v1/models`
+                    // while its chat base_url is `inference/go/openai/v1`.
+                    || path.starts_with("inference/go/v1/"),
                 "{}: base_url must carry its version prefix, got {url}",
                 preset.slug
             );
@@ -4289,6 +4395,44 @@ mod tests {
         assert!(validate_key_strategy("random").is_err());
     }
 
+    /// HYP-441 — OpenCode Go answers chat at `/go/openai/v1` but publishes its
+    /// catalogue at `/go/v1/models`; `{base_url}/models` there is a measured 404.
+    /// So the preset carries its own catalogue URL, and a **stored** row resolves
+    /// through it — otherwise the `opencode-go` card would show "không tới được
+    /// upstream" for a healthy provider.
+    #[test]
+    fn the_opencode_go_catalogue_url_is_not_derived_from_its_chat_base_url() {
+        let preset = preset_by_slug("opencode-go");
+        assert_eq!(preset.slug, "opencode-go");
+        assert_eq!(
+            preset.base_url,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(
+            preset.models_url(),
+            "https://opencode.ai/inference/go/v1/models"
+        );
+        assert_ne!(
+            preset.models_url(),
+            models_url(preset.base_url),
+            "the chat prefix must not be reused for the catalogue"
+        );
+
+        let mut row = card_row("opencode-go", 7);
+        row.base_url = preset.base_url.to_string();
+        assert_eq!(row.preset_slug.as_deref(), Some("opencode-go"));
+        assert_eq!(row_models_url(&row), preset.models_url());
+
+        // A hand-written row (no preset) keeps the old convention.
+        let mut custom = card_row("my-gateway", 8);
+        custom.base_url = "https://gateway.internal.example/v1".to_string();
+        assert_eq!(custom.preset_slug, None);
+        assert_eq!(
+            row_models_url(&custom),
+            "https://gateway.internal.example/v1/models"
+        );
+    }
+
     #[test]
     fn the_sticky_limit_is_bounded_and_defaults_to_three() {
         assert_eq!(validate_sticky_limit("").unwrap(), 3);
@@ -4433,7 +4577,8 @@ mod tests {
                 "openrouter",
                 "commandcode",
                 "ollama",
-                "verathos"
+                "verathos",
+                "opencode-go"
             ],
             "the grid keeps PRESETS order so the layout is stable"
         );
@@ -4677,5 +4822,53 @@ mod tests {
             Some("alpha-billing")
         );
         assert!(quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none());
+    }
+
+    /// HYP-441 Defect 1 — the preset's headers are **row data** the row is born
+    /// with, so the proxy can send them without knowing any slug. A value the
+    /// admin typed under the same name wins (case-insensitive).
+    #[test]
+    fn a_preset_row_is_born_with_its_preset_headers() {
+        let go = preset_by_slug("opencode-go");
+        assert_eq!(
+            with_preset_headers(Some(go), Vec::new()),
+            vec![("x-opencode-session".to_string(), "{session}".to_string())],
+            "the Go row carries the session header from birth"
+        );
+        assert_eq!(
+            with_preset_headers(
+                Some(go),
+                vec![("X-OpenCode-Session".to_string(), "typed".to_string())]
+            ),
+            vec![("X-OpenCode-Session".to_string(), "typed".to_string())],
+            "the admin's own value is not duplicated or overridden"
+        );
+        assert!(with_preset_headers(None, Vec::new()).is_empty());
+        assert!(
+            with_preset_headers(Some(preset_by_slug("deepseek")), Vec::new()).is_empty(),
+            "presets without default headers stay bare"
+        );
+    }
+
+    /// HYP-441 minor: the catalogue override is keyed on the row still pointing
+    /// at the preset's own `base_url` — an edited row keeps its own catalogue.
+    /// Without this the `.filter(...)` in `row_models_url` could be deleted and
+    /// the suite stayed green (QA M4).
+    #[test]
+    fn a_renamed_opencode_go_row_keeps_its_own_catalogue_url() {
+        let preset = preset_by_slug("opencode-go");
+        let mut row = card_row("opencode-go", 9);
+        assert_eq!(row.preset_slug.as_deref(), Some("opencode-go"));
+
+        row.base_url = "https://my-gateway.example/v1".to_string();
+        assert_eq!(
+            row_models_url(&row),
+            "https://my-gateway.example/v1/models",
+            "another base_url does not inherit the Go catalogue"
+        );
+
+        // The preset's own URL, with or without a trailing slash, still resolves.
+        row.base_url = format!("{}/", preset.base_url);
+        assert_eq!(row_models_url(&row), preset.models_url());
     }
 }

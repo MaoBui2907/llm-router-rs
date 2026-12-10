@@ -11,8 +11,8 @@
     `aria-hidden="true"` on every icon on purpose: the provider name stands
     right next to it, so the icon adds nothing for a screen reader.
 
-    The match is on `provider.name` (the slug), which is what the four presets
-    in `src/admin/providers.rs` (`PRESETS`) write. Anything else — including a
+    The match is on `provider.name` (the slug), which is what the presets in
+    `src/admin/providers.rs` (`PRESETS`) write. Anything else — including a
     provider whose slug changed later — falls through to `generic`, which is a
     deliberate visual, not a broken image: the router never dispatches on a
     preset name (`docs/providers.md §2`), so an unknown slug is normal.
@@ -64,6 +64,16 @@
       <rect x="9" y="9" width="14" height="14" rx="2"/>
       <path d="M13 9V4M19 9V4M13 28v-5M19 28v-5"/>
       <path d="M9 13H4M9 19H4M28 13h-5M28 19h-5"/>
+    </svg>
+  {% else if provider_name == "opencode-go" %}
+    {#- OpenCode Go: a gate with an arrow leaving it — a subscription pass to a
+        shared catalogue, not a brand logo. #}
+    <svg class="text-body-secondary flex-shrink-0" viewBox="0 0 32 32" width="32" height="32"
+         fill="none" stroke="currentColor" stroke-width="1.75"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <path d="M12 6H6v20h6"/>
+      <path d="M15 16h11"/>
+      <path d="M21 11l5 5-5 5"/>
     </svg>
   {% else %}
     {#- Generic: an upstream node reached over the wire. #}

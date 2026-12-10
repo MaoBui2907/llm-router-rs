@@ -133,7 +133,17 @@ pub fn parse_models(payload: &Value, free_filter: bool) -> ModelCatalogue {
 
 /// `supported_endpoints` gate — public so the alias suggestion list and this
 /// catalogue cannot drift apart.
+///
+/// Two shapes mean the same thing: a gateway may publish
+/// `supported_endpoints` (paths), while the Go catalogue publishes `api` (an
+/// object keyed by API family). A model that declares either one is kept only
+/// when it offers `chat-completions`; this router does no format translation, so
+/// a `responses` / `messages` / gemini / decision / embeddings model would be an
+/// alias that always fails.
 pub fn supports_chat(model: &Value) -> bool {
+    if let Some(api) = model.get("api").and_then(|api| api.as_object()) {
+        return api.contains_key("chat-completions");
+    }
     match model.get("supported_endpoints").and_then(|e| e.as_array()) {
         // No list published → the router cannot know, so keep it.
         None => true,
@@ -145,10 +155,7 @@ pub fn supports_chat(model: &Value) -> bool {
 }
 
 fn model_info(model: &Value, id: &str) -> ModelInfo {
-    let pricing = model.get("pricing");
-    let prompt = pricing.and_then(|p| price(p, "prompt"));
-    let completion = pricing.and_then(|p| price(p, "completion"));
-    let cached = pricing.and_then(|p| price(p, "input_cache_read"));
+    let (prompt, completion, cached) = prices(model);
 
     let free = matches!(
         (prompt, completion),
@@ -158,6 +165,14 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
     // -1` with a fixed prompt still cannot be quoted as one price.
     let variable =
         matches!(prompt, Some(Price::Variable)) || matches!(completion, Some(Price::Variable));
+    let modality_text = {
+        let from_architecture = modality(model.get("architecture"));
+        if from_architecture.is_empty() {
+            modality_list(model.get("modalities"))
+        } else {
+            from_architecture
+        }
+    };
 
     ModelInfo {
         id: id.to_string(),
@@ -166,19 +181,43 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
             .and_then(|name| name.as_str())
             .unwrap_or_default()
             .to_string(),
-        context: tokens(model.get("context_length")),
+        context: tokens(
+            model
+                .get("context_length")
+                .or_else(|| model.pointer("/limit/context")),
+        ),
         max_output: tokens(
             model
                 .get("top_provider")
-                .and_then(|t| t.get("max_completion_tokens")),
+                .and_then(|t| t.get("max_completion_tokens"))
+                .or_else(|| model.pointer("/limit/output")),
         ),
         price_in: price_micro(prompt),
         price_out: price_micro(completion),
         price_cached: price_micro(cached),
-        modality: modality(model.get("architecture")),
+        modality: modality_text,
         free,
         variable,
     }
+}
+
+/// The three prices of a model, in whichever vocabulary the upstream speaks:
+/// the usual `pricing.*` (USD **per token**) or the Go catalogue's
+/// `cost.text.*` (USD **per 1M**). Reading only one shape would print
+/// `—` for every Go model.
+fn prices(model: &Value) -> (Option<Price>, Option<Price>, Option<Price>) {
+    if let Some(pricing) = model.get("pricing") {
+        return (
+            price(pricing, "prompt"),
+            price(pricing, "completion"),
+            price(pricing, "input_cache_read"),
+        );
+    }
+    (
+        price_per_mtok(model.pointer("/cost/text/input/price")),
+        price_per_mtok(model.pointer("/cost/text/output/price")),
+        price_per_mtok(model.pointer("/cost/text/input/cache/read")),
+    )
 }
 
 /// What one `pricing.*` value says. `-1` is not a price of -1 USD: the upstream
@@ -191,9 +230,19 @@ enum Price {
 }
 
 fn price(pricing: &Value, key: &str) -> Option<Price> {
-    let raw = pricing.get(key)?;
     // Upstream sends strings (`"0.0000025"`); a number is accepted too because
     // other OpenAI-shaped upstreams do that.
+    // USD/token → micro-USD/1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12.
+    price_from(pricing.get(key)?, 1e12)
+}
+
+/// `cost.text.*` carries USD **per 1M tokens**, so ×1e6 (to micro) is the whole
+/// conversion.
+fn price_per_mtok(raw: Option<&Value>) -> Option<Price> {
+    price_from(raw?, 1e6)
+}
+
+fn price_from(raw: &Value, factor: f64) -> Option<Price> {
     let text = match raw {
         Value::String(text) => text.trim().to_string(),
         Value::Number(number) => number.to_string(),
@@ -202,16 +251,15 @@ fn price(pricing: &Value, key: &str) -> Option<Price> {
     if text.is_empty() {
         return None;
     }
-    let per_token: f64 = text.parse().ok()?;
-    if !per_token.is_finite() {
+    let amount: f64 = text.parse().ok()?;
+    if !amount.is_finite() {
         return None;
     }
-    if per_token < 0.0 {
+    if amount < 0.0 {
         // `-1`, and anything else negative, is the variable-price marker.
         return Some(Price::Variable);
     }
-    // USD/token → micro-USD/1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12.
-    let micro = (per_token * 1e12).round();
+    let micro = (amount * factor).round();
     if micro > i64::MAX as f64 {
         return None;
     }
@@ -257,12 +305,7 @@ fn modality(architecture: Option<&Value>) -> String {
         architecture
             .get(key)
             .and_then(|value| value.as_array())
-            .map(|list| {
-                list.iter()
-                    .filter_map(|item| item.as_str())
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
+            .map(|list| join_modalities(list))
             .unwrap_or_default()
     };
     let input = side("input_modalities");
@@ -277,6 +320,42 @@ fn modality(architecture: Option<&Value>) -> String {
         (true, false) => format!("→{output}"),
         (false, false) => format!("{input}→{output}"),
     }
+}
+
+/// The Go catalogue shape: `modalities: {input: [...], output: [...]}` with MIME
+/// types (`image/jpeg`). Only the family matters in a table cell.
+fn modality_list(modalities: Option<&Value>) -> String {
+    let Some(modalities) = modalities else {
+        return String::new();
+    };
+    let side = |key: &str| -> String {
+        modalities
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(|list| join_modalities(list))
+            .unwrap_or_default()
+    };
+    let input = side("input");
+    let output = side("output");
+    match (input.is_empty(), output.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => input,
+        (true, false) => format!("→{output}"),
+        (false, false) => format!("{input}→{output}"),
+    }
+}
+
+/// Deduplicated, MIME-truncated modality names joined with `+`; insertion order
+/// is the upstream's, so the cell is stable for a given payload.
+fn join_modalities(list: &[Value]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for item in list.iter().filter_map(|item| item.as_str()) {
+        let family = item.split('/').next().unwrap_or(item);
+        if !family.is_empty() && !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out.join("+")
 }
 
 /// A price cell: `—` when unpriced/unknown, "biến động" when the upstream said
@@ -422,6 +501,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn payload() -> Value {
         serde_json::json!({
@@ -589,5 +669,122 @@ mod tests {
         );
         assert_eq!(price_cell(None, true), "biến động");
         assert_eq!(price_cell(Some(0), false), "0 (0)");
+    }
+
+    /// HYP-441 — the OpenCode Go catalogue (`GET .../go/v1/models`, real payload,
+    /// no key needed) speaks a different shape than the gateways above:
+    ///
+    /// * `api: {<family>: …}` instead of `supported_endpoints` — 17 of its 37
+    ///   models are `chat-completions`; the `responses` / `messages` / gemini /
+    ///   decision / embeddings ones are unusable through this router;
+    /// * `cost.text.*` in USD **per 1M** instead of `pricing.*` in USD per token;
+    /// * `limit.context` / `limit.output` instead of `context_length` /
+    ///   `top_provider.max_completion_tokens`;
+    /// * `modalities.{input,output}` with MIME types.
+    ///
+    /// Every number below is the upstream's own; the fixture is the payload as
+    /// it came back (no hand-editing), so a catalogue change shows up as a diff
+    /// rather than as a silently wrong price.
+    const GO_FIXTURE: &str = include_str!("../../tests/fixtures/opencode_go_models.json");
+
+    fn go_catalogue() -> ModelCatalogue {
+        parse_models(
+            &serde_json::from_str(GO_FIXTURE).expect("fixture is JSON"),
+            false,
+        )
+    }
+
+    #[test]
+    fn the_go_catalogue_keeps_only_chat_completions_models() {
+        let catalogue = go_catalogue();
+        assert_eq!(
+            catalogue.total(),
+            17,
+            "17 of 37 Go models answer /chat/completions"
+        );
+        let ids: Vec<&str> = catalogue.all.iter().map(|m| m.id.as_str()).collect();
+        for kept in [
+            "deepseek-v4.1-flash",
+            "glm-5.4",
+            "kimi-k3.1-pro",
+            "minimax-m4",
+        ] {
+            assert!(ids.contains(&kept), "{kept} is a chat model: {ids:?}");
+        }
+        for dropped in [
+            "grok-4.7",               // responses
+            "claude-haiku-5-5",       // anthropic /messages
+            "gemini-4-argon",         // google generate-content
+            "jev-1.14",               // decision /systemone
+            "text-embedding-3-small", // embeddings
+        ] {
+            assert!(!ids.contains(&dropped), "{dropped} is not callable here");
+        }
+    }
+
+    #[test]
+    fn go_cost_text_is_usd_per_million_not_per_token() {
+        let catalogue = go_catalogue();
+        let flash = catalogue
+            .all
+            .iter()
+            .find(|m| m.id == "deepseek-v4.1-flash")
+            .expect("deepseek-v4.1-flash in the Go catalogue");
+        // `cost.text.input.price: 0.15` → 150 000 micro-USD / 1M tokens.
+        assert_eq!(flash.price_in, Some(150_000));
+        assert_eq!(flash.price_out, Some(600_000));
+        assert_eq!(flash.price_cached, Some(3_000));
+        assert!(!flash.free);
+        assert_eq!(flash.context, "1\u{202f}000\u{202f}000");
+        assert_eq!(flash.max_output, "384\u{202f}000");
+        assert_eq!(flash.modality, "text+image→text");
+        assert_eq!(flash.name, "DeepSeek V4.1 Flash 1017");
+    }
+
+    #[test]
+    fn the_go_free_tier_models_are_priced_zero_not_guessed() {
+        let catalogue = go_catalogue();
+        let free: Vec<&str> = catalogue.free_only.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            free,
+            vec!["iceman-contributor-free", "beam-contributor"],
+            "free is decided by cost 0/0, per the catalogue"
+        );
+    }
+
+    /// HYP-441 minor: a model that publishes **both** shapes — an `api` object
+    /// and a `supported_endpoints` list — is judged by `api`, because that is the
+    /// per-family wiring the gateway actually routes on. Pinned so a future
+    /// catalogue carrying `api` for another reason cannot silently drop chat
+    /// models without a red test.
+    #[test]
+    fn a_model_publishing_api_and_supported_endpoints_is_judged_by_api() {
+        let via_api_off = json!({
+            "id": "responses-only",
+            "api": {"responses": {"base_url": "https://example.test/responses"}},
+            "supported_endpoints": ["/chat/completions"]
+        });
+        assert!(
+            !supports_chat(&via_api_off),
+            "api wins: no chat-completions family, so no chat"
+        );
+
+        let via_api_on = json!({
+            "id": "both",
+            "api": {"chat-completions": {"base_url": "https://example.test/chat"}},
+            "supported_endpoints": ["/messages"]
+        });
+        assert!(supports_chat(&via_api_on), "api wins the other way too");
+
+        // No `api`: the list decides, and a missing list keeps the model.
+        assert!(supports_chat(&json!({
+            "id": "list-style",
+            "supported_endpoints": ["/chat/completions"]
+        })));
+        assert!(!supports_chat(&json!({
+            "id": "messages-only",
+            "supported_endpoints": ["/messages"]
+        })));
+        assert!(supports_chat(&json!({"id": "bare"})));
     }
 }

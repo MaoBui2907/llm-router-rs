@@ -690,3 +690,95 @@ async fn an_above_ceiling_price_is_printed_and_never_written_into_the_form() {
     // assertable here is the value itself, above: printed, never clamped, never
     // written back into a form field.
 }
+
+// ---------------------------------------------------------------------------
+// HYP-441 — the OpenCode Go catalogue (`opencode-go` preset)
+// ---------------------------------------------------------------------------
+
+/// The real `GET https://opencode.ai/inference/go/v1/models` payload (37 models,
+/// no key needed), unedited: the assertions below are the upstream's own numbers.
+const GO_FIXTURE: &str = include_str!("fixtures/opencode_go_models.json");
+
+/// 17 of the 37 Go models publish `api["chat-completions"]`; the rest speak
+/// `responses` / anthropic `messages` / gemini / `systemone` / `embeddings`,
+/// which this router does not translate.
+const GO_CHAT_MODELS: usize = 17;
+
+#[tokio::test]
+async fn the_opencode_go_catalogue_keeps_only_chat_models_and_reads_cost_text() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // A hand-written row on the same path shape as the preset's chat base_url:
+    // the panel then asks `{base_url}/models`, which is what this mock serves.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/go/openai/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(GO_FIXTURE))
+        .mount(&server)
+        .await;
+    let id = create_provider(
+        &mut browser,
+        &harness,
+        "go-mock",
+        format!("{}/go/openai/v1", server.uri()),
+        UPSTREAM_KEY,
+    )
+    .await;
+
+    let reply = browser.get(&format!("/providers/{id}/models")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.header("x-provider-models-result"), Some("ok"));
+
+    assert!(
+        reply
+            .body
+            .contains(&format!("data-model-count=\"{GO_CHAT_MODELS}\"")),
+        "only the chat-completions models are callable: {}",
+        reply.body
+    );
+    assert_eq!(row_count(&reply.body), GO_CHAT_MODELS);
+    for kept in ["deepseek-v4.1-flash", "glm-5.4", "kimi-k3.1-pro"] {
+        assert!(
+            reply.body.contains(&format!("data-model=\"{kept}\"")),
+            "{kept} is a Go chat model: {}",
+            reply.body
+        );
+    }
+    for dropped in [
+        "grok-4.7",
+        "claude-haiku-5-5",
+        "gemini-4-argon",
+        "jev-1.14",
+        "text-embedding-3-small",
+    ] {
+        assert!(
+            !reply.body.contains(&format!("data-model=\"{dropped}\"")),
+            "{dropped} is not proxyable here: {}",
+            reply.body
+        );
+    }
+
+    // `cost.text.input.price: 0.15` is USD **per 1M**, so micro-USD is ×1e6 —
+    // not the ×1e12 of OpenRouter's USD-per-token `pricing`.
+    assert!(
+        reply.body.contains("150\u{202f}000 (0.15)"),
+        "input price comes from the Go cost shape: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("600\u{202f}000 (0.6)"),
+        "output price comes from the Go cost shape: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("384\u{202f}000"),
+        "max output comes from limit.output: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("text+image→text"),
+        "modalities are truncated to their family: {}",
+        reply.body
+    );
+}

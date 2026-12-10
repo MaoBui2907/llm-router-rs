@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use common::*;
 use llm_router::clock::FixedClock;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header_exists, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// 2026-05-01T00:00:00Z — start of a month, so `day` and `month` share a start.
@@ -1329,4 +1329,293 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
         reply.body
     );
     assert_eq!(received(&server).await.len(), 1, "no new upstream call");
+}
+
+// ---------------------------------------------------------------------------
+// HYP-441 — an alias on the `opencode-go` preset proxies chat and logs cost
+// ---------------------------------------------------------------------------
+
+/// The Go preset has no chat-specific code path: its row is an ordinary bearer
+/// provider at `https://opencode.ai/inference/go/openai/v1`, so this asserts the
+/// **shared** proxy/usage path with the preset's row identity in place — the half
+/// of the AC that a catalogue test cannot show.
+///
+/// The stub **refuses** a request without `x-opencode-session` (`400
+/// MissingSessionID`, as the real gateway does before it looks at the key), so a
+/// row that stops carrying that header cannot pass this test again.
+#[tokio::test]
+async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"MissingSessionID","message":"missing x-opencode-session"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .and(header_exists("x-opencode-session"))
+        // Highest priority: on equal priority the first mounted mock wins, and the
+        // header-less reject mock above is path-only.
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let alias = harness
+        .create_alias(
+            &mut browser,
+            "go-flash",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(alias.status, 303, "alias create: {}", alias.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("go-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    // The upstream saw exactly one call on the Go chat path, with the pool key.
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/go/openai/v1/chat/completions");
+    assert_eq!(
+        requests[0].headers.get("authorization").unwrap(),
+        format!("Bearer {UPSTREAM_KEY}").as_str()
+    );
+    // AC-3 against the real gateway's first gate: the session header is on the
+    // wire, and it is the row's data that put it there.
+    let session = requests[0]
+        .headers
+        .get("x-opencode-session")
+        .expect("the Go row's x-opencode-session header reached the upstream");
+    assert!(!session.is_empty(), "the session id is not blank");
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.provider_name.as_deref(), Some("opencode-go"));
+    assert_eq!(row.alias.as_deref(), Some("go-flash"));
+    assert_eq!(row.upstream_model.as_deref(), Some("deepseek-v4.1-flash"));
+    assert_eq!(row.status_code, 200);
+    assert_eq!(
+        row.cost_micro_usd, COST_PER_REQUEST,
+        "cost uses the alias price"
+    );
+
+    // AC-4: the dashboard reads that row like any other provider's — by alias and
+    // by key — so the Go preset needs no reporting code of its own.
+    let usage = browser.get("/usage").await;
+    assert_eq!(usage.status, 200, "{}", usage.body);
+    // `/usage` prints alias + upstream model; the provider name is on the row we
+    // already asserted above.
+    for needle in ["go-flash", "deepseek-v4.1-flash", "0.000010"] {
+        assert!(
+            usage.body.contains(needle),
+            "/usage must show {needle}: {}",
+            usage.body
+        );
+    }
+    let dashboard = browser.get("/").await;
+    assert_eq!(dashboard.status, 200);
+    assert!(
+        dashboard.body.contains("0.000010"),
+        "the 14-day rollup carries the Go request's cost: {}",
+        dashboard.body
+    );
+}
+
+/// AC-4: a Go key the upstream rejects must surface as the upstream's own `401`
+/// with its error body — never a router `500` — and still leave one honest row.
+#[tokio::test]
+async fn a_rejected_opencode_go_key_comes_back_as_401_not_500() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_raw(
+            r#"{"error":{"message":"invalid api key","type":"authentication_error","code":"invalid_api_key"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "go-dead",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("go-dead"), Some(&key))
+        .await;
+    assert_eq!(
+        reply.status, 401,
+        "an upstream 401 is forwarded, not remapped: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("authentication_error"),
+        "the upstream error body is passed through: {}",
+        reply.body
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status_code, 401);
+    assert_eq!(rows[0].outcome, "upstream_error");
+    assert_eq!(rows[0].provider_name.as_deref(), Some("opencode-go"));
+    assert_eq!(rows[0].cost_micro_usd, 0, "a rejected call costs nothing");
+}
+
+/// HYP-441 (QA M4): the `{session}` placeholder is replaced **on the wire**, not
+/// just in a pure helper — deleting the substitution in `send_once` turns this
+/// red. One id per conversation (the first message is the stable part of a
+/// stateless OpenAI request), a different id for another conversation, and a
+/// client that sends its own header keeps it, exactly once.
+#[tokio::test]
+async fn the_session_placeholder_is_replaced_per_conversation_on_the_wire() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .and(header_exists("x-opencode-session"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "go-session",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // Same conversation, second turn: only the tail of `messages` grew.
+    let turn_1 = r#"{"model":"go-session","messages":[{"role":"user","content":"first"}]}"#;
+    let turn_2 = r#"{"model":"go-session","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}"#;
+    // A different conversation: a different opening message.
+    let other = r#"{"model":"go-session","messages":[{"role":"user","content":"different"}]}"#;
+
+    let mut sessions = Vec::new();
+    for body in [turn_1, turn_2, other] {
+        let reply = harness
+            .client()
+            .post_json("/v1/chat/completions", body, Some(&key))
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let requests = received(&server).await;
+        let last = requests.last().expect("the upstream saw the request");
+        let value = last
+            .headers
+            .get("x-opencode-session")
+            .expect("the placeholder became a header")
+            .to_str()
+            .expect("header is ASCII")
+            .to_string();
+        assert_eq!(value.len(), 32, "a 32-char hex session id: {value}");
+        assert!(
+            value.chars().all(|c| c.is_ascii_hexdigit()),
+            "hex only: {value}"
+        );
+        assert!(
+            !value.contains("{session}"),
+            "the placeholder itself must never reach the upstream: {value}"
+        );
+        sessions.push(value);
+    }
+    assert_eq!(
+        sessions[0], sessions[1],
+        "the second turn of the same conversation keeps the session"
+    );
+    assert_ne!(
+        sessions[0], sessions[2],
+        "another conversation gets another session"
+    );
+
+    // The client's own header wins, and is not duplicated by the router's.
+    let reply = harness
+        .client()
+        .post_json_as(
+            "/v1/chat/completions",
+            turn_1,
+            Some(&key),
+            Some("client-conversation-1"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let requests = received(&server).await;
+    let last = requests.last().expect("the upstream saw the request");
+    let values: Vec<&str> = last
+        .headers
+        .get_all("x-opencode-session")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec!["client-conversation-1"],
+        "one header, the client's value"
+    );
 }
