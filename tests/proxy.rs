@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use common::*;
 use llm_router::clock::FixedClock;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header_exists, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// 2026-05-01T00:00:00Z — start of a month, so `day` and `month` share a start.
@@ -1339,11 +1339,24 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
 /// provider at `https://opencode.ai/inference/go/openai/v1`, so this asserts the
 /// **shared** proxy/usage path with the preset's row identity in place — the half
 /// of the AC that a catalogue test cannot show.
+///
+/// The stub **refuses** a request without `x-opencode-session` (`400
+/// MissingSessionID`, as the real gateway does before it looks at the key), so a
+/// row that stops carrying that header cannot pass this test again.
 #[tokio::test]
 async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"MissingSessionID","message":"missing x-opencode-session"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .and(header_exists("x-opencode-session"))
         .respond_with(
             ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
         )
@@ -1389,6 +1402,13 @@ async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
         requests[0].headers.get("authorization").unwrap(),
         format!("Bearer {UPSTREAM_KEY}").as_str()
     );
+    // AC-3 against the real gateway's first gate: the session header is on the
+    // wire, and it is the row's data that put it there.
+    let session = requests[0]
+        .headers
+        .get("x-opencode-session")
+        .expect("the Go row's x-opencode-session header reached the upstream");
+    assert!(!session.is_empty(), "the session id is not blank");
 
     let rows = harness.usage_rows().await;
     assert_eq!(rows.len(), 1);

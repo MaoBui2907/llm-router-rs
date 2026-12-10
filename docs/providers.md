@@ -39,7 +39,7 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 | `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
 | `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
-| `opencode-go` | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `bearer` | `llm` | — | bảng model live (catalogue riêng, §2b) | `GET .../go/v1/models` → `cost.text` |
+| `opencode-go` | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `bearer` | `llm` | `x-opencode-session` (bắt buộc, preset tự điền — §2b) | bảng model live (catalogue riêng, §2b) | `GET .../go/v1/models` → `cost.text` |
 
 Preset `deepseek` là **mặc định** trên `/providers/new` (yêu cầu project: mặc định DeepSeek); các preset
 còn lại nằm trong cùng dropdown, không tự tạo gì. Preset cũng khai báo **capability** (`Preset.capabilities`,
@@ -91,7 +91,7 @@ chat từ `/models` và vẫn lọc theo `supported_endpoints` (§3).
 
 Gói **OpenCode Go** (opencode.ai) là upstream OpenAI-compatible như mọi provider khác: `bearer` key
 `oc_sk_…`, key pool, alias → model Go, proxy `/v1/chat/completions`, usage/cost trên dashboard. Preset chỉ
-khác các preset còn lại ở **hai** điểm dữ liệu:
+khác các preset còn lại ở **ba** điểm dữ liệu:
 
 1. **Catalogue không nằm dưới `base_url`.** Chat là `https://opencode.ai/inference/go/openai/v1`, catalogue
    là `https://opencode.ai/inference/go/v1/models` — `Preset::models_url()` ghép `/models` vào `base_url` sẽ
@@ -104,6 +104,17 @@ khác các preset còn lại ở **hai** điểm dữ liệu:
    interactions|systemone|embeddings: {base_url, …}}`. Router chỉ proxy được `/chat/completions`, nên
    `provider_models::supports_chat` giữ model có key `chat-completions` — **17/37** hôm 10/12/2026; các model
    `responses`, anthropic `messages`, gemini, `systemone` và embedding bị loại.
+
+3. **Chat plane bắt buộc header session.** `POST .../go/openai/v1/chat/completions` trả **`400
+   MissingSessionID`** *trước* khi kiểm key (đo 10/12/2026) nếu thiếu `x-opencode-session`, nên một client
+   OpenAI bình thường sẽ không bao giờ tới được auth nếu router không gửi header này. Preset khai nó bằng
+   **dữ liệu**: `Preset::default_headers = [("x-opencode-session", "{session}")]`, được seal vào
+   `provider.extra_headers_json` lúc tạo row (card enable hoặc form `/providers/new`) — proxy chỉ đọc header
+   của row, không biết slug. `{session}` là placeholder **dùng chung** mà proxy thay bằng một id ổn định theo
+   hội thoại (blake3 của message **đầu tiên** trong body, vì client OpenAI là stateless; body không phải JSON
+   thì hash cả body). Client tự gửi `x-opencode-session` thì giá trị của client thắng — router không ghi đè.
+   Đổi lại, test proxy của preset mount stub **từ chối** request thiếu header (400 như thật), nên thiếu header
+   là đỏ ngay chứ không còn "stub only".
 
 Mặt phẳng **decision** của Go (`/go/systemone/v1`) **không** thuộc preset này: một row chỉ có một `base_url`,
 router ghép `/systemone` lên đó, nên không thể phục vụ cả chat (`/go/openai/v1`) và decision

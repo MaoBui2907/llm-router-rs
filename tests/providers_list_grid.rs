@@ -1308,6 +1308,27 @@ async fn enabling_the_opencode_go_card_creates_a_bearer_row_with_a_sealed_key() 
     assert_eq!(enabled, 1);
     assert_eq!((supports_llm, supports_decision), (1, 0), "chat plane only");
 
+    // Defect 1 (HYP-441): a row born from this preset carries the session header
+    // the real Go chat plane demands before it even reads the key. It is stored
+    // sealed, like any header an admin types — the value is a placeholder for a
+    // per-conversation id, not a secret and not a constant.
+    let sealed_headers: String =
+        sqlx::query_scalar("SELECT extra_headers_json FROM provider WHERE id = ?1")
+            .bind(id)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+    let sealed: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&sealed_headers).unwrap();
+    let session = sealed
+        .get("x-opencode-session")
+        .expect("the Go row carries x-opencode-session");
+    assert!(session.starts_with("v1:"), "sealed at rest: {session}");
+    assert!(
+        !sealed_headers.contains("{session}"),
+        "the placeholder is not stored in the clear: {sealed_headers}"
+    );
+
     // Paste the key the way the operator does, then read the pool back.
     let csrf = browser.csrf(&format!("/providers/{id}")).await;
     let reply = browser

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use sse_upstream::{SsePlan, SseUpstream};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PRICE_IN: i64 = 200_000; // 0.2 USD / 1M uncached input tokens
@@ -580,13 +580,23 @@ async fn usage_with_cached_tokens_is_charged_per_section_7_1() {
 /// `opencode-go` has no streaming code of its own: its row is an ordinary bearer
 /// provider, so the only thing worth pinning is that the shared path still holds
 /// when the chat base URL is `/go/openai/v1` and the usage row keeps the Go
-/// identity (provider, alias, `stream = 1`).
+/// identity (provider, alias, `stream = 1`). The stub rejects a request without
+/// `x-opencode-session`, like the real gateway's `400 MissingSessionID` gate.
 #[tokio::test]
 async fn an_opencode_go_alias_streams_byte_identical_frames_and_logs_the_usage_row() {
     let body: Vec<u8> = fixture_events().concat();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/go/openai/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"type":"error","error":{"type":"MissingSessionID","message":"missing x-opencode-session"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .and(header_exists("x-opencode-session"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "text/event-stream"))
         .mount(&server)
         .await;

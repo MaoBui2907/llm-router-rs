@@ -501,6 +501,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn payload() -> Value {
         serde_json::json!({
@@ -749,5 +750,41 @@ mod tests {
             vec!["iceman-contributor-free", "beam-contributor"],
             "free is decided by cost 0/0, per the catalogue"
         );
+    }
+
+    /// HYP-441 minor: a model that publishes **both** shapes — an `api` object
+    /// and a `supported_endpoints` list — is judged by `api`, because that is the
+    /// per-family wiring the gateway actually routes on. Pinned so a future
+    /// catalogue carrying `api` for another reason cannot silently drop chat
+    /// models without a red test.
+    #[test]
+    fn a_model_publishing_api_and_supported_endpoints_is_judged_by_api() {
+        let via_api_off = json!({
+            "id": "responses-only",
+            "api": {"responses": {"base_url": "https://example.test/responses"}},
+            "supported_endpoints": ["/chat/completions"]
+        });
+        assert!(
+            !supports_chat(&via_api_off),
+            "api wins: no chat-completions family, so no chat"
+        );
+
+        let via_api_on = json!({
+            "id": "both",
+            "api": {"chat-completions": {"base_url": "https://example.test/chat"}},
+            "supported_endpoints": ["/messages"]
+        });
+        assert!(supports_chat(&via_api_on), "api wins the other way too");
+
+        // No `api`: the list decides, and a missing list keeps the model.
+        assert!(supports_chat(&json!({
+            "id": "openrouter-style",
+            "supported_endpoints": ["/chat/completions"]
+        })));
+        assert!(!supports_chat(&json!({
+            "id": "messages-only",
+            "supported_endpoints": ["/messages"]
+        })));
+        assert!(supports_chat(&json!({"id": "bare"})));
     }
 }
