@@ -726,13 +726,13 @@ async fn an_unsupported_provider_states_its_reason_in_the_dialog_fragment() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
-    // `commandcode` is session-only: the adapter never calls upstream, so this
-    // test needs no stub and no network.
+    // An upstream with no adapter at all: nothing is called, so this test needs
+    // no stub and no network.
     let id = harness
         .create_provider(
             &mut browser,
-            "commandcode",
-            "https://api.commandcode.ai/v1",
+            "custom-upstream",
+            "http://127.0.0.1:9/v1",
             UPSTREAM_KEY,
         )
         .await;
@@ -894,13 +894,13 @@ async fn the_dialog_never_anchors_on_a_class_the_quota_fragment_is_losing() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
-    // `commandcode` is session-only: the adapter answers without calling
-    // upstream, so this guard needs no stub and no network.
+    // An upstream with no adapter: it answers without calling upstream, so this
+    // guard needs no stub and no network.
     let id = harness
         .create_provider(
             &mut browser,
-            "commandcode",
-            "https://api.commandcode.ai/v1",
+            "custom-upstream",
+            "http://127.0.0.1:9/v1",
             UPSTREAM_KEY,
         )
         .await;

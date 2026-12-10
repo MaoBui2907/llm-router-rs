@@ -48,7 +48,9 @@ impl QuotaAdapter for Adapter {
         base_url: &str,
         prior: &[serde_json::Value],
     ) -> Result<Option<String>, String> {
-        let Some(whoami) = prior.first() else { return Ok(None) };
+        let Some(whoami) = prior.first() else {
+            return Ok(None);
+        };
         let path = match prior.len() {
             1 => "/alpha/billing/credits",
             2 => "/alpha/billing/subscriptions",
@@ -94,12 +96,15 @@ impl QuotaAdapter for Adapter {
                 continue;
             };
             // Cả `used` lẫn `cap` vắng ⇒ window không có số liệu, không bịa 0/0.
-            let (Some(used), Some(cap)) = (number_of(window.get("used")), number_of(window.get("cap")))
+            let (Some(used), Some(cap)) =
+                (number_of(window.get("used")), number_of(window.get("cap")))
             else {
                 continue;
             };
-            let mut metric =
-                QuotaMetric::new(label, format!("{}/{}", format_amount(used), format_amount(cap)));
+            let mut metric = QuotaMetric::new(
+                label,
+                format!("{}/{}", format_amount(used), format_amount(cap)),
+            );
             if let Some(reset) = window.get("resetAt").and_then(text_of) {
                 metric = metric.with_reset(reset);
             }
@@ -172,7 +177,10 @@ mod tests {
         );
         let whoami = serde_json::json!({"org": {"id": "o"}});
         let third = Adapter
-            .follow_up("https://api.example.test/v1", &[whoami.clone(), credits_fixture()])
+            .follow_up(
+                "https://api.example.test/v1",
+                &[whoami.clone(), credits_fixture()],
+            )
             .unwrap()
             .expect("a third call");
         assert_eq!(
@@ -194,7 +202,10 @@ mod tests {
     #[test]
     fn a_body_without_org_id_is_an_error_not_a_guess() {
         assert!(Adapter
-            .follow_up("https://api.example.test/v1", &[serde_json::json!({"org": {}})])
+            .follow_up(
+                "https://api.example.test/v1",
+                &[serde_json::json!({"org": {}})]
+            )
             .is_err());
     }
 
@@ -241,7 +252,10 @@ mod tests {
     #[test]
     fn a_body_without_credits_is_an_error_not_a_fake_zero() {
         assert!(Adapter
-            .parse_all(&[serde_json::json!({}), serde_json::json!({"unexpected": true})])
+            .parse_all(&[
+                serde_json::json!({}),
+                serde_json::json!({"unexpected": true})
+            ])
             .is_err());
         assert!(Adapter.parse_all(&[]).is_err());
     }

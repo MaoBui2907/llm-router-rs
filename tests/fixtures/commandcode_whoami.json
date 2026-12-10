@@ -1,0 +1,9 @@
+{
+  "org": {
+    "id": "org_fixture_0001",
+    "name": "fixture org"
+  },
+  "user": {
+    "id": "user_fixture_0001"
+  }
+}

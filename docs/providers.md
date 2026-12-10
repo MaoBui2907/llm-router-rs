@@ -359,7 +359,7 @@ cách đọc body + mức bằng chứng; phần gọi mạng, timeout, cache v�
 | --- | --- | --- | --- | --- | --- |
 | `balance` | DeepSeek | `GET {origin}/user/balance` (gốc host, **không** nằm dưới `/v1`) | bearer | verified against docs | `is_available`, `total_balance` / `granted_balance` / `topped_up_balance` theo `currency` |
 | `key-usage` | OpenRouter | `GET {base_url}/key` | bearer | verified against docs | `usage`, `limit`, `limit_remaining` (fallback `effective_budget`), `limit_reset` / `resets_at`, `is_free_tier` |
-| `session-only` | Command Code | **không gọi** | — | verified against real service | `unsupported` + lý do |
+| `alpha-billing` | Command Code | 3 call tuần tự trên **gốc host**: `GET {origin}/alpha/whoami?limits=1` → `org.id`, rồi `GET {origin}/alpha/billing/credits?orgId=` và `GET {origin}/alpha/billing/subscriptions?orgId=` | bearer | route probe **verified against real service**; body **stub only** | `credits.monthlyCredits` / `purchasedCredits` / `freeCredits`; `windowLimits.fiveHour` / `weekly` → `used/cap` + `resetAt`; `data.planId` (nhãn), `data.currentPeriodEnd` |
 
 Ghi chú từng quyết định:
 
@@ -369,12 +369,18 @@ Ghi chú từng quyết định:
   phải key inference mà router lưu ⇒ **không dùng**. `GET /api/v1/key` mô tả chính key đang
   dùng (usage / limit / còn lại / kỳ reset) và đo được là có thật (key rác → 401, path lạ →
   404). `limit` vắng hoặc `null` ⇒ hiển thị "không giới hạn", **không** bịa số 0.
-- **Command Code** — tài liệu provider chỉ liệt kê 5 endpoint (`chat/completions`, `responses`,
-  `messages`, `models`, `systemone`), **không có** endpoint quota. `GET /internal/usage` có
-  thật nhưng nằm sau **phiên đăng nhập**: không header → 401 `You're logged out`, và cả
-  `Authorization: Bearer` lẫn `x-api-key` đều 401. Số liệu window 5 giờ / tuần / tháng chỉ xem
-  được qua Studio hoặc lệnh `/usage` của CLI ⇒ adapter **không gọi upstream** và trả
-  `unsupported`. Không dựng số liệu từ nguồn khác.
+- **Command Code** — sửa lại kết luận của HYP-434 (kết luận đó đo đúng **một** endpoint, sai
+  cho provider): `GET /internal/usage` nằm sau phiên đăng nhập (`You're logged out`), nhưng
+  namespace `/alpha/` đọc được **bằng API key**. Ba path `/alpha/whoami?limits=1`,
+  `/alpha/billing/credits`, `/alpha/billing/subscriptions` đo trên host thật ngày 10/12/2026:
+  không key → `401 Invalid 'Authorization' header or token.`; path lạ → `404` ⇒ **route tồn
+  tại và chặn bằng auth header** (mức bằng chứng: route probe verified against real service).
+  Shape body 2xx lấy từ handler `usage` của 9Router (MIT) + fixture trong
+  `tests/fixtures/commandcode_*.json` ⇒ mức bằng chứng của **body** là **stub only**, chưa ai
+  đọc bằng key thật. Vì vậy: `planId` chỉ hiển thị làm nhãn, **không** có bảng plan → cap
+  hard-code; cap chỉ lấy từ `windowLimits` do upstream tự khai, field vắng thì không hiện metric
+  đó (không suy ra 0). Call 2 và 3 dùng `orgId` của call 1; thiếu `org.id` ⇒ `error`, không gọi
+  tiếp.
 - Upstream chưa có adapter ⇒ `unsupported` (adapter `none`), không phải lỗi.
 
 **Bất biến an toàn.** Plaintext key chỉ là biến cục bộ của đúng một request và chỉ dùng làm
@@ -382,12 +388,14 @@ Ghi chú từng quyết định:
 nhãn/giá trị/thời điểm reset; key được gọi bằng label + 4 ký tự cuối. Thông báo lỗi chỉ chứa
 mã trạng thái hoặc câu chữ của ta — **không** ghép body upstream.
 
-**Vận hành.** Timeout 8 s cho mỗi call; cache trong bộ nhớ 30 s theo `provider_uid|key_uid`
-(không chứa secret) nên bấm dialog nhiều lần không gọi upstream liên tục.
+**Vận hành.** Timeout **8 s cho cả chuỗi call** của một lần đọc (ba call không phải 3 × 8 s:
+budget chia dần theo `deadline`, xem `read_chain`); cache trong bộ nhớ 30 s theo
+`provider_uid|key_uid` (không chứa secret) nên bấm dialog nhiều lần không gọi upstream liên tục.
 
 **Thêm upstream mới** = thêm một file adapter trong `src/admin/provider_quota/` + một dòng
-trong `quota_adapter_for` (`src/admin/providers.rs`). Fragment **không** branch theo tên
-provider.
+trong `quota_adapter_for` (`src/admin/providers.rs`). Upstream cần nhiều call tuần tự thì khai
+báo thêm `follow_up()` (URL call kế tiếp, dựng từ body trước) và `parse_all()`; `fetch` chạy
+chuỗi trong một budget chung. Fragment **không** branch theo tên provider.
 
 **Ngoài phạm vi.** Ngưỡng cảnh báo, lịch sử quota, billing, và việc gọi upstream bằng
 management key / phiên đăng nhập.
