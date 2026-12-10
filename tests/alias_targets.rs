@@ -1292,3 +1292,93 @@ async fn reordering_works_even_when_priorities_tie() {
         after_up.iter().map(|t| t.priority).collect::<Vec<_>>()
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-443 — a target may not *move* onto a model the provider has not activated
+// ---------------------------------------------------------------------------
+
+/// The `update_target` gate (`model_gate_error` in `src/admin/models.rs`,
+/// `POST /models/{id}/targets/{tid}`): a target may keep the pair it already
+/// stores, but a **new** pair must be active — editing is not a back door around
+/// the create gate.
+///
+/// **Mutation check** (tiêu chí Done): xoá block `model_gate_error` trong
+/// `update_target` thì test này đỏ ở `assert_eq!(reply.status, 400)`
+/// (303 = target đã bị trỏ sang model không active).
+#[tokio::test]
+async fn a_target_cannot_move_onto_a_model_the_provider_has_not_activated() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+    let targets = live_targets(&harness, alias_id).await;
+    assert_eq!(targets.len(), 1, "the alias starts with one target");
+
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets/{}", targets[0].id),
+            &[
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "550000"),
+                ("price_out", "2200000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 400,
+        "moving a target onto an inactive model must be refused: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("deepseek-reasoner") && reply.body.contains("chưa được active"),
+        "the 400 names the refused model and why: {}",
+        reply.body
+    );
+    let after = live_targets(&harness, alias_id).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(
+        after[0].upstream_model, "deepseek-chat",
+        "the model did not move"
+    );
+    assert_eq!(after[0].price_in, 200_000, "nothing was written");
+
+    // The active model is still accepted on the same row, so the gate is scoped
+    // to the pair rather than to editing at all.
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets/{}", targets[0].id),
+            &[
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-chat"),
+                ("price_in", "550000"),
+                ("price_out", "2200000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    assert_eq!(live_targets(&harness, alias_id).await[0].price_in, 550_000);
+}
