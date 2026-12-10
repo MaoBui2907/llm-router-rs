@@ -3227,9 +3227,21 @@ struct ActiveModelFormState {
     display_name: String,
     upstream_model: String,
     error: String,
-    /// `false` ⇒ upstream không trả được `/models`: form chuyển sang nhập tay.
+    /// `false` ⇒ không có dropdown dùng được: form chuyển sang nhập tay.
     catalogue_ok: bool,
     catalogue_detail: String,
+    catalogue_notice: String,
+    catalogue_hint: String,
+    options: Vec<ActiveModelOption>,
+}
+
+/// Kết quả dựng dropdown: `usable` chọn nhánh template, ba chuỗi còn lại là để
+/// nói rõ cho operator vì sao (QA HYP-431 D1: 200 mà rỗng cũng không được kẹt).
+struct ActiveModelCatalogue {
+    usable: bool,
+    detail: String,
+    notice: String,
+    hint: String,
     options: Vec<ActiveModelOption>,
 }
 
@@ -3254,6 +3266,8 @@ struct ActiveModelsTemplate {
     form_upstream_model: String,
     form_catalogue_ok: bool,
     form_catalogue_detail: String,
+    form_catalogue_notice: String,
+    form_catalogue_hint: String,
     form_options: Vec<ActiveModelOption>,
 }
 
@@ -3285,20 +3299,22 @@ fn active_model_error_message(err: &crate::admin::provider_active_models::ModelE
 /// Quyết định kỹ thuật của T2: **không** dựng bảng model thứ hai trong DB. Đổi
 /// lại, provider không trả được `/models` thì dropdown rỗng — khi đó form phải
 /// nói rõ lý do và cho nhập tay `upstream_model`.
+///
+/// QA HYP-431 (D1): "không trả được" **không** chỉ là non-2xx. Upstream trả
+/// `200 {"data": []}` — hoặc chỉ có model không dùng được cho chat (bị
+/// `supports_chat` loại) — thì `outcome` vẫn là `Ok` nhưng dropdown rỗng, và
+/// `<select required>` không có option nào chọn được là **ngõ cụt**. Vì vậy
+/// `usable` là `fetch ok && !options.is_empty()`; cả hai nhánh đều dẫn tới ô
+/// nhập tay, chỉ khác câu giải thích.
 async fn active_model_options(
     state: &AppState,
     row: &ProviderRow,
     active: &[crate::admin::provider_active_models::ProviderModel],
     selected: &str,
-) -> (bool, String, Vec<ActiveModelOption>) {
+) -> ActiveModelCatalogue {
     let report = fetch_models(state, row, false).await;
-    let ok = matches!(report.outcome, ProbeOutcome::Ok);
-    let detail = if ok {
-        report.detail.clone()
-    } else {
-        format!("{} · {}", report.outcome.as_str(), report.detail)
-    };
-    let options = report
+    let fetched = matches!(report.outcome, ProbeOutcome::Ok);
+    let options: Vec<ActiveModelOption> = report
         .catalogue
         .all
         .iter()
@@ -3309,7 +3325,39 @@ async fn active_model_options(
             selected: info.id == selected,
         })
         .collect();
-    (ok, detail, options)
+
+    if !fetched {
+        return ActiveModelCatalogue {
+            usable: false,
+            detail: format!("{} · {}", report.outcome.as_str(), report.detail),
+            notice: "Provider không trả được danh sách model — nhập tay id model upstream bên dưới."
+                .to_string(),
+            hint: "Kiểm tra key/base URL của provider rồi thử lại; model nhập tay vẫn được lưu như bình thường."
+                .to_string(),
+            options,
+        };
+    }
+    if options.is_empty() {
+        return ActiveModelCatalogue {
+            usable: false,
+            detail: format!(
+                "GET {}/models trả 200 nhưng 0 model chat dùng được",
+                row.base_url
+            ),
+            notice: "Provider trả về danh sách model rỗng — nhập tay id model upstream bên dưới."
+                .to_string(),
+            hint: "Upstream trả lời bình thường nhưng không có model nào dùng được cho chat; model nhập tay vẫn được lưu như bình thường."
+                .to_string(),
+            options,
+        };
+    }
+    ActiveModelCatalogue {
+        usable: true,
+        detail: report.detail.clone(),
+        notice: String::new(),
+        hint: String::new(),
+        options,
+    }
 }
 
 /// Một dòng option: id là thứ gửi upstream, phần còn lại là ngữ cảnh để chọn.
@@ -3352,8 +3400,17 @@ async fn active_models_answer(
             enabled: m.enabled(),
         })
         .collect();
-    let (form_open, form_error, form_display_name, form_upstream_model, ok, detail, options) =
-        match form {
+    let (
+        form_open,
+        form_error,
+        form_display_name,
+        form_upstream_model,
+        ok,
+        detail,
+        cat_notice,
+        cat_hint,
+        options,
+    ) = match form {
             Some(form) => (
                 true,
                 form.error,
@@ -3361,6 +3418,8 @@ async fn active_models_answer(
                 form.upstream_model,
                 form.catalogue_ok,
                 form.catalogue_detail,
+                form.catalogue_notice,
+                form.catalogue_hint,
                 form.options,
             ),
             None => (
@@ -3369,6 +3428,8 @@ async fn active_models_answer(
                 String::new(),
                 String::new(),
                 false,
+                String::new(),
+                String::new(),
                 String::new(),
                 Vec::new(),
             ),
@@ -3388,6 +3449,8 @@ async fn active_models_answer(
         form_upstream_model,
         form_catalogue_ok: ok,
         form_catalogue_detail: detail,
+        form_catalogue_notice: cat_notice,
+        form_catalogue_hint: cat_hint,
         form_options: options,
     };
     // Luôn 200: htmx không swap câu trả lời khác 2xx, nên lỗi đi trong chính
@@ -3413,15 +3476,16 @@ async fn active_models_dialog(
     let form = if want_form {
         let active =
             crate::admin::provider_active_models::list_models(&state, row.id, false).await?;
-        let (catalogue_ok, catalogue_detail, options) =
-            active_model_options(&state, &row, &active, "").await;
+        let catalogue = active_model_options(&state, &row, &active, "").await;
         Some(ActiveModelFormState {
             display_name: String::new(),
             upstream_model: String::new(),
             error: String::new(),
-            catalogue_ok,
-            catalogue_detail,
-            options,
+            catalogue_ok: catalogue.usable,
+            catalogue_detail: catalogue.detail,
+            catalogue_notice: catalogue.notice,
+            catalogue_hint: catalogue.hint,
+            options: catalogue.options,
         })
     } else {
         None
@@ -3475,8 +3539,7 @@ async fn active_models_add_failed(
     message: String,
 ) -> Result<Response, AdminError> {
     let active = crate::admin::provider_active_models::list_models(state, row.id, false).await?;
-    let (catalogue_ok, catalogue_detail, options) =
-        active_model_options(state, row, &active, form.upstream_model.trim()).await;
+    let catalogue = active_model_options(state, row, &active, form.upstream_model.trim()).await;
     active_models_answer(
         state,
         session,
@@ -3487,9 +3550,11 @@ async fn active_models_add_failed(
             display_name: form.display_name.clone(),
             upstream_model: form.upstream_model.clone(),
             error: message,
-            catalogue_ok,
-            catalogue_detail,
-            options,
+            catalogue_ok: catalogue.usable,
+            catalogue_detail: catalogue.detail,
+            catalogue_notice: catalogue.notice,
+            catalogue_hint: catalogue.hint,
+            options: catalogue.options,
         }),
     )
     .await

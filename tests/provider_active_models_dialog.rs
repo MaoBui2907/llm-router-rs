@@ -70,6 +70,38 @@ async fn provider_without_catalogue(
     (id, server)
 }
 
+/// Upstream trả **200** nhưng catalogue không dùng được — `data: []`, hoặc chỉ
+/// có model không nói `/chat/completions` (bị `supports_chat` loại). Đây là
+/// defect D1 của QA HYP-431: `outcome` vẫn là `Ok` nên trước đây form vẫn vẽ
+/// `<select required>` rỗng và admin bị kẹt.
+async fn provider_with_unusable_catalogue(
+    harness: &Harness,
+    browser: &mut Browser,
+    name: &str,
+    body: &str,
+) -> (i64, MockServer) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body.to_string()))
+        .mount(&server)
+        .await;
+    let id = harness
+        .create_provider(browser, name, &format!("{}/v1", server.uri()), UPSTREAM_KEY)
+        .await;
+    (id, server)
+}
+
+const EMPTY_CATALOGUE: &str = r#"{"object": "list", "data": []}"#;
+
+const ONLY_NON_CHAT_CATALOGUE: &str = r#"{
+  "object": "list",
+  "data": [
+    {"id": "anthropic/claude", "name": "Claude", "supported_endpoints": ["/messages"],
+     "pricing": {"prompt": "0", "completion": "0"}}
+  ]
+}"#;
+
 fn dialog_path(id: i64) -> String {
     format!("/providers/{id}/active-models/dialog")
 }
@@ -331,6 +363,62 @@ async fn a_provider_that_cannot_serve_models_falls_back_to_manual_input() {
     assert_eq!(added.status, 200, "{}", added.body);
     assert!(added.body.contains("Chat nhập tay"));
     assert_eq!(live_rows(&harness, id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_200_with_no_usable_model_also_falls_back_to_manual_input() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    for (name, payload) in [
+        ("empty-list", EMPTY_CATALOGUE),
+        ("only-non-chat", ONLY_NON_CHAT_CATALOGUE),
+    ] {
+        let (id, _server) =
+            provider_with_unusable_catalogue(&harness, &mut browser, name, payload).await;
+
+        let form = open_form(&mut browser, id).await;
+        assert_eq!(form.status, 200, "{}", form.body);
+        // Không `<select required>` rỗng (ngõ cụt), mà là thông báo + ô nhập tay.
+        assert!(
+            !form.body.contains("<select"),
+            "{name}: dropdown rỗng là ngõ cụt — {}",
+            form.body
+        );
+        assert!(
+            form.body.contains("id=\"active_model_upstream_manual\""),
+            "{name}: thiếu ô nhập tay — {}",
+            form.body
+        );
+        assert!(
+            form.body.contains("danh sách model rỗng"),
+            "{name}: thiếu thông báo rõ — {}",
+            form.body
+        );
+        assert!(
+            form.body.contains("0 model chat dùng được"),
+            "{name}: thiếu lý do — {}",
+            form.body
+        );
+
+        // Add hỏng (tên hiển thị rỗng) phải trả lại form **kèm** ô nhập tay, không
+        // quay về dropdown rỗng (QA D1: POST trả 200 + lỗi mà vẫn không có đường
+        // nhập tay là ngõ cụt).
+        let failed = add(&mut browser, id, "   ", "deepseek-chat-2").await;
+        assert_eq!(failed.status, 200, "{}", failed.body);
+        assert!(
+            failed.body.contains("id=\"active_model_upstream_manual\""),
+            "{name}: sau lỗi vẫn phải còn ô nhập tay — {}",
+            failed.body
+        );
+        assert!(!failed.body.contains("<select"), "{name}");
+        assert!(live_rows(&harness, id).await.is_empty(), "{name}");
+
+        // Và nhập tay vẫn lưu được — admin không bị kẹt.
+        let added = add(&mut browser, id, "Chat nhập tay", "deepseek-chat").await;
+        assert_eq!(added.status, 200, "{}", added.body);
+        assert_eq!(live_rows(&harness, id).await.len(), 1, "{name}");
+    }
 }
 
 #[tokio::test]

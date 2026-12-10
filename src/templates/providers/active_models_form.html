@@ -5,10 +5,11 @@
     trường `form_*`) — không có struct riêng, không render độc lập.
 
     Dropdown lấy từ `GET {base_url}/models` của upstream (catalogue sẵn có của
-    HYP-400), **không** tạo bảng model thứ hai trong DB. Khi upstream không trả
-    được `/models` (timeout / 401 / không tới được), dropdown rỗng và form
-    chuyển sang **nhập tay** `upstream_model` kèm thông báo rõ — admin không bị
-    kẹt (AC bắt buộc của T2).
+    HYP-400), **không** tạo bảng model thứ hai trong DB. Khi không có dropdown
+    dùng được — upstream không trả được `/models` (timeout / 401 / không tới
+    được) **hoặc** trả 200 mà rỗng / chỉ có model không dùng được cho chat
+    (QA HYP-431 D1) — form chuyển sang **nhập tay** `upstream_model` kèm thông
+    báo rõ: admin không bao giờ bị kẹt (AC bắt buộc của T2).
 
     Không có secret trong markup: chỉ id/tên model, ngữ cảnh và giá do upstream
     công bố.
@@ -48,10 +49,9 @@
             </div>
           </div>
         {% else %}
-          {% call ui::alert("warning", "Provider không trả được danh sách model — nhập tay id model upstream bên dưới.") %}
+          {% call ui::alert("warning", form_catalogue_notice) %}
           <p class="small text-body-secondary mb-0">
-            Lý do: <code>{{ form_catalogue_detail }}</code>. Kiểm tra key/base URL của provider rồi thử lại;
-            model nhập tay vẫn được lưu như bình thường.
+            Lý do: <code>{{ form_catalogue_detail }}</code>. {{ form_catalogue_hint }}
           </p>
           <div>
             <label class="form-label" for="active_model_upstream_manual">Model upstream (nhập tay)</label>
