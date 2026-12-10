@@ -171,28 +171,92 @@ async fn the_dialog_is_a_fragment_and_is_empty_before_anything_is_added() {
 }
 
 #[tokio::test]
-async fn the_provider_dialog_offers_the_models_button_only_when_configured() {
+async fn both_models_dialogs_use_the_modal_shell_and_the_form_sits_in_the_body() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
 
-    let configured = browser.get(&format!("/providers/dialog?id={id}")).await;
-    assert_eq!(configured.status, 200, "{}", configured.body);
-    assert!(configured
-        .body
-        .contains(&format!("hx-get=\"/providers/{id}/active-models/dialog\"")));
-    assert!(configured
-        .body
-        .contains("hx-target=\"#provider-models-dialog\""));
-    // Chỗ đứng rỗng + đóng: vô hình cho tới khi htmx swap fragment vào.
-    assert!(configured.body.contains(
-        "<dialog id=\"provider-models-dialog\" class=\"provider-dialog border-0 p-0\"></dialog>"
-    ));
+    // HYP-444 (AC-3): khung Bootstrap tiêu chuẩn, và dialog phủ viewport để
+    // `.modal-dialog` tự căn giữa + chặn `--bs-modal-width`. `border-0 p-0`
+    // trần (không có `w-100 m-0`) chính là kiểu đã làm mất khoảng cách ngoài.
+    let list = browser.get("/providers").await.body;
+    assert!(
+        list.contains("class=\"provider-dialog w-100 m-0 p-0 border-0\""),
+        "outer box: {}",
+        list
+    );
+    assert!(!list.contains("provider-dialog border-0 p-0\""));
+    let order = |needle: &str| list.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(order("<div class=\"modal-dialog\">") < order("<div class=\"modal-content\">"));
+    assert!(order("<div class=\"modal-content\">") < order("<div class=\"modal-header\">"));
+    assert!(order("<div class=\"modal-header\">") < order("<div class=\"modal-body"));
+    assert!(order("<div class=\"modal-body") < order("<div class=\"modal-footer\">"));
+    // Add đi vào footer, không nằm lẫn trong body.
+    let footer = &list[order("<div class=\"modal-footer\">")..];
+    assert!(footer.contains("data-focus-id=\"active-model-add\""), "{footer}");
 
-    // Preset chưa cấu hình: chưa có row thì chưa có model nào để active.
-    let unconfigured = browser.get("/providers/dialog?preset=ollama").await;
-    assert_eq!(unconfigured.status, 200);
-    assert!(!unconfigured.body.contains("active-models/dialog"));
+    // Form Add: `<form>` **trong** `.modal-body`, nút submit ở `.modal-footer`
+    // (ghép bằng thuộc tính `form=`, không phải bằng cách nhét nút vào body).
+    let form = open_form(&mut browser, id).await;
+    assert!(
+        form.body
+            .contains("class=\"provider-dialog w-100 m-0 p-0 border-0\""),
+        "outer box: {}",
+        form.body
+    );
+    assert!(!form.body.contains("<form class=\"modal-body"));
+    let body_at = form
+        .body
+        .find("<div class=\"modal-body\">")
+        .expect("modal body");
+    let form_at = form
+        .body
+        .find("<form id=\"provider-model-add-form\"")
+        .expect("form");
+    assert!(body_at < form_at, "form nằm trong .modal-body: {}", form.body);
+    let footer = form
+        .body
+        .split("<div class=\"modal-footer\">")
+        .nth(1)
+        .expect("modal footer");
+    assert!(
+        footer.contains("form=\"provider-model-add-form\""),
+        "submit ở footer, ghép vào form bằng `form=`: {footer}"
+    );
+    assert!(footer.contains("data-close-dialog"), "nút Huỷ ở footer: {footer}");
+}
+
+/// Chỗ đứng rỗng của dialog Models ở trang `/providers`: một mount cho mọi card
+/// (HYP-444), để bấm Models trên card không cần mở dialog cấu hình trước.
+#[tokio::test]
+async fn the_providers_page_mounts_the_models_dialog_once() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
+
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body
+            .matches("<dialog id=\"provider-models-dialog\"")
+            .count(),
+        1,
+        "one mount for every card: {}",
+        page.body
+    );
+    // Mount rỗng: nội dung đến bằng htmx, không phải render sẵn.
+    assert!(page.body.contains(
+        "<dialog id=\"provider-models-dialog\" class=\"provider-dialog\""
+    ));
+    // Không lồng trong `#provider-dialog-body` — `<dialog>` trong `<dialog>` đang
+    // đóng là `display: none`, `showModal()` trên nó sẽ không vẽ gì.
+    let body_start = page.body.find("id=\"provider-dialog-body\"").unwrap();
+    let body_end = page.body[body_start..].find("</dialog>").unwrap() + body_start;
+    assert!(!page.body[body_start..body_end].contains("provider-models-dialog"));
+
+    // Nút trên card trỏ đúng fragment, và fragment trả về chính mount đó.
+    let dialog = open(&mut browser, id).await;
+    assert!(dialog.body.contains("id=\"provider-models-dialog\""));
 }
 
 #[tokio::test]

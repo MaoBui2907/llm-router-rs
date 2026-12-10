@@ -1358,6 +1358,10 @@ pub struct ProviderCard {
     /// (`providers/quota.html`). Empty for a card that has no row yet — there is
     /// no credential to read quota with before the provider exists.
     pub quota_url: String,
+    /// HYP-444: GET that renders this provider's active-model fragment
+    /// (`providers/active_models.html`). Empty for a card with no row yet — with
+    /// no provider there is no model list to manage.
+    pub models_url: String,
     /// The no-JavaScript destination of the whole-card link.
     pub fallback_url: String,
     /// What the switch posts: the row toggle for a configured preset, the
@@ -1434,6 +1438,12 @@ impl ProviderCard {
     /// Whether this card has somewhere to read quota from (HYP-434).
     pub fn has_quota(&self) -> bool {
         !self.quota_url.is_empty()
+    }
+
+    /// Whether this card can open the active-model dialog (HYP-444). A card with
+    /// no row renders a disabled button instead, so no request can 404.
+    pub fn has_models(&self) -> bool {
+        !self.models_url.is_empty()
     }
 }
 
@@ -1525,6 +1535,9 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             quota_url: row
                 .map(|row| format!("/providers/{}/quota", row.id))
                 .unwrap_or_default(),
+            models_url: row
+                .map(|row| format!("/providers/{}/active-models/dialog", row.id))
+                .unwrap_or_default(),
             fallback_url: match row {
                 Some(row) => format!("/providers/{}", row.id),
                 None => format!("/providers/new?preset={}", preset.slug),
@@ -1555,6 +1568,7 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
             updated_display: row.updated_display(),
             dialog_url: format!("/providers/dialog?id={}", row.id),
             quota_url: format!("/providers/{}/quota", row.id),
+            models_url: format!("/providers/{}/active-models/dialog", row.id),
             fallback_url: format!("/providers/{}", row.id),
             toggle_action: format!("/providers/{}/toggle", row.id),
         });

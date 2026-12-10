@@ -1224,12 +1224,100 @@ async fn every_card_has_one_quota_button_that_opens_the_page_dialog() {
     );
 }
 
+/// AC-1/AC-2 (HYP-444): the Models entry point is a **card** button, in the same
+/// row as Cấu hình + Quota, and the configuration dialog no longer carries it.
+///
+/// A preset card with no row yet has no model list to ask about, so it renders a
+/// disabled button instead of an `hx-get` that could only 404.
+#[tokio::test]
+async fn the_models_button_lives_on_the_card_and_not_in_the_config_dialog() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Chưa cấu hình: nút vẫn có (cùng hàng Cấu hình/Quota) nhưng vô hiệu — không
+    // có row thì không có model nào để active, và không được bắn request 404.
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        page.body.matches("data-focus-id=\"models-").count(),
+        5,
+        "one Models button per preset card: {}",
+        page.body
+    );
+    for slug in ["deepseek", "openrouter", "commandcode", "ollama", "verathos"] {
+        let card = card_block(&page.body, slug);
+        assert!(
+            card.contains(&format!("data-focus-id=\"models-{slug}\"")),
+            "focus follows the button through a grid swap ({slug}): {card}"
+        );
+        assert!(card.contains(">Models</button>"), "cùng cỡ btn-sm như Cấu hình/Quota ({slug}): {card}");
+        assert!(
+            !card.contains("active-models/dialog"),
+            "a card with no row must not carry the request ({slug}): {card}"
+        );
+        assert!(
+            card.contains("disabled"),
+            "it is disabled, not a 404 ({slug}): {card}"
+        );
+    }
+
+    // Card đã cấu hình: mở thẳng fragment Models vào mount cấp trang, không qua
+    // dialog cấu hình (HYP-444), và vẫn đúng một mount cho cả trang.
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "sk-or-v1-FIXTURE-models-card-6c1f",
+        )
+        .await;
+    let page = browser.get("/providers").await;
+    let card = card_block(&page.body, "openrouter");
+    assert!(
+        card.contains(&format!("hx-get=\"/providers/{id}/active-models/dialog\"")),
+        "the card fetches the Models fragment: {card}"
+    );
+    assert!(
+        card.contains("hx-target=\"#provider-models-dialog\""),
+        "into the page's Models mount: {card}"
+    );
+    assert!(
+        card.contains("hx-swap=\"outerHTML\""),
+        "the fragment replaces the mount, it is not its body: {card}"
+    );
+    assert!(
+        !card.contains("data-open-models"),
+        "no leftover hook from the dialog button: {card}"
+    );
+    assert_eq!(
+        page.body.matches("<dialog id=\"provider-models-dialog\"").count(),
+        1,
+        "one Models mount for every card: {}",
+        page.body
+    );
+
+    // AC-2: nút không còn trong dialog cấu hình, và dialog đó không còn mount con.
+    let dialog = browser.get(&format!("/providers/dialog?id={id}")).await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        !dialog.body.contains("active-models/dialog"),
+        "the Models button is gone from the config dialog: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("provider-models-dialog"),
+        "and so is its nested mount: {}",
+        dialog.body
+    );
+}
+
 /// The behaviour of that button lives in `app.js`, never in the markup
 /// (HYP-417: zero inline handlers). This pins the two halves that are easy to
 /// lose in a refactor — the unconfigured answer and the dialog-level status
 /// derived from the key blocks — to the asset the page actually serves.
 #[tokio::test]
 async fn the_quota_button_keeps_its_behaviour_in_app_js_and_off_the_markup() {
+
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 

@@ -18,6 +18,8 @@
       * one `<dialog id="provider-dialog">` per page with `#provider-dialog-body`
         as the htmx mount point, `data-close-on-backdrop`, and the card's
         `hx-push-url="false"` so opening never changes the URL;
+      * one `<dialog id="provider-models-dialog">` mount per page for the Models
+        fragment (HYP-444), same reason: every card shares it;
       * `POST /providers/{id}/toggle` for a configured card, same `_csrf` field;
         an unconfigured card posts to `POST /providers/preset/{slug}/enable`;
       * `hx-post="/providers/{id}/test"` → `#probe-{id}`;
@@ -53,4 +55,13 @@
         data-close-on-backdrop>
   <div id="provider-dialog-body"></div>
 </dialog>
+
+{#- HYP-444: the Models dialog is its own page-level mount again. Its button sits
+    on the provider card, so it must open **without** the configuration dialog
+    being open — and a `<dialog>` nested inside a closed `<dialog>` is
+    `display: none`, so `showModal()` on it would paint nothing. One mount per
+    page for every card, opened by `app.js` after the swap (`data-open-on-swap`).
+    No `border-0 p-0`: the native dialog box is the outer spacing. -#}
+<dialog id="provider-models-dialog" class="provider-dialog"
+        aria-label="Model đang active"></dialog>
 {% endblock %}

@@ -173,6 +173,43 @@
   document.body.addEventListener('htmx:afterSwap', function (event) {
     var target = event.detail.target;
     if (!target) return;
+    var detached = !target.isConnected && target.id
+      ? document.getElementById(target.id) || target
+      : target;
+
+    // Nested dialogs swapped in by htmx (HYP-429/T2: the provider dialog's
+    // "Models" sub-dialog and its Add form; HYP-444: the page-level Models
+    // mount on the card) open themselves *after* their content is in place.
+    // They are native `<dialog>` + `showModal()` for the same reason the confirm
+    // is: `#provider-dialog` is in the top layer, and a Bootstrap `.modal` from
+    // inside it can never be seen (HYP-420).
+    //
+    // Opened **before** the focus restore below, not after: a closed `<dialog>`
+    // renders nothing, so every `data-focus-id` inside it has no client rect and
+    // the restore would silently give up (or focus a button outside the modal,
+    // which steals the keyboard out of the top layer).
+    //
+    // `outerHTML` swaps replace the target, so re-resolve it by id first — the
+    // detached node still matches `data-open-on-swap` but is no longer in the
+    // document, and opening that one would leave the operator with nothing.
+    var openable = [];
+    var scope = detached;
+    if (scope.matches && scope.matches('dialog[data-open-on-swap]')) openable.push(scope);
+    openable = openable.concat(
+      Array.prototype.slice.call(scope.querySelectorAll('dialog[data-open-on-swap]'))
+    );
+    openable.forEach(function (dialog) {
+      if (dialog.open) return;
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();               // top layer, stacked above its parent
+      } else {
+        dialog.setAttribute('open', '');  // very old engine: still visible
+      }
+    });
+    // The topmost one owns the keyboard: focusing anything else would leave a
+    // modal dialog with no focus inside it.
+    var top = openable.length ? openable[openable.length - 1] : null;
+
 
     // Focus follows the element through the swap. Without this, a replaced
     // button drops focus to <body> and the next Tab starts at the top of the
@@ -191,12 +228,10 @@
     // An `outerHTML` swap replaces the target itself, so `detail.target` may be
     // the detached old node — focusing it is a silent no-op and the operator ends
     // up on `<body>`. Re-resolve it by id when that happened.
-    var region = target;
-    if (!region.isConnected && target.id) {
-      region = document.getElementById(target.id) || target;
-    }
+    var region = detached;
     var wanted = event.detail.elt && event.detail.elt.getAttribute('data-focus-id');
     var next = wanted ? document.querySelector('[data-focus-id="' + wanted + '"]') : null;
+    if (top && (!next || !top.contains(next))) next = null;   // never outside the modal
     if (!usable(next)) {
       // A disabled button answers `focus()` with silence: the current session's
       // `Thu hồi` is disabled, so picking the first hook in the table would put
@@ -256,31 +291,6 @@
       return;
     }
 
-    // Nested dialogs swapped in by htmx (HYP-429/T2: the provider dialog's
-    // "Models" sub-dialog and its Add form) open themselves *after* their
-    // content is in place. They are native `<dialog>` + `showModal()` for the
-    // same reason the confirm is: `#provider-dialog` is in the top layer, and a
-    // Bootstrap `.modal` from inside it can never be seen (HYP-420).
-    //
-    // `outerHTML` swaps replace the target, so re-resolve it by id first — the
-    // detached node still matches `data-open-on-swap` but is no longer in the
-    // document, and opening that one would leave the operator with nothing.
-    var openable = [];
-    var scope = region.isConnected ? region : (target.id && document.getElementById(target.id));
-    if (scope) {
-      if (scope.matches && scope.matches('dialog[data-open-on-swap]')) openable.push(scope);
-      openable = openable.concat(
-        Array.prototype.slice.call(scope.querySelectorAll('dialog[data-open-on-swap]'))
-      );
-    }
-    openable.forEach(function (dialog) {
-      if (dialog.open) return;
-      if (typeof dialog.showModal === 'function') {
-        dialog.showModal();               // top layer, stacked above its parent
-      } else {
-        dialog.setAttribute('open', '');  // very old engine: still visible
-      }
-    });
     if (openable.length) return;
     var modal = target.closest('.modal');
     if (!modal || modal.classList.contains('show')) return;

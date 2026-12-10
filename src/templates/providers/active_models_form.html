@@ -15,7 +15,7 @@
     công bố.
 -#}
 {% import "macros.html" as ui %}
-<dialog id="provider-model-form-dialog" class="provider-dialog border-0 p-0"
+<dialog id="provider-model-form-dialog" class="provider-dialog w-100 m-0 p-0 border-0"
         aria-labelledby="provider-model-form-title" data-open-on-swap data-close-on-backdrop>
   <div class="modal-dialog">
     <div class="modal-content">
@@ -24,57 +24,60 @@
         <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
       </div>
 
-      <form class="modal-body d-flex flex-column gap-3" method="post"
-            action="/providers/{{ provider_id }}/active-models/dialog"
-            hx-post="/providers/{{ provider_id }}/active-models/dialog"
-            hx-target="#provider-models-dialog" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+      <div class="modal-body">
+        <form id="provider-model-add-form" class="d-flex flex-column gap-3" method="post"
+              action="/providers/{{ provider_id }}/active-models/dialog"
+              hx-post="/providers/{{ provider_id }}/active-models/dialog"
+              hx-target="#provider-models-dialog" hx-swap="outerHTML">
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
 
-        {% if !form_error.is_empty() %}
-          {% call ui::alert("error", form_error) %}
-        {% endif %}
+          {% if !form_error.is_empty() %}
+            {% call ui::alert("error", form_error) %}
+          {% endif %}
 
-        {% if form_catalogue_ok %}
-          <div>
-            <label class="form-label" for="active_model_upstream">Model của provider</label>
-            <select class="form-select" id="active_model_upstream" name="upstream_model" required>
-              <option value="">— chọn model —</option>
-              {% for o in form_options %}
-                <option value="{{ o.id }}"{% if o.selected %} selected{% endif %}{% if o.taken %} disabled{% endif %}>{{ o.label }}</option>
-              {% endfor %}
-            </select>
-            <div class="form-text">
-              Danh sách lấy từ <code>GET {{ base_url }}/models</code> ({{ form_catalogue_detail }}).
-              Model đã active bị khoá — không thêm trùng.
+          {% if form_catalogue_ok %}
+            <div>
+              <label class="form-label" for="active_model_upstream">Model của provider</label>
+              <select class="form-select" id="active_model_upstream" name="upstream_model" required>
+                <option value="">— chọn model —</option>
+                {% for o in form_options %}
+                  <option value="{{ o.id }}"{% if o.selected %} selected{% endif %}{% if o.taken %} disabled{% endif %}>{{ o.label }}</option>
+                {% endfor %}
+              </select>
+              <div class="form-text">
+                Danh sách lấy từ <code>GET {{ base_url }}/models</code> ({{ form_catalogue_detail }}).
+                Model đã active bị khoá — không thêm trùng.
+              </div>
             </div>
-          </div>
-        {% else %}
-          {% call ui::alert("warning", form_catalogue_notice) %}
-          <p class="small text-body-secondary mb-0">
-            Lý do: <code>{{ form_catalogue_detail }}</code>. {{ form_catalogue_hint }}
-          </p>
+          {% else %}
+            {% call ui::alert("warning", form_catalogue_notice) %}
+            <p class="small text-body-secondary mb-0">
+              Lý do: <code>{{ form_catalogue_detail }}</code>. {{ form_catalogue_hint }}
+            </p>
+            <div>
+              <label class="form-label" for="active_model_upstream_manual">Model upstream (nhập tay)</label>
+              <input class="form-control" id="active_model_upstream_manual" name="upstream_model"
+                     value="{{ form_upstream_model }}" maxlength="200" required autocomplete="off" spellcheck="false"
+                     placeholder="vd: deepseek-chat">
+              <div class="form-text">Nhập đúng id mà upstream nhận ở trường <code>model</code> của request chat.</div>
+            </div>
+          {% endif %}
+
           <div>
-            <label class="form-label" for="active_model_upstream_manual">Model upstream (nhập tay)</label>
-            <input class="form-control" id="active_model_upstream_manual" name="upstream_model"
-                   value="{{ form_upstream_model }}" maxlength="200" required autocomplete="off" spellcheck="false"
-                   placeholder="vd: deepseek-chat">
-            <div class="form-text">Nhập đúng id mà upstream nhận ở trường <code>model</code> của request chat.</div>
+            <label class="form-label" for="active_model_display">Tên hiển thị</label>
+            <input class="form-control" id="active_model_display" name="display_name"
+                   value="{{ form_display_name }}" maxlength="100" required autocomplete="off"
+                   placeholder="vd: DeepSeek Chat">
+            <div class="form-text">Tên admin nhìn thấy trong danh sách active và trong form alias.</div>
           </div>
-        {% endif %}
 
-        <div>
-          <label class="form-label" for="active_model_display">Tên hiển thị</label>
-          <input class="form-control" id="active_model_display" name="display_name"
-                 value="{{ form_display_name }}" maxlength="100" required autocomplete="off"
-                 placeholder="vd: DeepSeek Chat">
-          <div class="form-text">Tên admin nhìn thấy trong danh sách active và trong form alias.</div>
-        </div>
+        </form>
+      </div>
 
-        <div class="d-flex justify-content-end gap-2">
-          <button class="btn btn-outline-secondary" type="button" data-close-dialog>Huỷ</button>
-          <button class="btn btn-primary" type="submit">Thêm model</button>
-        </div>
-      </form>
+      <div class="modal-footer">
+        <button class="btn btn-outline-secondary" type="button" data-close-dialog>Huỷ</button>
+        <button class="btn btn-primary" type="submit" form="provider-model-add-form">Thêm model</button>
+      </div>
     </div>
   </div>
 </dialog>
