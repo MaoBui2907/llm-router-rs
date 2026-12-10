@@ -133,7 +133,17 @@ pub fn parse_models(payload: &Value, free_filter: bool) -> ModelCatalogue {
 
 /// `supported_endpoints` gate — public so the alias suggestion list and this
 /// catalogue cannot drift apart.
+///
+/// Two shapes mean the same thing: OpenRouter/Command Code publish
+/// `supported_endpoints` (paths), the OpenCode Go catalogue publishes `api` (an
+/// object keyed by API family). A model that declares either one is kept only
+/// when it offers `chat-completions`; this router does no format translation, so
+/// a `responses` / `messages` / gemini / decision / embeddings model would be an
+/// alias that always fails.
 pub fn supports_chat(model: &Value) -> bool {
+    if let Some(api) = model.get("api").and_then(|api| api.as_object()) {
+        return api.contains_key("chat-completions");
+    }
     match model.get("supported_endpoints").and_then(|e| e.as_array()) {
         // No list published → the router cannot know, so keep it.
         None => true,
@@ -145,10 +155,7 @@ pub fn supports_chat(model: &Value) -> bool {
 }
 
 fn model_info(model: &Value, id: &str) -> ModelInfo {
-    let pricing = model.get("pricing");
-    let prompt = pricing.and_then(|p| price(p, "prompt"));
-    let completion = pricing.and_then(|p| price(p, "completion"));
-    let cached = pricing.and_then(|p| price(p, "input_cache_read"));
+    let (prompt, completion, cached) = prices(model);
 
     let free = matches!(
         (prompt, completion),
@@ -158,6 +165,14 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
     // -1` with a fixed prompt still cannot be quoted as one price.
     let variable =
         matches!(prompt, Some(Price::Variable)) || matches!(completion, Some(Price::Variable));
+    let modality_text = {
+        let from_architecture = modality(model.get("architecture"));
+        if from_architecture.is_empty() {
+            modality_list(model.get("modalities"))
+        } else {
+            from_architecture
+        }
+    };
 
     ModelInfo {
         id: id.to_string(),
@@ -166,19 +181,43 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
             .and_then(|name| name.as_str())
             .unwrap_or_default()
             .to_string(),
-        context: tokens(model.get("context_length")),
+        context: tokens(
+            model
+                .get("context_length")
+                .or_else(|| model.pointer("/limit/context")),
+        ),
         max_output: tokens(
             model
                 .get("top_provider")
-                .and_then(|t| t.get("max_completion_tokens")),
+                .and_then(|t| t.get("max_completion_tokens"))
+                .or_else(|| model.pointer("/limit/output")),
         ),
         price_in: price_micro(prompt),
         price_out: price_micro(completion),
         price_cached: price_micro(cached),
-        modality: modality(model.get("architecture")),
+        modality: modality_text,
         free,
         variable,
     }
+}
+
+/// The three prices of a model, in whichever vocabulary the upstream speaks:
+/// OpenRouter/Command Code `pricing.*` (USD **per token**) or the OpenCode
+/// catalogue `cost.text.*` (USD **per 1M**). Reading only one shape would print
+/// `—` for every Go model.
+fn prices(model: &Value) -> (Option<Price>, Option<Price>, Option<Price>) {
+    if let Some(pricing) = model.get("pricing") {
+        return (
+            price(pricing, "prompt"),
+            price(pricing, "completion"),
+            price(pricing, "input_cache_read"),
+        );
+    }
+    (
+        price_per_mtok(model.pointer("/cost/text/input/price")),
+        price_per_mtok(model.pointer("/cost/text/output/price")),
+        price_per_mtok(model.pointer("/cost/text/input/cache/read")),
+    )
 }
 
 /// What one `pricing.*` value says. `-1` is not a price of -1 USD: the upstream
@@ -191,9 +230,19 @@ enum Price {
 }
 
 fn price(pricing: &Value, key: &str) -> Option<Price> {
-    let raw = pricing.get(key)?;
     // Upstream sends strings (`"0.0000025"`); a number is accepted too because
     // other OpenAI-shaped upstreams do that.
+    // USD/token → micro-USD/1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12.
+    price_from(pricing.get(key)?, 1e12)
+}
+
+/// `cost.text.*` carries USD **per 1M tokens**, so ×1e6 (to micro) is the whole
+/// conversion.
+fn price_per_mtok(raw: Option<&Value>) -> Option<Price> {
+    price_from(raw?, 1e6)
+}
+
+fn price_from(raw: &Value, factor: f64) -> Option<Price> {
     let text = match raw {
         Value::String(text) => text.trim().to_string(),
         Value::Number(number) => number.to_string(),
@@ -202,16 +251,15 @@ fn price(pricing: &Value, key: &str) -> Option<Price> {
     if text.is_empty() {
         return None;
     }
-    let per_token: f64 = text.parse().ok()?;
-    if !per_token.is_finite() {
+    let amount: f64 = text.parse().ok()?;
+    if !amount.is_finite() {
         return None;
     }
-    if per_token < 0.0 {
+    if amount < 0.0 {
         // `-1`, and anything else negative, is the variable-price marker.
         return Some(Price::Variable);
     }
-    // USD/token → micro-USD/1M token: ×1e6 (micro) ×1e6 (per million) = ×1e12.
-    let micro = (per_token * 1e12).round();
+    let micro = (amount * factor).round();
     if micro > i64::MAX as f64 {
         return None;
     }
@@ -257,12 +305,7 @@ fn modality(architecture: Option<&Value>) -> String {
         architecture
             .get(key)
             .and_then(|value| value.as_array())
-            .map(|list| {
-                list.iter()
-                    .filter_map(|item| item.as_str())
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
+            .map(|list| join_modalities(list))
             .unwrap_or_default()
     };
     let input = side("input_modalities");
@@ -277,6 +320,42 @@ fn modality(architecture: Option<&Value>) -> String {
         (true, false) => format!("→{output}"),
         (false, false) => format!("{input}→{output}"),
     }
+}
+
+/// The Go catalogue shape: `modalities: {input: [...], output: [...]}` with MIME
+/// types (`image/jpeg`). Only the family matters in a table cell.
+fn modality_list(modalities: Option<&Value>) -> String {
+    let Some(modalities) = modalities else {
+        return String::new();
+    };
+    let side = |key: &str| -> String {
+        modalities
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(|list| join_modalities(list))
+            .unwrap_or_default()
+    };
+    let input = side("input");
+    let output = side("output");
+    match (input.is_empty(), output.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => input,
+        (true, false) => format!("→{output}"),
+        (false, false) => format!("{input}→{output}"),
+    }
+}
+
+/// Deduplicated, MIME-truncated modality names joined with `+`; insertion order
+/// is the upstream's, so the cell is stable for a given payload.
+fn join_modalities(list: &[Value]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for item in list.iter().filter_map(|item| item.as_str()) {
+        let family = item.split('/').next().unwrap_or(item);
+        if !family.is_empty() && !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out.join("+")
 }
 
 /// A price cell: `—` when unpriced/unknown, "biến động" when the upstream said

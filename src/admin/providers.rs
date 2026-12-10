@@ -384,6 +384,11 @@ pub struct Preset {
     /// Suggested upstream model names. No prices: a stale pre-filled price
     /// silently under-charges quota (`docs/providers.md §4`).
     pub model_hints: &'static [&'static str],
+    /// The catalogue endpoint when the upstream does **not** answer it at
+    /// `{base_url}/models` (HYP-441: OpenCode Go serves chat at
+    /// `/go/openai/v1` and its catalogue at `/go/v1/models`). `None` = the
+    /// convention holds. Data, not a branch: resolved through [`row_models_url`].
+    pub catalogue_url: Option<&'static str>,
     /// Which plane(s) this upstream serves (`0005`). A preset only supplies the
     /// **initial** value: the admin can change both toggles afterwards, and the
     /// router never branches on a preset slug — only on the stored columns.
@@ -409,13 +414,26 @@ impl Preset {
     /// (**without** a key), which is what makes the model hints real instead of
     /// guessed (`https://verathos.ai/docs/api.md`).
     pub fn models_url(&self) -> String {
-        models_url(self.base_url)
+        match self.catalogue_url {
+            Some(url) => url.to_string(),
+            None => models_url(self.base_url),
+        }
     }
 }
 
-/// The five presets, `deepseek` first because it is the default
+/// The catalogue URL of a **stored** row: its preset's, else `{base_url}/models`.
+///
+/// One helper for the three consumers (model panel, connectivity probe, per-key
+/// probe), so a preset whose catalogue lives elsewhere cannot be partly fixed.
+pub fn row_models_url(row: &ProviderRow) -> String {
+    row_preset(row)
+        .and_then(|slug| PRESETS.iter().find(|preset| preset.slug == slug))
+        .map_or_else(|| models_url(&row.base_url), Preset::models_url)
+}
+
+/// The six presets, `deepseek` first because it is the default
 /// (`docs/providers.md §2`). Order is the dropdown order.
-pub const PRESETS: [Preset; 5] = [
+pub const PRESETS: [Preset; 6] = [
     Preset {
         slug: "deepseek",
         display_name: "DeepSeek API",
@@ -423,6 +441,7 @@ pub const PRESETS: [Preset; 5] = [
         auth_kind: "bearer",
         extra_headers_hint: "",
         model_hints: &["deepseek-flash", "deepseek-v4-pro"],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Mặc định của router. Giá theo bảng peak/off-peak của DeepSeek — nhập giá peak.",
     },
@@ -433,6 +452,7 @@ pub const PRESETS: [Preset; 5] = [
         auth_kind: "bearer",
         extra_headers_hint: "HTTP-Referer: https://your-site.example\nX-Title: llm-router",
         model_hints: &[],
+        catalogue_url: None,
         // HYP-409: `/api/v1/systemone` is a real route on OpenRouter — measured
         // 08/12/2026: POST → 401 (behind the auth gate, same shape as
         // `/chat/completions`), a garbage path → 404, GET → 404 (POST only). So
@@ -452,6 +472,7 @@ pub const PRESETS: [Preset; 5] = [
         auth_kind: "bearer",
         extra_headers_hint: "",
         model_hints: &[],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages).",
     },
@@ -462,6 +483,7 @@ pub const PRESETS: [Preset; 5] = [
         auth_kind: "none",
         extra_headers_hint: "",
         model_hints: &[],
+        catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
         note: "Không cần key. Trong Docker dùng http://host.docker.internal:11434/v1 + extra_hosts host-gateway.",
     },
@@ -483,9 +505,30 @@ pub const PRESETS: [Preset; 5] = [
         // Từ `GET https://api.verathos.ai/v1/models` (endpoint **không** cần key).
         // Chỉ là gợi ý: giá và `max_state_tokens` vẫn phải nhập/copy tay.
         model_hints: &["d3-mini", "d3-flash", "kev-4b", "clef-flash"],
+        catalogue_url: None,
         capabilities: Capabilities::DECISION_ONLY,
         note: "Chỉ phục vụ mặt phẳng Decision (System One, POST /v1/systemone) — không có /chat/completions. \
                Model + giá lấy từ GET /v1/models (không cần key).",
+    },
+    Preset {
+        slug: "opencode-go",
+        display_name: "OpenCode Go",
+        // Chat is `.../go/openai/v1`; the catalogue is **not** under it
+        // (`.../go/openai/v1/models` → 404), so `catalogue_url` carries the
+        // real one. Only the `chat-completions` models of the catalogue are
+        // callable from here; `responses` / `messages` / gemini / decision /
+        // embeddings rows are dropped by `provider_models::supports_chat`.
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        auth_kind: "bearer",
+        extra_headers_hint: "",
+        // No hard-coded names: the catalogue is public and changes often.
+        model_hints: &[],
+        catalogue_url: Some("https://opencode.ai/inference/go/v1/models"),
+        capabilities: Capabilities::LLM_ONLY,
+        note: "Catalogue riêng: GET https://opencode.ai/inference/go/v1/models (không cần key), \
+               không phải base_url/models. Chỉ model khai báo `chat-completions` gọi được; model \
+               free-tier của OpenCode trả 403 cho client ngoài. Gói Go không có API số dư — xem usage \
+               trên console OpenCode.",
     },
 ];
 
@@ -2567,7 +2610,7 @@ impl ModelFetch {
 async fn fetch_models(state: &AppState, row: &ProviderRow, free_filter: bool) -> ModelFetch {
     let mut request = state
         .http
-        .get(models_url(&row.base_url))
+        .get(row_models_url(row))
         .timeout(PROBE_TIMEOUT);
 
     if row.has_key() {
@@ -2793,7 +2836,7 @@ async fn probe_upstream(state: &AppState, row: &ProviderRow) -> ProbeReport {
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = models_url(&row.base_url);
+        let url = row_models_url(row);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
@@ -3175,7 +3218,7 @@ async fn probe_one_key(
 
     let send = |bearer: Option<String>| {
         let headers = headers.clone();
-        let url = models_url(&row.base_url);
+        let url = row_models_url(row);
         async move {
             let mut request = state.http.get(url).timeout(PROBE_TIMEOUT);
             if let Some(key) = bearer {
