@@ -131,6 +131,9 @@ async fn every_data_attribute_in_markup_has_a_handler_in_app_js() {
         include_str!("../src/templates/providers/form.html"),
         include_str!("../src/templates/providers/keys.html"),
         include_str!("../src/templates/providers/models.html"),
+        include_str!("../src/templates/providers/dialog.html"),
+        include_str!("../src/templates/providers/active_models.html"),
+        include_str!("../src/templates/providers/active_models_form.html"),
         include_str!("../src/templates/models/list.html"),
         include_str!("../src/templates/models/form.html"),
         include_str!("../src/templates/keys/list.html"),
@@ -153,6 +156,8 @@ async fn every_data_attribute_in_markup_has_a_handler_in_app_js() {
         "data-navigate",
         "data-suggest-url",
         "data-close-on-backdrop",
+        // HYP-429/T2: dialog con (Models + form Add) tự mở sau khi htmx swap xong.
+        "data-open-on-swap",
     ];
     for hook in hooks {
         assert!(markup.contains(hook), "không template nào còn đặt {hook}");
