@@ -28,6 +28,51 @@ pub const MAX_CONNECTIONS: u32 = 8;
 /// Keep one connection warm so the first proxy request does not pay a connect.
 pub const MIN_CONNECTIONS: u32 = 1;
 
+/// Production acquire budget (`§7.4`): 5 s.
+///
+/// `acquire_timeout` is **not** "how long I wait for a free slot" — in
+/// `sqlx-core 0.8.2` it is a wall-clock cap on the whole acquire
+/// (`pool/options.rs::connect_with` builds `deadline = now + acquire_timeout`
+/// and hands it to `try_min_connections` *and* to the validating `acquire()`;
+/// `pool/inner.rs::connect` wraps every `connect_options.connect()` in
+/// `rt::timeout(deadline_as_timeout(deadline), …)` and maps the expiry to
+/// `Error::PoolTimedOut`). Connection *establishment* is inside that budget:
+/// `sqlite3_open_v2` + the whole `PRAGMA …` string (`journal_mode=WAL` needs the
+/// file lock and waits up to `BUSY_TIMEOUT_MS`) + `after_connect`.
+pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Acquire budget for pools built by **tests** (HYP-381).
+///
+/// A loaded runner (22 test binaries, cold page cache, another build still
+/// linking) can push a single connection establishment past 5 s, and the
+/// resulting `pool timed out while waiting for an open connection` reads like a
+/// product regression when it is only the test machine being slow. Tests get a
+/// budget that is generous enough to absorb that; **production is untouched**
+/// (`db::open` still uses [`ACQUIRE_TIMEOUT`]).
+pub const TEST_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Which acquire budget a pool is built with. Everything else — pragmas,
+/// `max_connections`, `min_connections`, `idle_timeout`, `after_connect` — is
+/// identical for both variants, so a test pool is the production pool with a
+/// longer clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolTuning {
+    /// The production contract (`§7.4`).
+    Prod,
+    /// Test-only acquire budget (HYP-381).
+    Test,
+}
+
+impl PoolTuning {
+    /// Wall-clock cap of one acquire, connect phase included.
+    pub const fn acquire_timeout(self) -> Duration {
+        match self {
+            Self::Prod => ACQUIRE_TIMEOUT,
+            Self::Test => TEST_ACQUIRE_TIMEOUT,
+        }
+    }
+}
+
 /// Tables the migrations must create (AC-3 + `0003_provider_keys.sql` +
 /// `0006_provider_active_models.sql`).
 pub const EXPECTED_TABLES: [&str; 11] = [
@@ -79,14 +124,24 @@ pub fn connect_options(db_path: &Path) -> SqliteConnectOptions {
     options.log_statements(tracing::log::LevelFilter::Trace)
 }
 
-/// Open (and create, if absent) the SQLite database.
+/// Open (and create, if absent) the SQLite database — the **production** pool.
+///
+/// This is the only builder `main` reaches (`AppState::bootstrap` →
+/// `db::open`), and its contract is frozen: `MAX_CONNECTIONS`,
+/// `MIN_CONNECTIONS`, [`ACQUIRE_TIMEOUT`], `idle_timeout`, the pragmas in
+/// [`connect_options`] and the `after_connect` pragmas below.
 pub async fn open(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open_with(db_path, PoolTuning::Prod).await
+}
+
+/// [`open`] with an explicit acquire budget. Only the timeout differs.
+pub async fn open_with(db_path: &Path, tuning: PoolTuning) -> Result<SqlitePool, sqlx::Error> {
     let options = connect_options(db_path);
 
     let pool = SqlitePoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
         .min_connections(MIN_CONNECTIONS)
-        .acquire_timeout(Duration::from_secs(5))
+        .acquire_timeout(tuning.acquire_timeout())
         .idle_timeout(Duration::from_secs(600))
         .after_connect(|conn, _meta| {
             Box::pin(async move {
@@ -393,12 +448,28 @@ pub async fn close(pool: SqlitePool, grace: Duration) {
     }
 }
 
-/// Open a pool at `db_path` and migrate it. Convenience for tests and boot.
+/// Open a pool at `db_path` and migrate it. Convenience for **tests**.
+///
+/// Production does not come through here — `main` boots through
+/// `AppState::bootstrap`, which calls [`open`] and keeps the 5 s contract — so
+/// this helper carries [`PoolTuning::Test`] (HYP-381): the flake was
+/// `pool timed out` raised from *inside* `db::tests` and the integration tests,
+/// all of which open their pool through this function. If a production path
+/// ever starts calling it, it must switch to [`open_and_migrate_with`] with
+/// [`PoolTuning::Prod`] instead of silently inheriting the test budget.
 pub async fn open_and_migrate(db_path: &Path) -> anyhow::Result<SqlitePool> {
+    open_and_migrate_with(db_path, PoolTuning::Test).await
+}
+
+/// [`open_and_migrate`] with an explicit acquire budget.
+pub async fn open_and_migrate_with(
+    db_path: &Path,
+    tuning: PoolTuning,
+) -> anyhow::Result<SqlitePool> {
     if let Err(e) = ensure_parent_dir(db_path) {
         anyhow::bail!("cannot create directory for {}: {e}", db_path.display());
     }
-    let pool = open(db_path).await?;
+    let pool = open_with(db_path, tuning).await?;
     migrate_with_snapshot(&pool, db_path).await?;
     Ok(pool)
 }
@@ -595,5 +666,63 @@ mod tests {
         let mut sorted = EXPECTED_TABLES.to_vec();
         sorted.sort();
         assert_eq!(sorted, EXPECTED_TABLES.to_vec());
+    }
+
+    // --- HYP-381: the acquire budget is the only thing the test tuning moves ---
+
+    #[test]
+    fn production_acquire_budget_is_still_five_seconds() {
+        assert_eq!(ACQUIRE_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(PoolTuning::Prod.acquire_timeout(), ACQUIRE_TIMEOUT);
+        assert_eq!(MAX_CONNECTIONS, 8);
+        assert_eq!(MIN_CONNECTIONS, 1);
+        assert_eq!(BUSY_TIMEOUT_MS, 5_000);
+    }
+
+    #[test]
+    fn test_tuning_only_widens_the_acquire_budget() {
+        assert_eq!(PoolTuning::Test.acquire_timeout(), Duration::from_secs(30));
+        assert!(
+            PoolTuning::Test.acquire_timeout() > PoolTuning::Prod.acquire_timeout(),
+            "the test budget must absorb a slow runner, not shrink the contract"
+        );
+    }
+
+    /// The production pool is byte-for-byte the pool it was before HYP-381:
+    /// same ceiling, same floor, same 5 s acquire budget, same pragmas.
+    #[tokio::test]
+    async fn both_tunings_build_the_same_pool_shape() {
+        for tuning in [PoolTuning::Prod, PoolTuning::Test] {
+            let dir = TempDir::new().unwrap();
+            let pool = open_with(&db_path(&dir), tuning).await.unwrap();
+
+            assert_eq!(pool.options().get_max_connections(), MAX_CONNECTIONS);
+            assert_eq!(pool.options().get_min_connections(), MIN_CONNECTIONS);
+            assert_eq!(
+                pool.options().get_acquire_timeout(),
+                tuning.acquire_timeout(),
+                "{tuning:?}: only the acquire budget may differ"
+            );
+
+            assert_eq!(journal_mode(&pool).await.unwrap().to_lowercase(), "wal");
+            assert_eq!(pragma_i64(&pool, "synchronous").await.unwrap(), 1);
+            assert_eq!(
+                pragma_i64(&pool, "busy_timeout").await.unwrap() as u64,
+                BUSY_TIMEOUT_MS
+            );
+            assert_eq!(pragma_i64(&pool, "foreign_keys").await.unwrap(), 1);
+
+            close(pool, Duration::from_secs(5)).await;
+        }
+    }
+
+    /// `db::open` — the only builder production reaches — must keep the
+    /// production budget even though `open_and_migrate` carries the test one.
+    #[tokio::test]
+    async fn open_keeps_the_production_budget() {
+        let dir = TempDir::new().unwrap();
+        let pool = open(&db_path(&dir)).await.unwrap();
+        assert_eq!(pool.options().get_acquire_timeout(), ACQUIRE_TIMEOUT);
+        close(pool, Duration::from_secs(5)).await;
     }
 }

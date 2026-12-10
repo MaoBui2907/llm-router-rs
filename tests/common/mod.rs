@@ -113,11 +113,13 @@ impl Harness {
         }
 
         let config = Config::load(&env).expect("valid test config");
+        // HYP-381: the harness boots the same router, but with the test acquire
+        // budget — a slow runner must not surface as `pool timed out`.
         let state = match clock {
-            Some(clock) => AppState::bootstrap_with(config, clock)
+            Some(clock) => AppState::bootstrap_with_tuning(config, clock, llm_router::db::PoolTuning::Test)
                 .await
                 .expect("boots"),
-            None => AppState::bootstrap(config).await.expect("boots"),
+            None => AppState::bootstrap_for_test(config).await.expect("boots"),
         };
         if seed_owner {
             llm_router::admin::bootstrap_owner(&state)
@@ -165,7 +167,7 @@ impl Harness {
         env.insert("RUST_LOG".to_string(), "warn".to_string());
 
         let config = Config::load(&env).expect("valid test config");
-        let state = AppState::bootstrap(config).await.expect("boots");
+        let state = AppState::bootstrap_for_test(config).await.expect("boots");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("binds an ephemeral port");

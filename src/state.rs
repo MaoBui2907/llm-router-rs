@@ -63,13 +63,31 @@ impl AppState {
 
     /// [`AppState::bootstrap`] with an injected clock — the seam the tests use to
     /// move a key's quota period forward without waiting a month.
+    ///
+    /// The pool keeps the **production** acquire budget; the integration harness
+    /// goes through [`AppState::bootstrap_for_test`] instead (HYP-381).
     pub async fn bootstrap_with(config: Config, clock: Arc<dyn Clock>) -> anyhow::Result<Self> {
+        Self::bootstrap_with_tuning(config, clock, db::PoolTuning::Prod).await
+    }
+
+    /// Test-only boot: same code path, [`db::PoolTuning::Test`] acquire budget
+    /// (HYP-381). A slow runner must not turn into a fake product regression.
+    pub async fn bootstrap_for_test(config: Config) -> anyhow::Result<Self> {
+        Self::bootstrap_with_tuning(config, Arc::new(SystemClock), db::PoolTuning::Test).await
+    }
+
+    /// [`AppState::bootstrap_with`] with an explicit pool acquire budget.
+    pub async fn bootstrap_with_tuning(
+        config: Config,
+        clock: Arc<dyn Clock>,
+        tuning: db::PoolTuning,
+    ) -> anyhow::Result<Self> {
         if let Some(dir) = config.db_dir() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
         }
 
-        let pool = db::open(&config.db_path).await.map_err(|e| {
+        let pool = db::open_with(&config.db_path, tuning).await.map_err(|e| {
             anyhow::anyhow!("cannot open SQLite at {}: {e}", config.db_path.display())
         })?;
 
