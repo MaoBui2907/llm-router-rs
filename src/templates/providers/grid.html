@@ -101,6 +101,27 @@
              hx-get="{{ card.dialog_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
              hx-push-url="false" data-open-dialog="{{ card.slug }}"
              data-focus-id="open-{{ card.slug }}">Cấu hình</a>
+          {#- HYP-435: exactly one quota button per card, configured or not. A
+              configured card fetches the read-only fragment HYP-434 serves
+              (`GET /providers/{id}/quota`) into the page's single dialog — same
+              mount point, same `hx-push-url="false"` as the configuration
+              button, and a plain `href` so a browser without htmx still gets
+              the fragment. A card with no row yet has no id to ask about, so it
+              carries no `hx-get` at all: `app.js` answers inside the same dialog
+              instead of firing a request that could only 404. No `on*=`, like
+              every other control here. -#}
+          {% if card.has_quota() %}
+            <a class="btn btn-sm btn-outline-secondary" href="{{ card.quota_url }}"
+               hx-get="{{ card.quota_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
+               hx-push-url="false" data-open-quota="{{ card.slug }}"
+               data-focus-id="quota-{{ card.slug }}"
+               aria-label="Xem quota của provider {{ card.slug }}">Quota</a>
+          {% else %}
+            <button class="btn btn-sm btn-outline-secondary" type="button"
+                    data-open-quota="{{ card.slug }}" data-quota-unconfigured
+                    data-focus-id="quota-{{ card.slug }}"
+                    aria-label="Xem quota của provider {{ card.slug }}">Quota</button>
+          {% endif %}
           {% if card.has_probe() %}
             <button class="btn btn-sm btn-outline-secondary" type="button"
                     hx-post="/providers/{{ card.probe_id() }}/test"

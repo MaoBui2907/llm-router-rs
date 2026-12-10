@@ -646,3 +646,215 @@ async fn confirm_dialog_is_a_top_layer_dialog_so_it_works_inside_the_provider_di
         "chỉ một listener duy nhất cho nút Xác nhận"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-435 — what the quota button puts inside the dialog
+// ---------------------------------------------------------------------------
+//
+// The dialog body is filled by htmx from `GET /providers/{id}/quota` (HYP-434),
+// so the object under test here is the fragment **as it lands in the dialog**
+// plus the contract `app.js` reads off it. Nothing here re-tests the adapters
+// (`tests/provider_quota.rs` owns those); what is pinned is that the dialog can
+// always say something readable, and that a provider block may never be read as
+// "quota available" while every key block failed.
+
+use serde_json::json;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// AC-2 (HYP-435): the fragment that lands in the dialog carries the provider
+/// block **and** one block per live key, each with the machine-readable status
+/// the dialog-level status is derived from.
+#[tokio::test]
+async fn the_quota_fragment_carries_the_provider_and_every_key_block() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "is_available": true,
+            "balance_infos": [{"currency": "CNY", "total_balance": "110.00"}]
+        })))
+        .mount(&upstream)
+        .await;
+
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            &format!("{}/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("class=\"provider-quota\""),
+        "the dialog gets the quota root it summarises: {}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body.matches("data-quota-scope=\"provider\"").count(),
+        1,
+        "exactly one provider block: {}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body.matches("data-quota-scope=\"key\"").count(),
+        1,
+        "one block per live key: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("data-quota-status=\"available\""),
+        "a readable key carries its status: {}",
+        reply.body
+    );
+    // The dialog is read-only and shows no key material: the fragment names a
+    // key by label + last four characters only.
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+    assert!(!reply.body.contains("api_key_cipher"), "{}", reply.body);
+}
+
+/// AC-3 (HYP-435): a provider upstream cannot be read from says so **with a
+/// reason**, so the dialog never renders a blank line. The reason is the
+/// fragment's own sentence — `app.js` copies it verbatim into the dialog.
+#[tokio::test]
+async fn an_unsupported_provider_states_its_reason_in_the_dialog_fragment() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // `commandcode` is session-only: the adapter never calls upstream, so this
+    // test needs no stub and no network.
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "commandcode",
+            "https://api.commandcode.ai/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "a quota dialog must not 5xx: {}", reply.body);
+    assert!(
+        reply.body.contains("data-quota-status=\"unsupported\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("data-quota-message"),
+        "the state must come with a sentence, not an empty block: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("API key"),
+        "and the sentence says why: {}",
+        reply.body
+    );
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+
+    // The dialog banner copies that sentence instead of writing its own.
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("data-quota-message"),
+        "app.js đọc nguyên văn lý do từ fragment: {}",
+        glue.body
+    );
+}
+
+/// The constraint QA raised on HYP-434, carried into this issue by the CTO: the
+/// provider block only means "an adapter exists and there are live keys", so it
+/// can be `available` while **every** key block failed. The dialog must not
+/// present that as readable quota.
+#[tokio::test]
+async fn a_provider_whose_every_key_fails_is_never_read_as_available() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // Every key of this provider is refused by upstream.
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/balance"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "no"})))
+        .mount(&upstream)
+        .await;
+
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            &format!("{}/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let added = browser
+        .post_form(
+            &format!("/providers/{id}/keys"),
+            &[
+                ("_csrf", &csrf),
+                ("label", "second"),
+                ("api_key", "sk-upstream-FIXTURE-SECOND-4a1d8e"),
+            ],
+        )
+        .await;
+    assert!(added.status < 500, "adding a key must not 5xx");
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    // The input the dialog is handed: the provider block still says `available`,
+    // and both key blocks failed — each with a sentence a human can read.
+    assert!(
+        reply.body.contains("data-quota-scope=\"provider\" data-quota-status=\"available\""),
+        "the provider block is the adapter statement, not availability: {}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body.matches("data-quota-scope=\"key\" data-quota-status=\"error\"").count(),
+        2,
+        "every key block failed: {}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body.matches("data-quota-message").count(),
+        2,
+        "and every failed key says why: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("401"),
+        "the message carries the status code, never the upstream body: {}",
+        reply.body
+    );
+
+    // The dialog half: `app.js` derives the dialog status from the key blocks
+    // and stops the provider block from reading as "còn hàng".
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("section[data-quota-scope=\"key\"]"),
+        "trạng thái dialog phải suy ra từ khối key, không phải khối provider: {}",
+        glue.body
+    );
+    assert!(
+        glue.body.contains("data-quota-derived-note"),
+        "khối provider phải bị vô hiệu khi mọi key lỗi: {}",
+        glue.body
+    );
+    assert!(
+        glue.body.contains("Không key nào trong pool đọc được quota"),
+        "dialog phải có một câu lỗi đọc được ở cấp dialog: {}",
+        glue.body
+    );
+    assert!(
+        glue.body.contains("role', 'alert'") || glue.body.contains("'alert'"),
+        "lỗi cấp dialog phải được thông báo (role=alert): {}",
+        glue.body
+    );
+}
