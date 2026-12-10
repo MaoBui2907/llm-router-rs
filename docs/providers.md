@@ -321,7 +321,61 @@ peak là 01:00–04:00 và 06:00–10:00 UTC, T2–T6 trừ ngày lễ TQ). `mod
 **peak** (cao hơn) để không bao giờ chặn thiếu ngân sách, chấp nhận báo cost cao hơn thực tế vào giờ
 off-peak. Không thêm bảng giá theo giờ trong MVP.
 
-## 6. Ánh xạ sang AC
+## 6. Quota của upstream (HYP-434)
+
+`GET /providers/{id}/quota` (admin session, **read-only**) trả một fragment HTML
+(`src/templates/providers/quota.html`) gồm **một khối provider + một khối cho từng key
+đang bật** trong pool. Luôn `200` khi provider tồn tại: mọi lỗi đều thành **trạng thái
+hiển thị được** bên trong fragment, không bao giờ thành 5xx.
+
+| Trạng thái (`data-quota-status`) | Khi nào |
+| --- | --- |
+| `available` | đọc được số liệu (danh sách metric không rỗng) |
+| `unsupported` | upstream không công bố quota qua API key / chưa có adapter / provider chưa có key khả dụng |
+| `error` | có gọi upstream nhưng không đọc được: 401/403, 404, 5xx, timeout, body sai contract |
+
+**Quyết định contract (contract-first, chốt 10/12/2026).** Mỗi adapter khai báo endpoint +
+cách đọc body + mức bằng chứng; phần gọi mạng, timeout, cache và map lỗi dùng chung
+(`src/admin/provider_quota/mod.rs`).
+
+| Adapter | Upstream | Endpoint | Auth | Mức bằng chứng | Hiển thị |
+| --- | --- | --- | --- | --- | --- |
+| `balance` | DeepSeek | `GET {origin}/user/balance` (gốc host, **không** nằm dưới `/v1`) | bearer | verified against docs | `is_available`, `total_balance` / `granted_balance` / `topped_up_balance` theo `currency` |
+| `key-usage` | OpenRouter | `GET {base_url}/key` | bearer | verified against docs | `usage`, `limit`, `limit_remaining` (fallback `effective_budget`), `limit_reset` / `resets_at`, `is_free_tier` |
+| `session-only` | Command Code | **không gọi** | — | verified against real service | `unsupported` + lý do |
+
+Ghi chú từng quyết định:
+
+- **DeepSeek** — response mẫu từ tài liệu chính thức; key sai trả 401. Endpoint nằm ở gốc host
+  nên adapter dựng URL từ `origin_of(base_url)`, không nối vào `base_url`.
+- **OpenRouter** — `GET /api/v1/credits` (số dư tài khoản) **yêu cầu management key**, không
+  phải key inference mà router lưu ⇒ **không dùng**. `GET /api/v1/key` mô tả chính key đang
+  dùng (usage / limit / còn lại / kỳ reset) và đo được là có thật (key rác → 401, path lạ →
+  404). `limit` vắng hoặc `null` ⇒ hiển thị "không giới hạn", **không** bịa số 0.
+- **Command Code** — tài liệu provider chỉ liệt kê 5 endpoint (`chat/completions`, `responses`,
+  `messages`, `models`, `systemone`), **không có** endpoint quota. `GET /internal/usage` có
+  thật nhưng nằm sau **phiên đăng nhập**: không header → 401 `You're logged out`, và cả
+  `Authorization: Bearer` lẫn `x-api-key` đều 401. Số liệu window 5 giờ / tuần / tháng chỉ xem
+  được qua Studio hoặc lệnh `/usage` của CLI ⇒ adapter **không gọi upstream** và trả
+  `unsupported`. Không dựng số liệu từ nguồn khác.
+- Upstream chưa có adapter ⇒ `unsupported` (adapter `none`), không phải lỗi.
+
+**Bất biến an toàn.** Plaintext key chỉ là biến cục bộ của đúng một request và chỉ dùng làm
+`Authorization: Bearer`; không log, không cache, không vào view model. View model chỉ có
+nhãn/giá trị/thời điểm reset; key được gọi bằng label + 4 ký tự cuối. Thông báo lỗi chỉ chứa
+mã trạng thái hoặc câu chữ của ta — **không** ghép body upstream.
+
+**Vận hành.** Timeout 8 s cho mỗi call; cache trong bộ nhớ 30 s theo `provider_uid|key_uid`
+(không chứa secret) nên bấm dialog nhiều lần không gọi upstream liên tục.
+
+**Thêm upstream mới** = thêm một file adapter trong `src/admin/provider_quota/` + một dòng
+trong `quota_adapter_for` (`src/admin/providers.rs`). Fragment **không** branch theo tên
+provider.
+
+**Ngoài phạm vi.** Ngưỡng cảnh báo, lịch sử quota, billing, và việc gọi upstream bằng
+management key / phiên đăng nhập.
+
+## 7. Ánh xạ sang AC
 
 - **T2.12** — preset chỉ là giá trị điền sẵn: 5 preset điền `base_url` + `auth_kind` + capability + model gợi ý
   (§2, §3); tạo provider ngoài danh sách preset vẫn chạy; `grep -rn preset src/proxy/` rỗng.

@@ -1,0 +1,44 @@
+{#- `/providers/{id}/quota` — read-only quota fragment (HYP-434).
+
+    Generic by construction: this file renders `blocks` and knows nothing about
+    any upstream. A block is a title, a status (`available` / `unsupported` /
+    `error`), a message and a list of metrics (label / value / reset time). A new
+    upstream therefore needs **no** change here — only one more adapter.
+
+    Hard rule: nothing secret can reach this fragment. A key is named by its
+    label and its last four characters; the view model carries no plaintext and
+    no ciphertext, and the message of a failed read is our own sentence (status
+    code only), never the upstream body.
+-#}
+<div data-quota-provider="{{ provider_name }}"
+     data-quota-adapter="{{ adapter_id }}" data-quota-evidence="{{ evidence }}"
+     data-quota-keys="{{ key_count }}">
+  <p class="small text-body-secondary mb-2">
+    {{ display_name }} · <span class="font-monospace text-break">{{ base_url }}</span>
+  </p>
+
+  {% for block in blocks %}
+  <section class="border rounded p-2 mb-2"
+           data-quota-scope="{{ block.scope }}" data-quota-status="{{ block.status }}">
+    <h3 class="h6 mb-1">{{ block.title }}</h3>
+    {% if !block.message.is_empty() %}
+      <p class="small mb-2 {% if block.status == "error" %}text-danger{% else %}text-body-secondary{% endif %}"
+         data-quota-message>{{ block.message }}</p>
+    {% endif %}
+    {% if !block.metrics.is_empty() %}
+      <dl class="row row-cols-2 g-2 small mb-0">
+        {% for metric in block.metrics %}
+        <div class="col">
+          <dt class="fw-normal text-body-secondary mb-0">{{ metric.label }}</dt>
+          <dd class="mb-0 font-monospace text-break" data-quota-metric="{{ metric.label }}">{{ metric.value }}
+            {% if !metric.reset_at.is_empty() %}
+              <span class="d-block text-body-secondary" data-quota-reset>reset: {{ metric.reset_at }}</span>
+            {% endif %}
+          </dd>
+        </div>
+        {% endfor %}
+      </dl>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>

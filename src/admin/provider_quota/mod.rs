@@ -1,0 +1,383 @@
+//! Tầng adapter đọc **quota của upstream** (HYP-434, `docs/providers.md §6`).
+//!
+//! Một adapter trả lời đúng ba câu hỏi cho một upstream:
+//!
+//! 1. endpoint quota nằm ở đâu so với `provider.base_url`;
+//! 2. body JSON 2xx của endpoint đó chứa những "metric" nào (nhãn / giá trị /
+//!    thời điểm reset);
+//! 3. upstream đó có đọc được quota bằng **API key** hay không.
+//!
+//! Mọi thứ còn lại — timeout, cache ngắn hạn, map lỗi 401/403/404/5xx/timeout sang
+//! một trạng thái hiển thị được — là chung và nằm ở [`fetch`]. Nhờ vậy thêm một
+//! upstream mới chỉ cần thêm **một** adapter (một file trong thư mục này) cộng một
+//! dòng chọn adapter ở `src/admin/providers.rs`; UI không biết tên upstream nào.
+//!
+//! Bất biến an toàn:
+//!
+//! * plaintext key upstream chỉ sống trong biến cục bộ của đúng một request và chỉ
+//!   được dùng làm `Authorization: Bearer` — không log, không cache, không đưa vào
+//!   view model hay fragment;
+//! * không có lỗi nào đưa body upstream vào thông báo: thông báo chỉ gồm mã trạng
+//!   thái hoặc câu chữ cố định của ta;
+//! * adapter nào không dùng được bằng API key thì **không gọi upstream** và trả
+//!   [`QuotaOutcome::Unsupported`] — tuyệt đối không bịa số liệu.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+pub mod balance;
+pub mod key_usage;
+pub mod session_only;
+
+/// Trần thời gian cho **một** call đọc quota. Ngắn hơn hẳn budget upstream của
+/// proxy: bấm dialog quota không được treo dashboard.
+pub const QUOTA_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Tuổi thọ của một kết quả đã đọc. Bấm dialog nhiều lần liên tiếp không gọi
+/// upstream liên tục; số liệu quota cũng không cần tươi từng giây.
+pub const CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Một dòng số liệu hiển thị được: nhãn, giá trị đã format sẵn, và thời điểm reset
+/// (rỗng = upstream không công bố).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaMetric {
+    pub label: String,
+    pub value: String,
+    pub reset_at: String,
+}
+
+impl QuotaMetric {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            reset_at: String::new(),
+        }
+    }
+
+    pub fn with_reset(mut self, reset_at: impl Into<String>) -> Self {
+        self.reset_at = reset_at.into();
+        self
+    }
+}
+
+/// Kết quả đọc quota của **một** đối tượng (provider hoặc một key trong pool).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaOutcome {
+    /// Đọc được: danh sách metric (không rỗng).
+    Available(Vec<QuotaMetric>),
+    /// Upstream không công bố quota qua API key (hoặc chưa có adapter).
+    Unsupported(String),
+    /// Có gọi upstream nhưng không đọc được: 401/403/404/5xx/timeout/body hỏng.
+    Failed(String),
+}
+
+impl QuotaOutcome {
+    /// `available` / `unsupported` / `error` — giá trị của `data-quota-status`.
+    pub fn status(&self) -> &'static str {
+        match self {
+            QuotaOutcome::Available(_) => "available",
+            QuotaOutcome::Unsupported(_) => "unsupported",
+            QuotaOutcome::Failed(_) => "error",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            QuotaOutcome::Available(_) => "",
+            QuotaOutcome::Unsupported(message) | QuotaOutcome::Failed(message) => message,
+        }
+    }
+
+    pub fn metrics(&self) -> &[QuotaMetric] {
+        match self {
+            QuotaOutcome::Available(metrics) => metrics,
+            _ => &[],
+        }
+    }
+}
+
+/// Adapter cho một upstream. Chỉ là **shape** (endpoint + cách đọc body), không
+/// phải logic gọi mạng — phần đó dùng chung ở [`fetch`].
+pub trait QuotaAdapter: Send + Sync {
+    /// Định danh máy đọc được, đưa vào `data-quota-adapter`.
+    fn id(&self) -> &'static str;
+
+    /// Mức bằng chứng của contract (`docs/providers.md §6`): "verified against
+    /// docs" / "verified against real service" / "stub only".
+    fn evidence(&self) -> &'static str;
+
+    /// URL quota tuyệt đối, dựng từ `provider.base_url`.
+    fn endpoint(&self, base_url: &str) -> Result<String, String>;
+
+    /// Đọc body JSON 2xx thành metric. Trả `Err` khi body không đúng contract.
+    fn parse(&self, body: &serde_json::Value) -> Result<Vec<QuotaMetric>, String>;
+
+    /// `false` khi upstream chỉ cho đọc quota bằng phiên đăng nhập tương tác —
+    /// khi đó adapter **không** gọi upstream.
+    fn usable_with_api_key(&self) -> bool {
+        true
+    }
+
+    /// Lý do hiển thị khi [`QuotaAdapter::usable_with_api_key`] là `false`.
+    fn unsupported_reason(&self) -> String {
+        "Upstream không công bố quota qua API key.".to_string()
+    }
+}
+
+/// `scheme://host[:port]` của `base_url` — cho endpoint nằm ngoài version prefix
+/// (vd balance của tài khoản nằm ở gốc host chứ không phải dưới `/v1`).
+pub fn origin_of(base_url: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(base_url.trim())
+        .map_err(|_| "base_url của provider không phải URL hợp lệ".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "base_url của provider không có host".to_string())?;
+    match url.port() {
+        Some(port) => Ok(format!("{}://{host}:{port}", url.scheme())),
+        None => Ok(format!("{}://{host}", url.scheme())),
+    }
+}
+
+/// Nối một path vào `base_url` (bỏ dấu `/` thừa ở cả hai đầu).
+pub fn join_base(base_url: &str, path: &str) -> Result<String, String> {
+    // Chỉ để chắc base_url parse được; đường dẫn của provider được giữ nguyên.
+    reqwest::Url::parse(base_url.trim())
+        .map_err(|_| "base_url của provider không phải URL hợp lệ".to_string())?;
+    Ok(format!(
+        "{}/{}",
+        base_url.trim().trim_end_matches('/'),
+        path.trim_start_matches('/')
+    ))
+}
+
+/// Đọc một số từ JSON: chấp nhận cả `12.5` lẫn `"12.5"` (nhiều upstream trả số
+/// dưới dạng chuỗi để giữ độ chính xác thập phân).
+pub fn number_of(value: Option<&serde_json::Value>) -> Option<f64> {
+    match value? {
+        serde_json::Value::Number(number) => number.as_f64(),
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// Format một số tiền/quota về dạng đọc được, không làm tròn mất phần lẻ có nghĩa.
+pub fn format_amount(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    if rounded.fract() == 0.0 {
+        format!("{rounded:.0}")
+    } else {
+        format!("{rounded:.2}")
+    }
+}
+
+/// Cache trong bộ nhớ (theo tiến trình): `cache_key` → (thời điểm đọc, kết quả).
+///
+/// Giá trị cache **không chứa secret** — chỉ có metric hoặc câu thông báo.
+fn cache() -> &'static Mutex<HashMap<String, (Instant, QuotaOutcome)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, QuotaOutcome)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Kết quả còn hạn cho `cache_key`, nếu có.
+pub fn cached_outcome(cache_key: &str) -> Option<QuotaOutcome> {
+    let guard = cache().lock().ok()?;
+    let (stored_at, outcome) = guard.get(cache_key)?;
+    if stored_at.elapsed() < CACHE_TTL {
+        Some(outcome.clone())
+    } else {
+        None
+    }
+}
+
+fn store_outcome(cache_key: &str, outcome: &QuotaOutcome) {
+    if let Ok(mut guard) = cache().lock() {
+        guard.insert(cache_key.to_string(), (Instant::now(), outcome.clone()));
+    }
+}
+
+/// Xoá cache — chỉ để test kiểm chứng nhánh "gọi upstream thật".
+pub fn clear_cache() {
+    if let Ok(mut guard) = cache().lock() {
+        guard.clear();
+    }
+}
+
+/// Một thông báo cho từng nhóm mã trạng thái. Không bao giờ ghép body upstream.
+pub fn describe_status(status: u16) -> String {
+    match status {
+        401 | 403 => format!("Upstream từ chối key (HTTP {status})."),
+        404 => format!("Endpoint quota không tồn tại (HTTP {status})."),
+        500..=599 => format!("Upstream đang lỗi (HTTP {status})."),
+        other => format!("Upstream trả HTTP {other}."),
+    }
+}
+
+fn describe_transport(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        format!(
+            "Upstream không phản hồi trong {} s.",
+            QUOTA_TIMEOUT.as_secs()
+        )
+    } else if err.is_connect() {
+        "Không kết nối được tới upstream.".to_string()
+    } else {
+        "Lỗi khi gọi upstream.".to_string()
+    }
+}
+
+/// Đọc quota của một credential.
+///
+/// `api_key` là plaintext chỉ tồn tại trong biến cục bộ của request gọi hàm này;
+/// nó chỉ được dùng làm `Authorization: Bearer` và không đi vào log hay cache.
+/// `cache_key` phải là định danh ổn định của credential (vd `provider_uid|key_uid`).
+pub async fn fetch(
+    adapter: &dyn QuotaAdapter,
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    cache_key: &str,
+) -> QuotaOutcome {
+    if !adapter.usable_with_api_key() {
+        // Không gọi upstream: biết trước là không đọc được bằng API key.
+        return QuotaOutcome::Unsupported(adapter.unsupported_reason());
+    }
+
+    if let Some(hit) = cached_outcome(cache_key) {
+        return hit;
+    }
+
+    let url = match adapter.endpoint(base_url) {
+        Ok(url) => url,
+        Err(message) => return QuotaOutcome::Failed(message),
+    };
+
+    let response = http
+        .get(&url)
+        .timeout(QUOTA_TIMEOUT)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .bearer_auth(api_key)
+        .send()
+        .await;
+
+    let outcome = match response {
+        Ok(response) => {
+            let status = response.status();
+            if !status.is_success() {
+                tracing::warn!(
+                    adapter = adapter.id(),
+                    status = status.as_u16(),
+                    "quota read refused by upstream"
+                );
+                QuotaOutcome::Failed(describe_status(status.as_u16()))
+            } else {
+                match response.json::<serde_json::Value>().await {
+                    Ok(body) => match adapter.parse(&body) {
+                        Ok(metrics) if !metrics.is_empty() => QuotaOutcome::Available(metrics),
+                        Ok(_) => QuotaOutcome::Failed(
+                            "Upstream trả 200 nhưng không có số liệu quota.".to_string(),
+                        ),
+                        Err(message) => QuotaOutcome::Failed(message),
+                    },
+                    Err(_) => QuotaOutcome::Failed(
+                        "Upstream trả body không phải JSON hợp lệ.".to_string(),
+                    ),
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                adapter = adapter.id(),
+                "quota read failed at transport level"
+            );
+            QuotaOutcome::Failed(describe_transport(&err))
+        }
+    };
+
+    store_outcome(cache_key, &outcome);
+    outcome
+}
+
+/// Một khối hiển thị trong fragment: provider hoặc một key trong pool.
+#[derive(Debug, Clone)]
+pub struct QuotaBlock {
+    /// `provider` hoặc `key`.
+    pub scope: &'static str,
+    pub title: String,
+    pub status: &'static str,
+    pub message: String,
+    pub metrics: Vec<QuotaMetric>,
+}
+
+impl QuotaBlock {
+    pub fn new(scope: &'static str, title: impl Into<String>, outcome: &QuotaOutcome) -> Self {
+        Self {
+            scope,
+            title: title.into(),
+            status: outcome.status(),
+            message: outcome.message().to_string(),
+            metrics: outcome.metrics().to_vec(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_keeps_the_port_and_drops_the_path() {
+        assert_eq!(
+            origin_of("https://api.example.test/v1").unwrap(),
+            "https://api.example.test"
+        );
+        assert_eq!(
+            origin_of("http://127.0.0.1:8080/v1/").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert!(origin_of("not a url").is_err());
+    }
+
+    #[test]
+    fn join_base_normalises_slashes() {
+        assert_eq!(
+            join_base("https://api.example.test/api/v1/", "/key").unwrap(),
+            "https://api.example.test/api/v1/key"
+        );
+    }
+
+    #[test]
+    fn numbers_accept_strings_and_numbers() {
+        let body = serde_json::json!({"a": 12.5, "b": "110.00", "c": null});
+        assert_eq!(number_of(body.get("a")), Some(12.5));
+        assert_eq!(number_of(body.get("b")), Some(110.0));
+        assert_eq!(number_of(body.get("c")), None);
+        assert_eq!(number_of(body.get("missing")), None);
+    }
+
+    #[test]
+    fn amounts_keep_two_decimals_only_when_needed() {
+        assert_eq!(format_amount(110.0), "110");
+        assert_eq!(format_amount(74.5), "74.50");
+        assert_eq!(format_amount(0.125), "0.13");
+    }
+
+    #[test]
+    fn statuses_map_to_three_displayable_states() {
+        assert_eq!(QuotaOutcome::Available(vec![]).status(), "available");
+        assert_eq!(
+            QuotaOutcome::Unsupported("x".into()).status(),
+            "unsupported"
+        );
+        assert_eq!(QuotaOutcome::Failed("x".into()).status(), "error");
+    }
+
+    #[test]
+    fn error_text_never_needs_the_upstream_body() {
+        assert!(describe_status(401).contains("401"));
+        assert!(describe_status(404).contains("404"));
+        assert!(describe_status(503).contains("503"));
+        assert!(describe_status(418).contains("418"));
+    }
+}
