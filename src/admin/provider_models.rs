@@ -778,7 +778,7 @@ mod tests {
 
         // No `api`: the list decides, and a missing list keeps the model.
         assert!(supports_chat(&json!({
-            "id": "openrouter-style",
+            "id": "list-style",
             "supported_endpoints": ["/chat/completions"]
         })));
         assert!(!supports_chat(&json!({

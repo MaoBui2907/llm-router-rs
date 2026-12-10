@@ -597,7 +597,10 @@ async fn an_opencode_go_alias_streams_byte_identical_frames_and_logs_the_usage_r
     Mock::given(method("POST"))
         .and(path("/go/openai/v1/chat/completions"))
         .and(header_exists("x-opencode-session"))
+        // Highest priority: on equal priority the first mounted mock wins, and the
+        // header-less reject mock above is path-only.
         .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "text/event-stream"))
+        .with_priority(1)
         .mount(&server)
         .await;
 

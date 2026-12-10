@@ -1357,9 +1357,12 @@ async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
     Mock::given(method("POST"))
         .and(path("/go/openai/v1/chat/completions"))
         .and(header_exists("x-opencode-session"))
+        // Highest priority: on equal priority the first mounted mock wins, and the
+        // header-less reject mock above is path-only.
         .respond_with(
             ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
         )
+        .with_priority(1)
         .mount(&server)
         .await;
     let harness = Harness::start().await;
