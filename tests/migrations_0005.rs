@@ -40,8 +40,16 @@ async fn pool_at_0004(path: &Path) -> SqlitePool {
     sqlx::raw_sql(M0004).execute(&mut conn).await.expect("0004");
     conn.close().await.unwrap();
 
+    // **One** connection on purpose (HYP-440). Every test in this file touches its
+    // scratch database strictly sequentially, so extra connections buy nothing —
+    // and they cost correctness: sqlx hands statements to whichever connection is
+    // free, and SQLite caches the schema per connection. A `DROP INDEX` on one
+    // connection followed by a `CREATE` on another was answered with stale
+    // "index ... already exists" on ~45% of runs (it made this file's DDL test
+    // pass for the wrong reason and then fail on the restore). One connection sees
+    // its own DDL, which is what these tests assert on.
     SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(1)
         .connect(&format!("sqlite://{}", path.display()))
         .await
         .expect("opens the pool")
@@ -281,9 +289,15 @@ async fn two_aliases_may_share_a_name_on_different_planes() {
     )
     .execute(&pool)
     .await;
+    let refusal = rebuild.expect_err(
+        "the pre-0005 index cannot be restored on this data — the snapshot is the way back",
+    );
+    // …and it must refuse for the *right* reason: the data violates the old
+    // index, not "the name is taken" (that stale-cache answer made this test
+    // pass for the wrong reason before HYP-440).
     assert!(
-        rebuild.is_err(),
-        "the pre-0005 index cannot be restored on this data — the snapshot is the way back"
+        refusal.to_string().contains("UNIQUE constraint failed"),
+        "the old index refuses the data, not the name: {refusal}"
     );
 
     // Put the real index back so the rest of the assertions run on the shipped
@@ -327,7 +341,11 @@ async fn the_same_name_on_the_same_plane_is_still_refused() {
     .bind(NOW)
     .execute(&pool)
     .await;
-    assert!(archived.is_ok());
+    assert_eq!(
+        archived.unwrap().rows_affected(),
+        1,
+        "the live row is archived"
+    );
     let retried = sqlx::query(
         "INSERT INTO model_alias (alias, provider_id, upstream_model, price_in_micro_per_mtok, \
             price_out_micro_per_mtok, enabled, created_at, updated_at) \
@@ -337,7 +355,11 @@ async fn the_same_name_on_the_same_plane_is_still_refused() {
     .bind(NOW)
     .execute(&pool)
     .await;
-    assert!(retried.is_ok(), "an archived alias does not hold the name");
+    assert!(
+        retried.is_ok(),
+        "an archived alias does not hold the name: {:?}",
+        retried.err()
+    );
 }
 
 // ---------------------------------------------------------------------------
