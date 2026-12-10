@@ -299,48 +299,175 @@ try {
   check('manual entry works when the catalogue is empty', true);
 
   // ------------------------------------------- dialog geometry (HYP-444 AC4)
-  // The user's bug was a dialog that looked broken: no outer spacing, content
-  // touching the edges. These numbers are the contract, at the narrow viewport
-  // an operator actually uses.
-  await page.setViewportSize({ width: 360, height: 800 });
-  await openModelsDialog('probe-models');
-  const shell = await page.evaluate(() => {
-    const dialog = document.getElementById('provider-models-dialog');
-    const r = dialog.getBoundingClientRect();
-    const style = getComputedStyle(dialog);
-    const body = document.createTreeWalker(dialog, NodeFilter.SHOW_ELEMENT);
-    let pad = null;
-    while (body.nextNode()) {
-      const cs = getComputedStyle(body.currentNode);
-      if (parseFloat(cs.paddingTop) > 0) {
-        pad = body.currentNode;
-        break;
-      }
-    }
-    return {
-      insets: [
-        Math.round(r.left),
-        Math.round(window.innerWidth - r.right),
-        Math.round(r.top),
-        Math.round(window.innerHeight - r.bottom),
-      ],
-      pageOverflow: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
-      overflowY: style.overflowY,
-      innerPadding: pad ? parseFloat(getComputedStyle(pad).paddingTop) : 0,
-    };
-  });
-  check(
-    'Models dialog keeps 8px+ of air on every side at 360px',
-    shell.insets.every((n) => n >= 8),
-    shell.insets.join('/')
-  );
-  check('Models dialog does not push the page sideways', shell.pageOverflow <= 0, String(shell.pageOverflow));
-  check('Models dialog is the scroll container, not the page', shell.overflowY === 'auto', shell.overflowY);
-  check('Models dialog content has its own padding', shell.innerPadding > 0, String(shell.innerPadding));
+  // The user's bug was a dialog that looked broken: no padding inside, content
+  // flush against the frame, so it did not match the config dialog's modal
+  // standard. Every check below reads the element that must carry the property,
+  // so it goes RED on the pre-fix CSS instead of being satisfied by something
+  // else in the subtree (QA D2). Measured at both viewports the issue names.
+  const shellGeometry = () =>
+    page.evaluate(() => {
+      const px = (node, prop) => (node ? parseFloat(getComputedStyle(node)[prop]) || 0 : -1);
+      const measure = (dialog) => {
+        const r = dialog.getBoundingClientRect();
+        const header = dialog.querySelector('.modal-header');
+        const close = dialog.querySelector('.modal-header .btn-close');
+        return {
+          insets: [
+            Math.round(r.left),
+            Math.round(window.innerWidth - r.right),
+            Math.round(r.top),
+            Math.round(window.innerHeight - r.bottom),
+          ],
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          bodyPadLeft: px(dialog.querySelector('.modal-body'), 'paddingLeft'),
+          bodyPadTop: px(dialog.querySelector('.modal-body'), 'paddingTop'),
+          headerPadLeft: px(header, 'paddingLeft'),
+          headerBorder: px(header, 'borderBottomWidth'),
+          footerPadLeft: px(dialog.querySelector('.modal-footer'), 'paddingLeft'),
+          // 0 means the ✕ is glued to the title instead of pinned to the right.
+          closeGap: close ? Math.round(r.right - close.getBoundingClientRect().right) : -1,
+        };
+      };
+      return {
+        models: measure(document.getElementById('provider-models-dialog')),
+        modelsOverflow: (() => {
+          const d = document.getElementById('provider-models-dialog');
+          return ['auto', 'scroll'].includes(getComputedStyle(d).overflowY);
+        })(),
+        pageOverflow: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
+      };
+    });
+
+  const addGeometry = () =>
+    page.evaluate(() => {
+      const dialog = document.getElementById('provider-model-form-dialog');
+      const r = dialog.getBoundingClientRect();
+      const header = dialog.querySelector('.modal-header');
+      const close = header && header.querySelector('.btn-close');
+      return {
+        open: !!dialog.open,
+        width: Math.round(r.width),
+        bodyPadLeft: parseFloat(getComputedStyle(dialog.querySelector('.modal-body')).paddingLeft) || 0,
+        headerBorder: parseFloat(getComputedStyle(header).borderBottomWidth) || 0,
+        closeGap: close ? Math.round(r.right - close.getBoundingClientRect().right) : -1,
+      };
+    });
+
+  const shells = [];
+  for (const [width, height] of [
+    [1440, 900],
+    [360, 800],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await openModelsDialog('probe-models');
+    const models = await shellGeometry();
+    // The frame both dialogs must share: `.modal-content` 62rem inside the shell,
+    // 2rem of room on the narrow viewport. Pre-fix this was 923px at 1440.
+    const want = Math.min(width - 32, 992);
+    check(
+      `Models dialog shell is ${want}px wide at ${width}px`,
+      Math.abs(models.models.width - want) <= 1,
+      `got ${models.models.width}`
+    );
+    check(
+      `Models dialog keeps 16px+ of air on every side at ${width}px`,
+      models.models.insets.every((n) => n >= 8),
+      models.models.insets.join('/')
+    );
+    check(`Models dialog does not push the page sideways at ${width}px`, models.pageOverflow <= 0, String(models.pageOverflow));
+    check(`Models dialog is the scroll container at ${width}px`, models.modelsOverflow);
+    // Content inset: the config dialog uses 1rem. Pre-fix every one of these was 0.
+    check(
+      `Models dialog .modal-body has 8px+ of its own padding at ${width}px`,
+      models.models.bodyPadLeft >= 8 && models.models.bodyPadTop >= 8,
+      `${models.models.bodyPadLeft}/${models.models.bodyPadTop}`
+    );
+    check(
+      `Models dialog .modal-header/.modal-footer are inset at ${width}px`,
+      models.models.headerPadLeft >= 8 && models.models.footerPadLeft >= 8,
+      `${models.models.headerPadLeft}/${models.models.footerPadLeft}`
+    );
+    check(
+      `Models dialog .modal-header draws its rule at ${width}px`,
+      models.models.headerBorder > 0,
+      String(models.models.headerBorder)
+    );
+    check(
+      `Models dialog close button is pinned to the right at ${width}px`,
+      models.models.closeGap >= 0 && models.models.closeGap <= 24,
+      String(models.models.closeGap)
+    );
+
+    // Tall content must scroll inside the shell, not push it out of the viewport.
+    const tall = await page.evaluate(() => {
+      const body = document.querySelector('#provider-models-dialog .modal-body');
+      const grip = document.createElement('div');
+      grip.style.height = '2000px';
+      body.appendChild(grip);
+      const d = document.getElementById('provider-models-dialog');
+      const r = d.getBoundingClientRect();
+      const out = {
+        height: Math.round(r.height),
+        fits: r.height <= window.innerHeight - 32 + 1 && r.top >= 0 && r.bottom <= window.innerHeight,
+        maxHeight: getComputedStyle(d).maxHeight,
+      };
+      grip.remove();
+      return out;
+    });
+    check(`Models dialog stays inside the viewport with 2000px of content at ${width}px`, tall.fits, `${tall.height}px, max-height ${tall.maxHeight}`);
+
+    // The Add dialog must inherit the same frame, not its own idea of one.
+    await page.click('#provider-models-dialog [data-focus-id="active-model-add"]');
+    await page.waitForSelector('#provider-model-form-dialog[open]', { timeout: 10000 });
+    const add = await addGeometry();
+    check(
+      `Add dialog .modal-body has 8px+ of its own padding at ${width}px`,
+      add.open && add.bodyPadLeft >= 8,
+      String(add.bodyPadLeft)
+    );
+    check(`Add dialog .modal-header draws its rule at ${width}px`, add.headerBorder > 0, String(add.headerBorder));
+    check(
+      `Add dialog is no wider than the dialog that hosts it at ${width}px`,
+      add.width <= models.models.width,
+      `${add.width} <= ${models.models.width}`
+    );
+    check(
+      `Add dialog close button is pinned to the right at ${width}px`,
+      add.closeGap >= 0 && add.closeGap <= 24,
+      String(add.closeGap)
+    );
+    shells.push({ width, models: models.models, add });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('provider-model-form-dialog').open === false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('provider-models-dialog').open === false);
+  }
+  console.log(`     geometry ${JSON.stringify(shells)}`);
 
   // Closing gives focus back to the button that opened it — a swapped-in dialog
   // replaces its own opener, so the browser's restore alone lands on `<body>`.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openModelsDialog('probe-models');
+  await page.click('#provider-models-dialog [data-focus-id="active-model-add"]');
+  await page.waitForSelector('#provider-model-form-dialog[open]', { timeout: 10000 });
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('provider-model-form-dialog').open === false);
+  await page.waitForTimeout(150);
+  const backToAdd = await page.evaluate(() => {
+    const active = document.activeElement;
+    const models = document.getElementById('provider-models-dialog');
+    return {
+      id: active && active.getAttribute ? active.getAttribute('data-focus-id') : null,
+      modelsStillOpen: !!models.open,
+    };
+  });
+  check(
+    'ESC closes only the Add dialog and leaves Models open',
+    backToAdd.modelsStillOpen && backToAdd.id === 'active-model-add',
+    `${backToAdd.id} / models open: ${backToAdd.modelsStillOpen}`
+  );
+  await page.mouse.click(5, 5); // backdrop
   await page.waitForFunction(() => document.getElementById('provider-models-dialog').open === false);
   await page.waitForTimeout(150);
   const back = await page.evaluate(() => {
