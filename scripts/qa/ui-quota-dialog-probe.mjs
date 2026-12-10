@@ -28,7 +28,9 @@
  *      a blank line;
  *   4. a card with no row yet opens the same dialog with a readable sentence and
  *      fires no request;
- *   5. the summary is idempotent — a second `afterSwap` cannot stack a banner.
+ *   5. the summary is idempotent — a second `afterSwap` cannot stack a banner;
+ *   6. the same fragment with the two decorative classes stripped (what
+ *      HYP-436 does to `quota.html`) still gets the dialog-level banner.
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -178,7 +180,7 @@ if (keyBlocks > 0 && failedKeys === keyBlocks) {
   );
   check(
     'the fragment root carries the derived status',
-    body.querySelector('.provider-quota')?.getAttribute('data-quota-dialog-status') === 'error',
+    body.querySelector('[data-quota-provider]')?.getAttribute('data-quota-dialog-status') === 'error',
   );
   // 5. a second swap of the same content must not stack a second banner.
   swap(window);
@@ -216,8 +218,42 @@ if (fragment.includes('data-quota-status="unsupported"')) {
   );
   check(
     'unconfigured card says it is not a quota read',
-    body.querySelector('.provider-quota')?.getAttribute('data-quota-dialog-status') === 'unconfigured',
+    body.querySelector('[data-quota-provider]')?.getAttribute('data-quota-dialog-status') === 'unconfigured',
   );
+}
+
+// 6. QA's repro, kept as a regression check (blocker of the first review).
+// HYP-436 removes the two decorative classes from `quota.html` and keeps every
+// `data-quota-*`. With the classes stripped from the **real** fragment the
+// dialog must still say so at dialog level: before the fix the root lookup
+// returned null, `summarizeQuota` returned silently, no banner appeared and the
+// provider block kept reading `available` above a list of failed keys.
+if (keyBlocks > 0 && failedKeys === keyBlocks) {
+  const stripped = fragment.replace(/\s*provider-quota/g, '').replace(/\s*quota-block/g, '');
+  check(
+    'the stripped fragment really lost both classes',
+    !stripped.includes('provider-quota') && !stripped.includes('quota-block'),
+  );
+  const window = pageWith(stripped);
+  const body = swap(window);
+  const summary = body.querySelector('[data-quota-dialog-summary]');
+  const provider = body.querySelector('section[data-quota-scope="provider"]');
+  check(
+    'classes stripped → the banner is still there',
+    summary?.getAttribute('role') === 'alert',
+    summary?.textContent ?? 'NONE',
+  );
+  check(
+    'classes stripped → the provider block is still downgraded',
+    provider?.getAttribute('data-quota-status') === 'error',
+    provider?.getAttribute('data-quota-status') ?? '',
+  );
+  check(
+    'classes stripped → the root still carries the derived status',
+    body.querySelector('[data-quota-provider]')?.getAttribute('data-quota-dialog-status') === 'error',
+  );
+} else {
+  console.log('skip class-stripped case (not an every-key-failed provider)');
 }
 
 const failed = results.filter((result) => !result.ok);

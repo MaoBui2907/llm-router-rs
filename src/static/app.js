@@ -438,12 +438,26 @@
     return alert;
   }
 
+  // The fragment root is located by an **attribute**, never by a class. The two
+  // decorative classes the fragment carries today are being removed from it
+  // (HYP-436), and a `null` root below returns silently — no banner, and the
+  // provider block left reading `available` above a list of failed keys, which
+  // is exactly the state the HYP-434 review forbids. Anchoring on the attribute
+  // the fragment keeps, with a fallback to the parent of any quota section,
+  // means a template cleanup can never switch the dialog-level status off.
+  function quotaRoot(body) {
+    var root = body.querySelector('[data-quota-provider]');
+    if (root) return root;
+    var section = body.querySelector('section[data-quota-scope]');
+    return section ? section.parentElement : null;
+  }
+
   // Runs on the swapped-in dialog body. Idempotent: the attribute it writes on
   // the fragment root is also the guard, so a second `afterSwap` for the same
   // content cannot stack a second banner.
   function summarizeQuota(body) {
     if (!body) return;
-    var root = body.querySelector('.provider-quota');
+    var root = quotaRoot(body);
     if (!root || root.getAttribute('data-quota-dialog-status')) return;
 
     var provider = root.querySelector('section[data-quota-scope="provider"]');
@@ -497,7 +511,8 @@
 
     body.textContent = '';
     var root = document.createElement('div');
-    root.className = 'provider-quota';
+    // Same anchor as the swapped-in fragment: an attribute, not a class.
+    root.setAttribute('data-quota-provider', elt.getAttribute('data-open-quota') || '');
     root.setAttribute('data-quota-dialog-status', 'unconfigured');
 
     var head = document.createElement('div');

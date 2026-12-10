@@ -692,8 +692,8 @@ async fn the_quota_fragment_carries_the_provider_and_every_key_block() {
     let reply = browser.get(&format!("/providers/{id}/quota")).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(
-        reply.body.contains("class=\"provider-quota\""),
-        "the dialog gets the quota root it summarises: {}",
+        reply.body.contains("data-quota-provider="),
+        "the dialog gets the quota root it summarises, by attribute: {}",
         reply.body
     );
     assert_eq!(
@@ -877,6 +877,54 @@ async fn a_provider_whose_every_key_fails_is_never_read_as_available() {
     assert!(
         glue.body.contains("role', 'alert'") || glue.body.contains("'alert'"),
         "lỗi cấp dialog phải được thông báo (role=alert): {}",
+        glue.body
+    );
+}
+
+/// The blocker QA raised on this issue, kept as a guard. HYP-436 removes the two
+/// decorative classes from `quota.html` (a file of HYP-434) and keeps every
+/// `data-quota-*`; the dialog must therefore never anchor on a class. QA's repro:
+/// with the class gone, `app.js` found no root and returned **silently** — no
+/// `role="alert"` banner, and the provider block still reading `available` above
+/// a list of failed keys. The runtime half of the repro (the real fragment with
+/// both classes stripped, still producing the banner) lives in
+/// `scripts/qa/ui-quota-dialog-probe.mjs`; this half runs in CI and goes red the
+/// moment anyone re-anchors on a class the fragment is about to lose.
+#[tokio::test]
+async fn the_dialog_never_anchors_on_a_class_the_quota_fragment_is_losing() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    // `commandcode` is session-only: the adapter answers without calling
+    // upstream, so this guard needs no stub and no network.
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "commandcode",
+            "https://api.commandcode.ai/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("data-quota-provider="),
+        "the fragment keeps the attribute the dialog anchors on: {}",
+        reply.body
+    );
+
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("[data-quota-provider]"),
+        "app.js phải neo vào attribute mà fragment giữ: {}",
+        glue.body
+    );
+    assert!(
+        !glue.body.contains("provider-quota"),
+        "app.js không được neo vào class mà HYP-436 xoá — mất root là return im lặng, \
+         không banner và khối provider vẫn đọc là available: {}",
         glue.body
     );
 }
