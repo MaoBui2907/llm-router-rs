@@ -250,6 +250,33 @@
       nativeDialog.showModal();
       return;
     }
+
+    // Nested dialogs swapped in by htmx (HYP-429/T2: the provider dialog's
+    // "Models" sub-dialog and its Add form) open themselves *after* their
+    // content is in place. They are native `<dialog>` + `showModal()` for the
+    // same reason the confirm is: `#provider-dialog` is in the top layer, and a
+    // Bootstrap `.modal` from inside it can never be seen (HYP-420).
+    //
+    // `outerHTML` swaps replace the target, so re-resolve it by id first — the
+    // detached node still matches `data-open-on-swap` but is no longer in the
+    // document, and opening that one would leave the operator with nothing.
+    var openable = [];
+    var scope = region.isConnected ? region : (target.id && document.getElementById(target.id));
+    if (scope) {
+      if (scope.matches && scope.matches('dialog[data-open-on-swap]')) openable.push(scope);
+      openable = openable.concat(
+        Array.prototype.slice.call(scope.querySelectorAll('dialog[data-open-on-swap]'))
+      );
+    }
+    openable.forEach(function (dialog) {
+      if (dialog.open) return;
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();               // top layer, stacked above its parent
+      } else {
+        dialog.setAttribute('open', '');  // very old engine: still visible
+      }
+    });
+    if (openable.length) return;
     var modal = target.closest('.modal');
     if (!modal || modal.classList.contains('show')) return;
     window.bootstrap.Modal.getOrCreateInstance(modal).show();

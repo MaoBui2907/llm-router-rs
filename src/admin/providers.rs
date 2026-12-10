@@ -96,6 +96,21 @@ pub fn routes() -> Router<AppState> {
         .route("/providers/{id}/keys/{key_id}/move", post(move_key))
         .route("/providers/{id}/keys/{key_id}/archive", post(archive_key))
         .route("/providers/{id}/keys/{key_id}/test", post(test_key))
+        // HYP-429/T2 — dialog con "Models" (fragment htmx). Nhánh `/dialog` giữ
+        // các route JSON của T1 (`/providers/{id}/active-models…`) nguyên vẹn:
+        // cùng một module dữ liệu, hai bề mặt trả lời khác nhau.
+        .route(
+            "/providers/{id}/active-models/dialog",
+            get(active_models_dialog).post(active_models_add),
+        )
+        .route(
+            "/providers/{id}/active-models/dialog/{model_id}/toggle",
+            post(active_models_toggle),
+        )
+        .route(
+            "/providers/{id}/active-models/dialog/{model_id}/archive",
+            post(active_models_archive),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -3202,6 +3217,415 @@ async fn probe_one_key(
 }
 
 // ---------------------------------------------------------------------------
+// HYP-429/T2 — dialog con "Models": model đang active của một provider
+// ---------------------------------------------------------------------------
+
+/// Một hàng model active như dialog in ra. Không có cột nào của `provider_key`
+/// hay `provider.api_key_*` ở đây, nên markup không thể lộ secret.
+struct ActiveModelRow {
+    id: i64,
+    display_name: String,
+    upstream_model: String,
+    enabled: bool,
+}
+
+/// Một option của dropdown "model của provider".
+struct ActiveModelOption {
+    id: String,
+    /// `id — tên · ngữ cảnh · giá vào`, dựng sẵn ở Rust để template không format số.
+    label: String,
+    /// Đã active rồi ⇒ khoá option (server vẫn chặn trùng ở tầng dưới).
+    taken: bool,
+    selected: bool,
+}
+
+/// Trạng thái form Add khi dialog trả nó (mở lần đầu hoặc sau lỗi).
+struct ActiveModelFormState {
+    display_name: String,
+    upstream_model: String,
+    error: String,
+    /// `false` ⇒ không có dropdown dùng được: form chuyển sang nhập tay.
+    catalogue_ok: bool,
+    catalogue_detail: String,
+    catalogue_notice: String,
+    catalogue_hint: String,
+    options: Vec<ActiveModelOption>,
+}
+
+/// Kết quả dựng dropdown: `usable` chọn nhánh template, ba chuỗi còn lại là để
+/// nói rõ cho operator vì sao (QA HYP-431 D1: 200 mà rỗng cũng không được kẹt).
+struct ActiveModelCatalogue {
+    usable: bool,
+    detail: String,
+    notice: String,
+    hint: String,
+    options: Vec<ActiveModelOption>,
+}
+
+/// Fragment `providers/active_models.html` — **cả** dialog con, kèm form Add khi
+/// `form_open`. Trường `form_*` phẳng vì `active_models_form.html` được
+/// `{% include %}` vào đây (askama resolve file include theo context của
+/// template cha), giống hệt cách `dialog.html` include `keys.html`.
+#[derive(Template)]
+#[template(path = "providers/active_models.html")]
+struct ActiveModelsTemplate {
+    base: Base,
+    provider_id: i64,
+    display_name: String,
+    base_url: String,
+    models: Vec<ActiveModelRow>,
+    model_count: usize,
+    error: String,
+    notice: String,
+    form_open: bool,
+    form_error: String,
+    form_display_name: String,
+    form_upstream_model: String,
+    form_catalogue_ok: bool,
+    form_catalogue_detail: String,
+    form_catalogue_notice: String,
+    form_catalogue_hint: String,
+    form_options: Vec<ActiveModelOption>,
+}
+
+/// Form của `POST /providers/{id}/active-models/dialog`.
+#[derive(Debug, Default, Deserialize)]
+struct NewActiveModelForm {
+    #[serde(rename = "_csrf", default)]
+    csrf: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    upstream_model: String,
+}
+
+/// Lời nhắc cho operator, lấy từ `ModelError` mà không lộ chi tiết nội bộ.
+fn active_model_error_message(err: &crate::admin::provider_active_models::ModelError) -> String {
+    use crate::admin::provider_active_models::ModelError as E;
+    match err {
+        E::BadRequest(m) | E::Forbidden(m) | E::NotFound(m) | E::Conflict(m) => m.clone(),
+        E::Internal(detail) => {
+            tracing::error!(error = %detail, "provider active-model dialog action failed");
+            "Lỗi hệ thống khi xử lý yêu cầu — chi tiết đã ghi vào log máy chủ.".to_string()
+        }
+    }
+}
+
+/// Dựng dropdown từ `GET {base_url}/models` của upstream (catalogue HYP-400).
+///
+/// Quyết định kỹ thuật của T2: **không** dựng bảng model thứ hai trong DB. Đổi
+/// lại, provider không trả được `/models` thì dropdown rỗng — khi đó form phải
+/// nói rõ lý do và cho nhập tay `upstream_model`.
+///
+/// QA HYP-431 (D1): "không trả được" **không** chỉ là non-2xx. Upstream trả
+/// `200 {"data": []}` — hoặc chỉ có model không dùng được cho chat (bị
+/// `supports_chat` loại) — thì `outcome` vẫn là `Ok` nhưng dropdown rỗng, và
+/// `<select required>` không có option nào chọn được là **ngõ cụt**. Vì vậy
+/// `usable` là `fetch ok && !options.is_empty()`; cả hai nhánh đều dẫn tới ô
+/// nhập tay, chỉ khác câu giải thích.
+async fn active_model_options(
+    state: &AppState,
+    row: &ProviderRow,
+    active: &[crate::admin::provider_active_models::ProviderModel],
+    selected: &str,
+) -> ActiveModelCatalogue {
+    let report = fetch_models(state, row, false).await;
+    let fetched = matches!(report.outcome, ProbeOutcome::Ok);
+    let options: Vec<ActiveModelOption> = report
+        .catalogue
+        .all
+        .iter()
+        .map(|info| ActiveModelOption {
+            id: info.id.clone(),
+            label: active_model_option_label(info),
+            taken: active.iter().any(|m| m.upstream_model == info.id),
+            selected: info.id == selected,
+        })
+        .collect();
+
+    if !fetched {
+        return ActiveModelCatalogue {
+            usable: false,
+            detail: format!("{} · {}", report.outcome.as_str(), report.detail),
+            notice: "Provider không trả được danh sách model — nhập tay id model upstream bên dưới."
+                .to_string(),
+            hint: "Kiểm tra key/base URL của provider rồi thử lại; model nhập tay vẫn được lưu như bình thường."
+                .to_string(),
+            options,
+        };
+    }
+    if options.is_empty() {
+        return ActiveModelCatalogue {
+            usable: false,
+            detail: format!(
+                "GET {}/models trả 200 nhưng 0 model chat dùng được",
+                row.base_url
+            ),
+            notice: "Provider trả về danh sách model rỗng — nhập tay id model upstream bên dưới."
+                .to_string(),
+            hint: "Upstream trả lời bình thường nhưng không có model nào dùng được cho chat; model nhập tay vẫn được lưu như bình thường."
+                .to_string(),
+            options,
+        };
+    }
+    ActiveModelCatalogue {
+        usable: true,
+        detail: report.detail.clone(),
+        notice: String::new(),
+        hint: String::new(),
+        options,
+    }
+}
+
+/// Một dòng option: id là thứ gửi upstream, phần còn lại là ngữ cảnh để chọn.
+fn active_model_option_label(info: &crate::admin::provider_models::ModelInfo) -> String {
+    let mut label = info.id.clone();
+    if !info.name.is_empty() && info.name != info.id {
+        label.push_str(&format!(" — {}", info.name));
+    }
+    if !info.context.is_empty() {
+        label.push_str(&format!(" · ctx {}", info.context));
+    }
+    label.push_str(&format!(
+        " · in {} / out {}",
+        crate::admin::provider_models::price_cell(info.price_in, info.variable),
+        crate::admin::provider_models::price_cell(info.price_out, info.variable),
+    ));
+    if info.free {
+        label.push_str(" · free");
+    }
+    label
+}
+
+/// Render lại **cả** dialog Models từ DB (không bao giờ patch markup ở JS).
+async fn active_models_answer(
+    state: &AppState,
+    session: &AdminSession,
+    row: &ProviderRow,
+    error: String,
+    notice: String,
+    form: Option<ActiveModelFormState>,
+) -> Result<Response, AdminError> {
+    let base = Base::load(state, session, Nav::Providers, view::Flash::NONE).await;
+    let stored = crate::admin::provider_active_models::list_models(state, row.id, false).await?;
+    let models: Vec<ActiveModelRow> = stored
+        .iter()
+        .map(|m| ActiveModelRow {
+            id: m.id,
+            display_name: m.display_name.clone(),
+            upstream_model: m.upstream_model.clone(),
+            enabled: m.enabled(),
+        })
+        .collect();
+    let (
+        form_open,
+        form_error,
+        form_display_name,
+        form_upstream_model,
+        ok,
+        detail,
+        cat_notice,
+        cat_hint,
+        options,
+    ) = match form {
+        Some(form) => (
+            true,
+            form.error,
+            form.display_name,
+            form.upstream_model,
+            form.catalogue_ok,
+            form.catalogue_detail,
+            form.catalogue_notice,
+            form.catalogue_hint,
+            form.options,
+        ),
+        None => (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        ),
+    };
+    let template = ActiveModelsTemplate {
+        base,
+        provider_id: row.id,
+        display_name: row.display_name.clone(),
+        base_url: row.base_url.clone(),
+        model_count: models.len(),
+        models,
+        error,
+        notice,
+        form_open,
+        form_error,
+        form_display_name,
+        form_upstream_model,
+        form_catalogue_ok: ok,
+        form_catalogue_detail: detail,
+        form_catalogue_notice: cat_notice,
+        form_catalogue_hint: cat_hint,
+        form_options: options,
+    };
+    // Luôn 200: htmx không swap câu trả lời khác 2xx, nên lỗi đi trong chính
+    // fragment (cùng hợp đồng với grid và key card).
+    Ok(htmx_fragment(template.render()?))
+}
+
+/// `GET /providers/{id}/active-models/dialog` — danh sách model active; `?form=1`
+/// mở thêm dialog con Add.
+async fn active_models_dialog(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AdminError> {
+    // Provider không tồn tại / đã archive ⇒ 404 (P1 của T1), không phải "rỗng".
+    let row = load_provider(&state, id).await?;
+    let want_form = query
+        .get("form")
+        .map(|value| matches!(value.trim(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+
+    let form = if want_form {
+        let active =
+            crate::admin::provider_active_models::list_models(&state, row.id, false).await?;
+        let catalogue = active_model_options(&state, &row, &active, "").await;
+        Some(ActiveModelFormState {
+            display_name: String::new(),
+            upstream_model: String::new(),
+            error: String::new(),
+            catalogue_ok: catalogue.usable,
+            catalogue_detail: catalogue.detail,
+            catalogue_notice: catalogue.notice,
+            catalogue_hint: catalogue.hint,
+            options: catalogue.options,
+        })
+    } else {
+        None
+    };
+
+    active_models_answer(&state, &session, &row, String::new(), String::new(), form).await
+}
+
+/// `POST /providers/{id}/active-models/dialog` — thêm một model active.
+async fn active_models_add(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path(id): Path<i64>,
+    Form(form): Form<NewActiveModelForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+
+    let input = match crate::admin::provider_active_models::validate_new_model(
+        &form.display_name,
+        &form.upstream_model,
+    ) {
+        Ok(input) => input,
+        Err(message) => {
+            return active_models_add_failed(&state, &session, &row, &form, message).await;
+        }
+    };
+
+    match crate::admin::provider_active_models::add_model(&state, row.id, &input).await {
+        Ok(model) => {
+            let notice = format!(
+                "Đã active model '{}' ({}) cho provider này.",
+                model.display_name, model.upstream_model
+            );
+            active_models_answer(&state, &session, &row, String::new(), notice, None).await
+        }
+        Err(err) => {
+            let message = active_model_error_message(&err);
+            active_models_add_failed(&state, &session, &row, &form, message).await
+        }
+    }
+}
+
+/// Add thất bại: trả lại dialog Models **kèm** form Add còn nguyên dữ liệu admin
+/// vừa nhập và lý do, thay vì mất trắng form.
+async fn active_models_add_failed(
+    state: &AppState,
+    session: &AdminSession,
+    row: &ProviderRow,
+    form: &NewActiveModelForm,
+    message: String,
+) -> Result<Response, AdminError> {
+    let active = crate::admin::provider_active_models::list_models(state, row.id, false).await?;
+    let catalogue = active_model_options(state, row, &active, form.upstream_model.trim()).await;
+    active_models_answer(
+        state,
+        session,
+        row,
+        String::new(),
+        String::new(),
+        Some(ActiveModelFormState {
+            display_name: form.display_name.clone(),
+            upstream_model: form.upstream_model.clone(),
+            error: message,
+            catalogue_ok: catalogue.usable,
+            catalogue_detail: catalogue.detail,
+            catalogue_notice: catalogue.notice,
+            catalogue_hint: catalogue.hint,
+            options: catalogue.options,
+        }),
+    )
+    .await
+}
+
+/// `POST /providers/{id}/active-models/dialog/{model_id}/toggle`
+async fn active_models_toggle(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, model_id)): Path<(i64, i64)>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    match crate::admin::provider_active_models::toggle_model(&state, row.id, model_id).await {
+        Ok(model) => {
+            let notice = if model.enabled() {
+                format!("Đã bật lại model '{}'.", model.display_name)
+            } else {
+                format!("Đã tắt model '{}'.", model.display_name)
+            };
+            active_models_answer(&state, &session, &row, String::new(), notice, None).await
+        }
+        Err(err) => {
+            let message = active_model_error_message(&err);
+            active_models_answer(&state, &session, &row, message, String::new(), None).await
+        }
+    }
+}
+
+/// `POST /providers/{id}/active-models/dialog/{model_id}/archive` — gỡ một model.
+async fn active_models_archive(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Path((id, model_id)): Path<(i64, i64)>,
+    Form(form): Form<IdForm>,
+) -> Result<Response, AdminError> {
+    session.verify_csrf(&form.csrf)?;
+    let row = load_provider(&state, id).await?;
+    match crate::admin::provider_active_models::archive_model(&state, row.id, model_id).await {
+        Ok(model) => {
+            let notice = format!(
+                "Đã gỡ model '{}' khỏi danh sách active. Alias đang trỏ vào nó vẫn phục vụ.",
+                model.display_name
+            );
+            active_models_answer(&state, &session, &row, String::new(), notice, None).await
+        }
+        Err(err) => {
+            let message = active_model_error_message(&err);
+            active_models_answer(&state, &session, &row, message, String::new(), None).await
+        }
+    }
+}
+
 // HYP-434 — read-only upstream quota (`GET /providers/{id}/quota`)
 // ---------------------------------------------------------------------------
 

@@ -169,6 +169,8 @@ tách job: ~70 phút trên 20 run ≈ **30% quota CI** ở giai đoạn đo.
 | Image không mang secret (`ROUTER_MASTER_KEY` trong config env / layer) | ❌ không | ❌ không | `docker inspect` tay, xem dưới |
 | Retention `sha-*` (giữ 5) | — | ✅ job `prune` | `gh api /users/<owner>/packages/container/llm-router-rs/versions` |
 | Confirm dialog bấm được từ **trong** `#provider-dialog` (HYP-420) | ❌ không (cần browser thật) | — | `node scripts/qa/ui-confirm-probe.mjs`, xem mục 4 bên dưới |
+| Fragment hộp thoại con **Models** (HYP-431) | ✅ `cargo test --test provider_active_models_dialog` (9 test HTTP) | — | cùng lệnh |
+| Hộp thoại con Models bấm được bằng chuột thật (top layer, không reload) | ❌ không (cần browser thật) | — | `node scripts/qa/ui-active-models-probe.mjs`, xem mục 5 bên dưới |
 
 ## Lớp kiểm đã bỏ — và cách kiểm tay thay thế
 
@@ -232,6 +234,27 @@ trả về chính nút đó (hit-test như chuột), click thật archive đúng
 vẫn mở, không reload trang, đúng 1 request mutation; và confirm **ngoài** dialog (nút
 `Archive` trên grid) vẫn bấm được. Thoát `0` = pass. `PLAYWRIGHT_MODULE` trỏ tới package
 `playwright` khi nó không resolve được từ repo.
+
+### 5. Browser probe cho hộp thoại con Models (HYP-431)
+
+`scripts/qa/ui-active-models-probe.mjs` cùng họ với probe ở mục 4: chạy Chromium thật,
+**không** nằm trong CI. Nó tự dựng upstream tạm trên `127.0.0.1` (một path trả `/models`,
+một path trả 401, một path trả `200 {"data": []}`) nên không chạm mạng thật và vẫn chứng minh
+được **cả hai** nhánh fallback (không trả được `/models` và 200 nhưng không có model dùng được —
+QA HYP-431 D1).
+
+```bash
+# router chạy sẵn với DB tạm (không dùng DB thật), rồi:
+npm i --no-save playwright && npx playwright install chromium
+ROUTER_BOOTSTRAP_ADMIN_EMAIL=… ROUTER_BOOTSTRAP_ADMIN_PASSWORD=… \
+  node scripts/qa/ui-active-models-probe.mjs --base http://127.0.0.1:8099 --shots shots
+```
+
+Nó kiểm: mở provider dialog → **Models** mở `<dialog>` thứ hai nằm trên top layer
+(`elementFromPoint` tại tâm), empty state, **Add** mở `<dialog>` thứ ba với dropdown lấy
+từ catalogue upstream, thêm model → hiện trong bảng và **không** reload trang, toggle và
+archive (qua confirm, lại hit-test), provider không trả `/models` → có thông báo + ô nhập
+tay và vẫn active được, và không có key upstream nào trong DOM. Thoát `0` = pass.
 
 ## Delta so với mô tả HYP-401
 
