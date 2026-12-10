@@ -284,6 +284,19 @@ impl Browser {
     /// POST a JSON body to the OpenAI-compatible surface, optionally with a
     /// bearer credential.
     pub async fn post_json(&mut self, path: &str, body: &str, bearer: Option<&str>) -> Reply {
+        self.post_json_as(path, body, bearer, None, None).await
+    }
+
+    /// The same POST with a client-chosen `x-opencode-session` and/or an extra
+    /// raw header — for the tests that pin a placeholder the router fills.
+    pub async fn post_json_as(
+        &mut self,
+        path: &str,
+        body: &str,
+        bearer: Option<&str>,
+        session: Option<&str>,
+        extra: Option<(&str, &str)>,
+    ) -> Reply {
         let mut request = self
             .http
             .post(format!("{}{path}", self.base))
@@ -291,6 +304,12 @@ impl Browser {
             .body(body.to_string());
         if let Some(token) = bearer {
             request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(session) = session {
+            request = request.header("x-opencode-session", session);
+        }
+        if let Some((name, value)) = extra {
+            request = request.header(name, value);
         }
         if let Some(cookies) = self.cookie_header() {
             request = request.header(reqwest::header::COOKIE, cookies);

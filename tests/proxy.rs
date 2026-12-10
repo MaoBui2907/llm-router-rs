@@ -1508,3 +1508,114 @@ async fn a_rejected_opencode_go_key_comes_back_as_401_not_500() {
     assert_eq!(rows[0].provider_name.as_deref(), Some("opencode-go"));
     assert_eq!(rows[0].cost_micro_usd, 0, "a rejected call costs nothing");
 }
+
+/// HYP-441 (QA M4): the `{session}` placeholder is replaced **on the wire**, not
+/// just in a pure helper — deleting the substitution in `send_once` turns this
+/// red. One id per conversation (the first message is the stable part of a
+/// stateless OpenAI request), a different id for another conversation, and a
+/// client that sends its own header keeps it, exactly once.
+#[tokio::test]
+async fn the_session_placeholder_is_replaced_per_conversation_on_the_wire() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/go/openai/v1/chat/completions"))
+        .and(header_exists("x-opencode-session"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/go/openai/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "go-session",
+            provider_id,
+            "deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // Same conversation, second turn: only the tail of `messages` grew.
+    let turn_1 = r#"{"model":"go-session","messages":[{"role":"user","content":"first"}]}"#;
+    let turn_2 = r#"{"model":"go-session","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}"#;
+    // A different conversation: a different opening message.
+    let other = r#"{"model":"go-session","messages":[{"role":"user","content":"different"}]}"#;
+
+    let mut sessions = Vec::new();
+    for body in [turn_1, turn_2, other] {
+        let reply = harness
+            .client()
+            .post_json("/v1/chat/completions", body, Some(&key))
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let requests = received(&server).await;
+        let last = requests.last().expect("the upstream saw the request");
+        let value = last
+            .headers
+            .get("x-opencode-session")
+            .expect("the placeholder became a header")
+            .to_str()
+            .expect("header is ASCII")
+            .to_string();
+        assert_eq!(value.len(), 32, "a 32-char hex session id: {value}");
+        assert!(
+            value.chars().all(|c| c.is_ascii_hexdigit()),
+            "hex only: {value}"
+        );
+        assert!(
+            !value.contains("{session}"),
+            "the placeholder itself must never reach the upstream: {value}"
+        );
+        sessions.push(value);
+    }
+    assert_eq!(
+        sessions[0], sessions[1],
+        "the second turn of the same conversation keeps the session"
+    );
+    assert_ne!(
+        sessions[0], sessions[2],
+        "another conversation gets another session"
+    );
+
+    // The client's own header wins, and is not duplicated by the router's.
+    let reply = harness
+        .client()
+        .post_json_as(
+            "/v1/chat/completions",
+            turn_1,
+            Some(&key),
+            Some("client-conversation-1"),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let requests = received(&server).await;
+    let last = requests.last().expect("the upstream saw the request");
+    let values: Vec<&str> = last
+        .headers
+        .get_all("x-opencode-session")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec!["client-conversation-1"],
+        "one header, the client's value"
+    );
+}
