@@ -1292,3 +1292,72 @@ async fn reordering_works_even_when_priorities_tie() {
         after_up.iter().map(|t| t.priority).collect::<Vec<_>>()
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-432/D1 — the model gate is on `update_target`, not only on add
+// ---------------------------------------------------------------------------
+
+/// **Mutation check**: xoá block `model_gate_error` trong `update_target`
+/// (`src/admin/models.rs`) thì test này đỏ ở `assert_eq!(reply.status, 400)`
+/// (303 = target đã đổi sang model chưa active).
+#[tokio::test]
+async fn a_target_cannot_move_to_a_model_the_provider_has_not_activated() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+    let reply = add_target(
+        &harness,
+        &mut browser,
+        alias_id,
+        &target(provider_id, "deepseek-reasoner", 550_000),
+    )
+    .await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let targets = live_targets(&harness, alias_id).await;
+
+    // Move the second target onto a model the provider never activated.
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets/{}", targets[1].id),
+            &[
+                ("provider_id", &provider_id.to_string()),
+                ("upstream_model", "deepseek-coder"),
+                ("price_in", "100000"),
+                ("price_out", "400000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert!(
+        reply.body.contains("deepseek-coder") && reply.body.contains("chưa được active"),
+        "the 400 names the refused model and why: {}",
+        reply.body
+    );
+    assert_eq!(
+        live_targets(&harness, alias_id).await[1].upstream_model,
+        "deepseek-reasoner",
+        "the refused model was not written into the target"
+    );
+}

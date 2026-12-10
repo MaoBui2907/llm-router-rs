@@ -874,3 +874,54 @@ async fn an_alias_whose_model_was_deactivated_keeps_serving_and_stays_editable()
         reply.body
     );
 }
+
+/// `HYP-432/D1`: the gate is on `update` too, not only on `create`.
+///
+/// **Mutation check**: xoá block `model_gate_error` trong `update`
+/// (`src/admin/models.rs`) thì test này đỏ ở `assert_eq!(reply.status, 400)`
+/// (303 = cặp mới đã được ghi).
+#[tokio::test]
+async fn an_alias_cannot_move_to_a_model_the_provider_has_not_activated() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = seed_provider(&mut browser, &harness, "declared").await;
+    harness.activate_model(provider_id, "deepseek-chat").await;
+
+    let csrf = browser.csrf("/models/new").await;
+    let reply = create_alias(&mut browser, &csrf, provider_id, "ds-flash").await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let alias = stored_alias(&harness, "ds-flash").await;
+
+    // A new pair (another model) that the provider has not activated.
+    let provider = provider_id.to_string();
+    let reply = browser
+        .post_form(
+            &format!("/models/{}", alias.id),
+            &[
+                ("alias", "ds-flash"),
+                ("target_strategy", "fallback"),
+                ("sticky_limit", "1"),
+                ("provider_id", &provider),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 400,
+        "moving the alias onto a non-active model is refused: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("deepseek-reasoner") && reply.body.contains("chưa được active"),
+        "the 400 names the refused model and why: {}",
+        reply.body
+    );
+    let after = stored_alias(&harness, "ds-flash").await;
+    assert_eq!(
+        after.upstream_model, "deepseek-chat",
+        "the refused model was not written into the target"
+    );
+}
