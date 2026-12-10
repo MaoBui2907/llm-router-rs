@@ -114,6 +114,11 @@
       <p class="small text-body-secondary mt-2 mb-0">
         Sửa base URL, slug hay header phụ ở <a href="/providers/{{ provider_id }}">trang cấu hình đầy đủ</a>.
       </p>
+      {#- HYP-429/T2: mở dialog con "Models". Nút chỉ có ở nhánh provider đã
+          cấu hình — chưa có row thì chưa có model nào để active. -#}
+      <button class="btn btn-outline-secondary btn-sm mt-3" type="button" data-focus-id="open-models-dialog"
+              hx-get="/providers/{{ provider_id }}/active-models/dialog"
+              hx-target="#provider-models-dialog" hx-swap="outerHTML">Models</button>
     </section>
 
     <section class="col-12 col-lg-7">
@@ -130,4 +135,11 @@
   <div class="d-flex gap-2 mt-3">
     <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
   </div>
+
+  {#- Chỗ đứng của dialog con "Models": rỗng và đóng, nên vô hình cho tới khi
+      htmx swap fragment `providers/active_models.html` vào (outerHTML) và
+      `app.js` mở nó bằng `showModal()` qua `data-open-on-swap`. Nằm **trong**
+      `#provider-dialog-body` để hợp đồng "một `<dialog>` cấp trang" của
+      HYP-400/HYP-405 không đổi. -#}
+  <dialog id="provider-models-dialog" class="provider-dialog border-0 p-0"></dialog>
 {% endif %}

@@ -1,0 +1,110 @@
+{#- Dialog con "Models" của provider dialog (HYP-429/T2, HYP-431).
+
+    Đây là **fragment**, không phải trang: nó là câu trả lời của
+    `GET /providers/{id}/active-models/dialog` và của mọi thao tác ghi
+    (add / toggle / gỡ), luôn ở dạng `<dialog id="provider-models-dialog">` để
+    htmx swap `outerHTML` đúng một phần tử.
+
+    Vì sao là native `<dialog>` chứ không phải Bootstrap `.modal`: `#provider-dialog`
+    là modal `<dialog>` nằm trong **top layer**, nên một `.modal` (z-index 1055,
+    layer thường) mở từ trong nó sẽ bị che hoàn toàn — đúng sự cố HYP-420 đã
+    sửa cho confirm dialog. `showModal()` xếp chồng lên trên, nên dialog con
+    nhìn thấy và bấm được (`app.js` mở nó sau swap qua `data-open-on-swap`).
+
+    Hợp đồng giữ nguyên của HYP-400/HYP-405: trang `/providers` vẫn chỉ có một
+    `<dialog id="provider-dialog">`; dialog này **nằm trong** thân của nó, không
+    thêm dialog cấp trang nào.
+
+    Không có secret nào trong markup: chỉ tên hiển thị, id model upstream và
+    trạng thái bật/tắt. Giá/ngữ cảnh trong dropdown lấy từ payload `/models` của
+    upstream, không phải từ khoá.
+-#}
+{% import "macros.html" as ui %}
+<dialog id="provider-models-dialog" class="provider-dialog border-0 p-0"
+        aria-labelledby="provider-models-title" data-open-on-swap data-close-on-backdrop>
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="provider-models-title">Model đang active · {{ display_name }}</h2>
+        <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
+      </div>
+
+      <div class="modal-body d-flex flex-column gap-3">
+        <p class="small text-body-secondary mb-0">
+          Chỉ model đang active mới chọn được khi cấu hình alias. Gỡ một model không xoá alias đang
+          trỏ vào nó — alias cũ vẫn phục vụ cho tới khi admin sửa.
+        </p>
+
+        {% if !error.is_empty() %}
+          {% call ui::alert("error", error) %}
+        {% endif %}
+        {% if !notice.is_empty() %}
+          {% call ui::alert("ok", notice) %}
+        {% endif %}
+
+        {% if models.is_empty() %}
+          {% call ui::empty_state("Provider này chưa active model nào", "Bấm Add để chọn model đầu tiên từ upstream.") %}
+        {% else %}
+          <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0" id="provider-active-models-table">
+              <caption class="small text-body-secondary">{{ model_count }} model đang active · gỡ là archive, không xoá lịch sử</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Tên hiển thị</th>
+                  <th scope="col">Model upstream</th>
+                  <th scope="col">Trạng thái</th>
+                  <th scope="col" class="text-end"><span class="visually-hidden">Hành động</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for m in models %}
+                <tr data-active-model-row="{{ m.id }}">
+                  <td class="fw-semibold">{{ m.display_name }}</td>
+                  <td class="font-monospace text-break">{{ m.upstream_model }}</td>
+                  <td>{% call ui::enabled_badge(m.enabled) %}</td>
+                  <td>
+                    <div class="d-flex flex-wrap justify-content-end gap-1">
+                      <form method="post" action="/providers/{{ provider_id }}/active-models/dialog/{{ m.id }}/toggle"
+                            hx-post="/providers/{{ provider_id }}/active-models/dialog/{{ m.id }}/toggle"
+                            hx-target="#provider-models-dialog" hx-swap="outerHTML">
+                        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                        <button class="btn btn-sm btn-outline-secondary" type="submit"
+                                data-focus-id="active-model-toggle-{{ m.id }}">{% if m.enabled %}Tắt{% else %}Bật{% endif %}</button>
+                      </form>
+                      <form method="post" action="/providers/{{ provider_id }}/active-models/dialog/{{ m.id }}/archive"
+                            hx-post="/providers/{{ provider_id }}/active-models/dialog/{{ m.id }}/archive"
+                            hx-target="#provider-models-dialog" hx-swap="outerHTML"
+                            hx-trigger="confirmed"
+                            data-confirm="Gỡ model này khỏi danh sách active? Alias đang trỏ vào nó vẫn chạy, nhưng không tạo alias mới được nữa.">
+                        <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+                        <button class="btn btn-sm btn-outline-danger" type="submit">Gỡ</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+
+        <div class="d-flex justify-content-end">
+          <button class="btn btn-primary" type="button" data-focus-id="active-model-add"
+                  hx-get="/providers/{{ provider_id }}/active-models/dialog?form=1"
+                  hx-target="#provider-models-dialog" hx-swap="outerHTML">Add</button>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  {#- Dialog con thứ hai (form Add) chỉ xuất hiện khi server trả nó: mọi thao tác
+      đều trả lại **cả** dialog Models, nên form lỗi được render lại đúng chỗ
+      thay vì mất trắng dữ liệu admin vừa nhập. -#}
+  {% if form_open %}
+    {% include "providers/active_models_form.html" %}
+  {% endif %}
+</dialog>
