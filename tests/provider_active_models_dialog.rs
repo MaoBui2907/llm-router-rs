@@ -277,9 +277,23 @@ async fn both_models_dialogs_use_the_provider_dialog_modal_structure() {
         .body
         .find("<form id=\"provider-model-form\"")
         .expect("the form has an id for the footer button");
-    assert!(form_at > body_at, "the form lives inside .modal-body: {}", form.body);
-    let footer_at = form.body.find("<div class=\"modal-footer\">").expect("footer");
-    assert!(footer_at > form_at, "footer comes after the body: {}", form.body);
+    assert!(
+        form_at > body_at,
+        "the form lives inside .modal-body: {}",
+        form.body
+    );
+    // Fragment Models chứa cả dialog Add, nên `.modal-footer` đầu tiên là của
+    // dialog Models: tìm trong phần **sau** form.
+    let after_form = &form.body[form_at..];
+    let form_ends = after_form.find("</form>").expect("the form closes");
+    let footer_at = after_form
+        .find("<div class=\"modal-footer\">")
+        .expect("footer");
+    assert!(
+        footer_at > form_ends,
+        "the footer follows the body: {}",
+        form.body
+    );
     assert!(
         form.body
             .contains("type=\"submit\" form=\"provider-model-form\""),

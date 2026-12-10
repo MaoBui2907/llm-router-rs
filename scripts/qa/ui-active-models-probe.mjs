@@ -18,9 +18,9 @@
  *
  * What it asserts:
  *
- *   1. Opening provider dialog → **Models** opens a second native `<dialog>` that
- *      is the top-most element at its own centre (top layer, above
- *      `#provider-dialog`) and shows the empty state.
+ *   1. The card's **Models** button (HYP-444 — no longer inside the
+ *      configuration dialog) opens a native `<dialog>` that is the top-most
+ *      element at its own centre and shows the empty state.
  *   2. **Add** opens a third dialog whose dropdown carries the upstream
  *      catalogue; picking one and submitting puts the model in the list, closes
  *      the form dialog and keeps **both** outer dialogs open — no page reload.
@@ -143,10 +143,13 @@ async function createProvider(name, baseUrl) {
 
 async function openModelsDialog(name) {
   await page.goto(`${base}/providers`);
-  await page.click(`a[data-open-dialog="${name}"]`);
-  await page.waitForSelector('#provider-dialog[open]');
-  await page.click('#provider-dialog-body [data-focus-id="open-models-dialog"]');
+  // HYP-444: **Models** nằm trên card, mở thẳng dialog — không qua dialog cấu hình.
+  await page.click(`[data-provider-card="${name}"] [data-focus-id="models-${name}"]`);
   await page.waitForSelector('#provider-models-dialog[open]', { timeout: 10000 });
+  check(
+    'Models opens without the configuration dialog',
+    await page.evaluate(() => !document.getElementById('provider-dialog').open),
+  );
 }
 
 try {
