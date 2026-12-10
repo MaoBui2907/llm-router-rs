@@ -107,23 +107,19 @@ async fn fragment_shows_the_provider_and_every_live_key() {
     Mock::given(method("GET"))
         .and(path("/user/balance"))
         .and(header("authorization", format!("Bearer {UPSTREAM_KEY}")))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({
-                "is_available": true,
-                "balance_infos": [{"currency": "CNY", "total_balance": "110.00"}]
-            })),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "is_available": true,
+            "balance_infos": [{"currency": "CNY", "total_balance": "110.00"}]
+        })))
         .mount(&upstream)
         .await;
     Mock::given(method("GET"))
         .and(path("/user/balance"))
         .and(header("authorization", format!("Bearer {SECOND_KEY}")))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({
-                "is_available": true,
-                "balance_infos": [{"currency": "CNY", "total_balance": "7.25"}]
-            })),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "is_available": true,
+            "balance_infos": [{"currency": "CNY", "total_balance": "7.25"}]
+        })))
         .mount(&upstream)
         .await;
 
@@ -150,14 +146,24 @@ async fn fragment_shows_the_provider_and_every_live_key() {
 
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert!(reply.body.contains(r#"data-quota-scope="provider""#), "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-scope="provider""#),
+        "{}",
+        reply.body
+    );
     assert_eq!(
         reply.body.matches(r#"data-quota-scope="key""#).count(),
         2,
         "one block per live key: {}",
         reply.body
     );
-    assert_eq!(reply.body.matches(r#"data-quota-status="available""#).count(), 3);
+    assert_eq!(
+        reply
+            .body
+            .matches(r#"data-quota-status="available""#)
+            .count(),
+        3
+    );
     assert!(reply.body.contains("110"), "{}", reply.body);
     assert!(reply.body.contains("7.25"), "{}", reply.body);
     assert!(reply.body.contains(r#"data-quota-adapter="balance""#));
@@ -200,8 +206,15 @@ async fn a_key_that_upstream_refuses_is_a_displayable_state_not_a_crash() {
         .await;
 
     let reply = quota_fragment(&mut browser, provider_id).await;
-    assert_eq!(reply.status, 200, "a refused read must not 5xx the dashboard");
-    assert!(reply.body.contains(r#"data-quota-status="error""#), "{}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "a refused read must not 5xx the dashboard"
+    );
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
     assert!(reply.body.contains("401"), "{}", reply.body);
     assert!(!reply.body.contains(UPSTREAM_KEY));
 }
@@ -256,9 +269,17 @@ async fn an_upstream_200_that_is_not_the_contract_is_an_error_not_a_zero() {
         .await;
     let reply = quota_fragment(&mut browser, broken_id).await;
     assert_eq!(reply.status, 200);
-    assert!(reply.body.contains(r#"data-quota-status="error""#), "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
     assert!(!reply.body.contains("unexpected"), "{}", reply.body);
-    assert!(!reply.body.contains("0.00"), "no invented zero: {}", reply.body);
+    assert!(
+        !reply.body.contains("0.00"),
+        "no invented zero: {}",
+        reply.body
+    );
 }
 
 #[tokio::test]
@@ -284,7 +305,11 @@ async fn a_slow_upstream_is_cut_off_by_the_quota_timeout() {
 
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "a timeout must stay inside the fragment");
-    assert!(reply.body.contains(r#"data-quota-status="error""#), "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
     assert!(!reply.body.contains(UPSTREAM_KEY));
 }
 
@@ -350,7 +375,11 @@ async fn the_key_usage_adapter_is_reached_through_the_versioned_base_url() {
 
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert!(reply.body.contains(r#"data-quota-adapter="key-usage""#), "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-adapter="key-usage""#),
+        "{}",
+        reply.body
+    );
     assert!(reply.body.contains("74.50"), "{}", reply.body);
     assert!(reply.body.contains("monthly"), "{}", reply.body);
     assert!(!reply.body.contains(UPSTREAM_KEY));
@@ -404,7 +433,11 @@ async fn a_provider_without_an_adapter_says_so_instead_of_rendering_nothing() {
 
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert!(reply.body.contains(r#"data-quota-adapter="none""#), "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-adapter="none""#),
+        "{}",
+        reply.body
+    );
     assert!(
         reply.body.contains(r#"data-quota-status="unsupported""#),
         "{}",
@@ -417,11 +450,18 @@ async fn the_quota_route_is_admin_gated() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let provider_id = harness
-        .create_provider(&mut browser, "custom-upstream", "http://127.0.0.1:9/v1", UPSTREAM_KEY)
+        .create_provider(
+            &mut browser,
+            "custom-upstream",
+            "http://127.0.0.1:9/v1",
+            UPSTREAM_KEY,
+        )
         .await;
 
     let mut anonymous = harness.client();
-    let reply = anonymous.get(&format!("/providers/{provider_id}/quota")).await;
+    let reply = anonymous
+        .get(&format!("/providers/{provider_id}/quota"))
+        .await;
     assert!(
         reply.status == 303 || reply.status == 401 || reply.status == 302,
         "anonymous must not read quota, got {}",

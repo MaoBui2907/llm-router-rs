@@ -48,8 +48,10 @@ impl QuotaAdapter for Adapter {
             .ok_or_else(|| "Upstream không trả trường data.".to_string())?;
 
         let budget = data.get("effective_budget");
-        let usage = number_of(data.get("usage")).or_else(|| number_of(budget.and_then(|b| b.get("spend_usd"))));
-        let limit = number_of(data.get("limit")).or_else(|| number_of(budget.and_then(|b| b.get("limit_usd"))));
+        let usage = number_of(data.get("usage"))
+            .or_else(|| number_of(budget.and_then(|b| b.get("spend_usd"))));
+        let limit = number_of(data.get("limit"))
+            .or_else(|| number_of(budget.and_then(|b| b.get("limit_usd"))));
         let remaining = number_of(data.get("limit_remaining"))
             .or_else(|| number_of(budget.and_then(|b| b.get("remaining_usd"))));
 

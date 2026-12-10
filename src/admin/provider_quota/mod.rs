@@ -216,7 +216,10 @@ pub fn describe_status(status: u16) -> String {
 
 fn describe_transport(err: &reqwest::Error) -> String {
     if err.is_timeout() {
-        format!("Upstream không phản hồi trong {} s.", QUOTA_TIMEOUT.as_secs())
+        format!(
+            "Upstream không phản hồi trong {} s.",
+            QUOTA_TIMEOUT.as_secs()
+        )
     } else if err.is_connect() {
         "Không kết nối được tới upstream.".to_string()
     } else {
@@ -284,7 +287,10 @@ pub async fn fetch(
             }
         }
         Err(err) => {
-            tracing::warn!(adapter = adapter.id(), "quota read failed at transport level");
+            tracing::warn!(
+                adapter = adapter.id(),
+                "quota read failed at transport level"
+            );
             QuotaOutcome::Failed(describe_transport(&err))
         }
     };

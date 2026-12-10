@@ -116,7 +116,9 @@ mod tests {
 
     #[test]
     fn a_body_without_balance_infos_is_an_error_not_a_fake_zero() {
-        assert!(Adapter.parse(&serde_json::json!({"is_available": true})).is_err());
+        assert!(Adapter
+            .parse(&serde_json::json!({"is_available": true}))
+            .is_err());
         assert!(Adapter
             .parse(&serde_json::json!({"balance_infos": []}))
             .is_err());

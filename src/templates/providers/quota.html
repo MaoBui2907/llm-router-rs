@@ -10,7 +10,7 @@
     no ciphertext, and the message of a failed read is our own sentence (status
     code only), never the upstream body.
 -#}
-<div class="provider-quota" data-quota-provider="{{ provider_name }}"
+<div data-quota-provider="{{ provider_name }}"
      data-quota-adapter="{{ adapter_id }}" data-quota-evidence="{{ evidence }}"
      data-quota-keys="{{ key_count }}">
   <p class="small text-body-secondary mb-2">
@@ -18,7 +18,7 @@
   </p>
 
   {% for block in blocks %}
-  <section class="quota-block border rounded p-2 mb-2"
+  <section class="border rounded p-2 mb-2"
            data-quota-scope="{{ block.scope }}" data-quota-status="{{ block.status }}">
     <h3 class="h6 mb-1">{{ block.title }}</h3>
     {% if !block.message.is_empty() %}

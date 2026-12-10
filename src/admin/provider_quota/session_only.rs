@@ -65,7 +65,9 @@ mod tests {
     #[test]
     fn never_calls_upstream_and_says_why() {
         assert!(!Adapter.usable_with_api_key());
-        assert!(Adapter.endpoint("https://api.example.test/provider/v1").is_err());
+        assert!(Adapter
+            .endpoint("https://api.example.test/provider/v1")
+            .is_err());
         let reason = Adapter.unsupported_reason();
         assert!(reason.contains("API key"), "{reason}");
     }

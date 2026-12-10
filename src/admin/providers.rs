@@ -3386,7 +3386,10 @@ async fn quota_fragment(
         provider_name: row.name.clone(),
         display_name: row.display_name.clone(),
         base_url: row.base_url.clone(),
-        adapter_id: adapter.map(|adapter| adapter.id()).unwrap_or("none").to_string(),
+        adapter_id: adapter
+            .map(|adapter| adapter.id())
+            .unwrap_or("none")
+            .to_string(),
         evidence: adapter
             .map(|adapter| adapter.evidence())
             .unwrap_or("no adapter")
@@ -4249,8 +4252,6 @@ mod tests {
             .map(|adapter| adapter.id()),
             Some("session-only")
         );
-        assert!(
-            quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none()
-        );
+        assert!(quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none());
     }
 }
