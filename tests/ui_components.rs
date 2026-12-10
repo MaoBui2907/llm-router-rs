@@ -301,6 +301,25 @@ async fn static_assets_are_served_from_the_binary() {
         "theme.css phải là token --bs-*"
     );
     assert!(!theme.body.contains("!important"));
+    // HYP-444 QA D1: our two dialog shells are native <dialog> with no `.modal`
+    // ancestor, so Bootstrap's `.modal{--bs-modal-padding:1rem;…}` never applies.
+    // Without these token declarations in `:root` every `var(--bs-modal-*)` in
+    // `.modal-header/.modal-body/.modal-footer` resolves to nothing: padding 0,
+    // header rule none, `.btn-close` loses `margin-left:auto`. Cheap pin — the
+    // rendered geometry is measured by scripts/qa/ui-active-models-probe.mjs.
+    for token in [
+        "--bs-modal-padding:",
+        "--bs-modal-header-padding:",
+        "--bs-modal-footer-gap:",
+        "--bs-modal-inner-border-radius:",
+        "--bs-modal-header-border-width:",
+        "--bs-modal-footer-border-width:",
+    ] {
+        assert!(
+            theme.body.contains(token),
+            "theme.css thiếu {token} — dialog shell mất padding/đường kẻ"
+        );
+    }
 
     let bootstrap = browser.get("/static/vendor/bootstrap.min.css").await;
     assert_eq!(bootstrap.status, 200);

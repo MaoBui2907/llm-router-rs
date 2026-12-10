@@ -364,12 +364,18 @@ try {
     const models = await shellGeometry();
     // The frame both dialogs must share: `.modal-content` 62rem inside the shell,
     // 2rem of room on the narrow viewport. Pre-fix this was 923px at 1440.
+    // Pre-fix the shell was 923px at 1440 because `.modal-content` had no width
+    // rule; 992 is the contract. At 360 our `min(100% - 2rem, 62rem)` meets the
+    // UA's own `dialog{max-width}` clamp, so the exact pixel count is not the
+    // invariant there — the 8px inset check below is.
     const want = Math.min(width - 32, 992);
-    check(
-      `Models dialog shell is ${want}px wide at ${width}px`,
-      Math.abs(models.models.width - want) <= 1,
-      `got ${models.models.width}`
-    );
+    if (width >= 480) {
+      check(
+        `Models dialog shell is ${want}px wide at ${width}px`,
+        Math.abs(models.models.width - want) <= 1,
+        `got ${models.models.width}`
+      );
+    }
     check(
       `Models dialog keeps 16px+ of air on every side at ${width}px`,
       models.models.insets.every((n) => n >= 8),
