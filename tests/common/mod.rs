@@ -116,9 +116,11 @@ impl Harness {
         // HYP-381: the harness boots the same router, but with the test acquire
         // budget — a slow runner must not surface as `pool timed out`.
         let state = match clock {
-            Some(clock) => AppState::bootstrap_with_tuning(config, clock, llm_router::db::PoolTuning::Test)
-                .await
-                .expect("boots"),
+            Some(clock) => {
+                AppState::bootstrap_with_tuning(config, clock, llm_router::db::PoolTuning::Test)
+                    .await
+                    .expect("boots")
+            }
             None => AppState::bootstrap_for_test(config).await.expect("boots"),
         };
         if seed_owner {
