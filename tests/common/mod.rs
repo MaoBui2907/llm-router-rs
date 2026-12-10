@@ -714,6 +714,10 @@ impl Harness {
     ///
     /// The plane is a **form field** since HYP-412, so a decision alias is created
     /// through the same page as an LLM one — there is no second flow.
+    ///
+    /// The model is activated first (`HYP-429/T3`): the alias form only accepts a
+    /// model the provider has active, so this mirrors what an operator does in the
+    /// provider dialog before configuring an alias.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_alias_on(
         &self,
@@ -726,6 +730,7 @@ impl Harness {
         price_cached_in: Option<i64>,
         price_out: i64,
     ) -> Reply {
+        self.activate_model(provider_id, upstream_model).await;
         let csrf = browser.csrf("/models/new").await;
         let provider_id = provider_id.to_string();
         let price_in = price_in.to_string();
@@ -747,6 +752,24 @@ impl Harness {
                 ],
             )
             .await
+    }
+
+    /// Activate `upstream_model` on `provider_id`, the way the provider dialog does
+    /// (`provider_model`, HYP-429/T1). An alias may only point at an active model
+    /// (`HYP-429/T3`), so any fixture that creates one has to declare its model
+    /// first — free text is refused by the server, not only hidden in the UI.
+    pub async fn activate_model(&self, provider_id: i64, upstream_model: &str) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO provider_model \
+                (provider_id, upstream_model, display_name, enabled, created_at, updated_at) \
+             VALUES (?1, ?2, ?2, 1, ?3, ?3)",
+        )
+        .bind(provider_id)
+        .bind(upstream_model)
+        .bind(llm_router::state::now_ms())
+        .execute(&self.state.pool)
+        .await
+        .expect("provider_model insert");
     }
 
     /// Create a provider whose capability is exactly `capabilities`.

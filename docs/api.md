@@ -105,8 +105,9 @@ Auth: cookie `router_session` (HttpOnly, SameSite=Lax). Mọi `POST` cần CSRF 
 | POST | `/providers/:id/active-models/:model_id/toggle` | **JSON**: bật/tắt một model live. Hàng đã gỡ là trạng thái cuối ⇒ `404` |
 | POST | `/providers/:id/active-models/:model_id/archive` | **JSON**: gỡ (archive, không xoá) ⇒ tên upstream được giải phóng cho lần add sau. Gỡ lần hai ⇒ `404` |
 | GET | `/models` | danh sách alias + giá + provider |
-| GET | `/models/new`, `POST /models` | tạo alias (alias, **mặt phẳng** `llm`/`decision`, provider, upstream model, 3 giá micro-USD/1M). `GET /models/new?plane=decision` mở form đã chọn sẵn mặt phẳng decision và provider phục vụ được nó; `?plane=<khác>` ⇒ **400** (không đoán mặt phẳng). Đổi radio mặt phẳng trên form thì danh sách provider lọc lại tại chỗ theo `data-capability` — server vẫn là cổng chặn cuối |
-| GET/POST | `/models/:id` | sửa alias/giá |
+| GET | `/models/new`, `POST /models` | tạo alias (alias, **mặt phẳng** `llm`/`decision`, provider, upstream model, 3 giá micro-USD/1M). `GET /models/new?plane=decision` mở form đã chọn sẵn mặt phẳng decision và provider phục vụ được nó; `?plane=<khác>` ⇒ **400** (không đoán mặt phẳng). Đổi radio mặt phẳng trên form thì danh sách provider lọc lại tại chỗ theo `data-capability` — server vẫn là cổng chặn cuối. **`upstream_model` là dropdown** model đã active của provider đang chọn (`HYP-429/T3`); POST tay một model **không active** của provider đã khai báo danh sách ⇒ **400** kèm tên model |
+| GET/POST | `/models/:id` | sửa alias/giá; POST kèm target đầu tiên được phép **giữ nguyên** cặp `(provider, upstream_model)` đã lưu kể cả khi model đó đã bị tắt/gỡ (alias đang chạy vẫn phục vụ), nhưng chọn cặp **mới** thì phải active |
+| POST | `/models/:id/targets`, `/models/:id/targets/:target_id` | thêm/sửa một target: cùng cổng model active như trên. Sửa target đang trỏ model đã tắt/gỡ vẫn được nếu **không đổi** cặp đó |
 | POST | `/models/:id/toggle`, `/models/:id/archive` | |
 | GET | `/keys` | danh sách key: label, `hint`, quota dùng/hạn mức, kỳ, rpm, hết hạn, lần dùng cuối |
 | GET | `/keys/new`, `POST /keys` | tạo key → trang kết quả hiện **plaintext một lần** + nút copy; refresh không hiện lại (plaintext không nằm trong DB/URL/log) |

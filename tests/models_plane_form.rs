@@ -188,3 +188,83 @@ async fn create_form_ships_the_plane_switch_for_the_provider_select() {
         "and its plane-neutral label, so the note does not go stale after a switch"
     );
 }
+
+/// The markup of the model `<select>` (`id="upstream_model"`) on the create page.
+fn model_select(html: &str) -> &str {
+    let start = html
+        .find("id=\"upstream_model\"")
+        .unwrap_or_else(|| panic!("no model select in:\n{html}"));
+    let start = html[..start].rfind('<').expect("tag opens before the id");
+    let rest = &html[start..];
+    let end = rest.find("</select>").expect("select closes");
+    &rest[..end]
+}
+
+/// `HYP-429/T3`: the model field is a **dropdown of active models**, not free text,
+/// and it only carries the models the admin activated per provider. Archived models
+/// stay out so a new alias cannot be pointed at them; the server refuses them too
+/// (`tests/models.rs`).
+#[tokio::test]
+async fn the_model_dropdown_lists_only_the_active_models_of_each_provider() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let declared = harness
+        .create_provider(
+            &mut browser,
+            "declared",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+    harness.activate_model(declared, "deepseek-chat").await;
+    harness.activate_model(declared, "deepseek-gone").await;
+    sqlx::query(
+        "UPDATE provider_model SET archived_at = 1 \
+          WHERE provider_id = ?1 AND upstream_model = 'deepseek-gone'",
+    )
+    .bind(declared)
+    .execute(&harness.state.pool)
+    .await
+    .unwrap();
+
+    // A provider that never declared a model list contributes no option at all.
+    let undeclared = harness
+        .create_provider(
+            &mut browser,
+            "undeclared",
+            "https://api.example.test/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let page = browser.get("/models/new").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let select = model_select(&page.body);
+
+    assert!(
+        select.contains(&format!(
+            "value=\"deepseek-chat\" data-provider=\"{declared}\""
+        )),
+        "the activated model is an option of its provider: {select}"
+    );
+    assert!(
+        !select.contains("deepseek-gone"),
+        "an archived model is not offered: {select}"
+    );
+    assert!(
+        !select.contains(&format!("data-provider=\"{undeclared}\"")),
+        "a provider with no active model offers nothing: {select}"
+    );
+    assert!(
+        !page
+            .body
+            .contains("<input class=\"form-control\" id=\"upstream_model\""),
+        "the field is no longer free text: {}",
+        page.body.len()
+    );
+    assert!(
+        page.body.contains("data-model-select"),
+        "the dropdown is identifiable to the provider switch"
+    );
+}

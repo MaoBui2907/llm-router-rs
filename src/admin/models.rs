@@ -397,6 +397,25 @@ async fn model_is_active(
     Ok(count > 0)
 }
 
+/// `true` when the admin ever declared a model list for this provider — any
+/// `provider_model` row, live or archived.
+///
+/// This is the migration line, not a loophole: a provider created before
+/// HYP-429 has no list at all, and the alias form/API must keep working for it
+/// exactly as before (free text), otherwise every existing client and every
+/// existing test breaks with no data migration. The moment the admin activates a
+/// model in the provider dialog, the list becomes the only source — and archiving
+/// the last model does **not** reopen free text: that provider declared its
+/// models, and saying "none are active" is a decision, not a missing answer.
+async fn provider_declares_models(state: &AppState, provider_id: i64) -> Result<bool, sqlx::Error> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider_model WHERE provider_id = ?1")
+            .bind(provider_id)
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(count > 0)
+}
+
 /// The 400 message for "this model is not active on this provider".
 ///
 /// Names both sides, like `plane_mismatch_message`: the operator either picked the
@@ -413,18 +432,24 @@ pub fn model_not_active_message(upstream_model: &str, provider: &ProviderOption)
 /// The server gate: `Some(message)` when `(provider, upstream_model)` may **not**
 /// be written into a target.
 ///
-/// `unchanged` is the escape hatch of T3 AC-3: a target that already stores
-/// exactly this pair keeps serving after its model is deactivated, so editing its
-/// prices — or any other field — must not be refused. Only a **new** pair has to be
-/// active. Nothing here rewrites or deletes an existing target: an alias is a live
-/// snapshot, and silently repointing it would change what clients pay.
+/// Two exemptions, both deliberate:
+///
+/// * `unchanged` (T3 AC-3): a target that already stores exactly this pair keeps
+///   serving after its model is deactivated, so editing its prices — or any other
+///   field — must not be refused. Only a **new** pair has to be active. Nothing
+///   here rewrites or deletes an existing target: an alias is a live snapshot, and
+///   silently repointing it would change what clients pay.
+/// * the provider declared no model list at all (see `provider_declares_models`).
 async fn model_gate_error(
     state: &AppState,
     provider: &ProviderOption,
     upstream_model: &str,
     unchanged: bool,
 ) -> Result<Option<String>, sqlx::Error> {
-    if unchanged || model_is_active(state, provider.id, upstream_model).await? {
+    if unchanged || !provider_declares_models(state, provider.id).await? {
+        return Ok(None);
+    }
+    if model_is_active(state, provider.id, upstream_model).await? {
         Ok(None)
     } else {
         Ok(Some(model_not_active_message(upstream_model, provider)))

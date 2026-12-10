@@ -84,6 +84,28 @@ Bất biến cốt lõi:
   attempt** (không gọi upstream, không cooldown). Nếu **không còn** target nào dùng được ⇒ `403
   provider_disabled` như hiện tại (`src/proxy/mod.rs:274-296`).
 
+### 3.1 Model phải active mới gán được vào target (HYP-429/T3)
+
+`provider_model` (`0006`) là nguồn sự thật duy nhất cho "provider này đang bật model nào". Alias
+form và API admin cùng đọc nó:
+
+- Form alias chỉ liệt kê model `archived_at IS NULL AND enabled = 1` của **provider đang chọn** trong
+  form đó; đổi provider thì danh sách model lọc lại (`data-model-select`). Model đang gắn vào target mà
+  bị tắt/gỡ vẫn hiện thành option riêng (đánh dấu *không còn active*) để form không tự đổi model.
+- Server chặn ở `create`/`update` alias và `add`/`update` target: `upstream_model` phải là cặp
+  `(provider_id, upstream_model)` đang live **và** `enabled` ⇒ nếu không thì `400` kèm tên model, không
+  đoán model thay operator. UI chỉ là gợi ý; đây mới là cổng.
+- **Alias đang chạy không bị sửa ngầm.** Gỡ/tắt một model **không** xoá, không đổi `upstream_model`,
+  không đổi giá của target nào. Alias là snapshot sống: đổi ngầm sẽ đổi giá và định tuyến của traffic
+  đang chạy. Target đó vẫn phục vụ bình thường và form hiện cảnh báo *model chưa active*; admin tự
+  quyết định đổi sang model đang active. Lý do duy nhất được phép giữ cặp không còn active là **giữ
+  nguyên cặp đã lưu** (sửa giá, sticky_limit… vẫn được) — chọn cặp **mới** thì phải active.
+- **Đường lùi cho provider chưa khai báo:** provider chưa có hàng nào trong `provider_model` (tạo
+  trước HYP-429) vẫn nhận `upstream_model` tự do như cũ — không có migration dữ liệu nào biến hàng
+  nghìn alias đang chạy thành không hợp lệ. Ngay khi admin active model đầu tiên trong dialog Models,
+  danh sách đó thành cổng; gỡ nốt model cuối **không** mở lại free-text (đã khai báo = "không model
+  nào active" là quyết định, không phải thiếu thông tin).
+
 ## 4. Tầng provider — chọn key
 
 `provider.key_strategy` (mỗi provider một lựa chọn, mặc định `fill_first`):
