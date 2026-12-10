@@ -200,7 +200,11 @@ fn model_info(model: &Value, id: &str) -> ModelInfo {
             .and_then(|name| name.as_str())
             .unwrap_or_default()
             .to_string(),
-        context: tokens(model.get("context_length").or_else(|| limit.and_then(|l| l.get("context")))),
+        context: tokens(
+            model
+                .get("context_length")
+                .or_else(|| limit.and_then(|l| l.get("context"))),
+        ),
         max_output: tokens(
             model
                 .get("top_provider")

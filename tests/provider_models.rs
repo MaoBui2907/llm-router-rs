@@ -757,7 +757,12 @@ async fn the_go_catalogue_keeps_only_the_models_this_router_can_call() {
 
     // A `chat-completions` model — and the one that also speaks `messages` must
     // not be dropped: it is callable through this router.
-    for kept in ["deepseek-v4.1-flash", "minimax-m4", "glm-5.4", "kimi-k3.1-pro"] {
+    for kept in [
+        "deepseek-v4.1-flash",
+        "minimax-m4",
+        "glm-5.4",
+        "kimi-k3.1-pro",
+    ] {
         assert!(
             body.contains(&format!("data-model=\"{kept}\"")),
             "{kept} is callable and must be offered: {body}"
@@ -766,13 +771,13 @@ async fn the_go_catalogue_keeps_only_the_models_this_router_can_call() {
     // Every other plane stays out — a suggested alias that always fails is worse
     // than a shorter list.
     for dropped in [
-        "gpt-6-luna",              // responses
-        "claude-haiku-5-5",        // anthropic messages
-        "qwen3.8-max",             // anthropic messages
-        "minimax-m3",              // messages only (m3.1-flash/m4 are the chat ones)
-        "gemini-4-argon",          // generate-content / interactions
-        "jev-1.14",                // systemone (decision plane)
-        "text-embedding-3-small",  // embeddings
+        "gpt-6-luna",             // responses
+        "claude-haiku-5-5",       // anthropic messages
+        "qwen3.8-max",            // anthropic messages
+        "minimax-m3",             // messages only (m3.1-flash/m4 are the chat ones)
+        "gemini-4-argon",         // generate-content / interactions
+        "jev-1.14",               // systemone (decision plane)
+        "text-embedding-3-small", // embeddings
     ] {
         assert!(
             !body.contains(&format!("data-model=\"{dropped}\"")),
@@ -827,9 +832,7 @@ async fn the_free_toggle_counts_go_models_with_a_zero_cost() {
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_go_fixture(&harness, &mut browser, "go-free").await;
 
-    let free = browser
-        .get(&format!("/providers/{id}/models?free=1"))
-        .await;
+    let free = browser.get(&format!("/providers/{id}/models?free=1")).await;
     assert_eq!(free.header("x-provider-models-result"), Some("ok"));
     assert!(
         free.body
@@ -837,7 +840,11 @@ async fn the_free_toggle_counts_go_models_with_a_zero_cost() {
         "two Go models cost 0: {}",
         free.body
     );
-    assert!(free.body.contains("iceman-contributor-free"), "{}", free.body);
+    assert!(
+        free.body.contains("iceman-contributor-free"),
+        "{}",
+        free.body
+    );
     assert!(free.body.contains("beam-contributor"), "{}", free.body);
     assert!(
         !free.body.contains("deepseek-v4.1-flash"),
