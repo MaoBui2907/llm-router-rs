@@ -18,6 +18,46 @@ let seq = 0;
 
 const state = { mode: 'ok', input_tokens: 52, image_tokens: null };
 
+// Optional SSE pacing (bench only, HYP-442). Off by default: with MOCK_SSE unset
+// every fixture below answers exactly as the HYP-414 byte-diff gate expects.
+//   MOCK_TTFT_MS   delay before the first token frame
+//   MOCK_TOKEN_MS  gap between token frames
+//   MOCK_TOKENS    number of token frames before the usage frame + [DONE]
+const SSE = process.env.MOCK_SSE === '1';
+const PACE = {
+  ttft: Number(process.env.MOCK_TTFT_MS ?? 250),
+  gap: Number(process.env.MOCK_TOKEN_MS ?? 20),
+  tokens: Number(process.env.MOCK_TOKENS ?? 40),
+};
+
+/// Stream a paced OpenAI-style SSE answer, `stream_options`-shaped usage last.
+function streamChat(res, entry) {
+  entry.responded = '200-sse';
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  const chunk = (delta, extra = {}) =>
+    `data: ${JSON.stringify({ id: 'chatcmpl-mock-sse', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }], ...extra })}\n\n`;
+  let open = true;
+  res.on('close', () => { open = false; });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  (async () => {
+    await wait(PACE.ttft);
+    for (let i = 0; i < PACE.tokens && open; i++) {
+      if (i) await wait(PACE.gap);
+      res.write(chunk({ content: `tok${i} ` }));
+    }
+    if (!open) return;
+    res.write(
+      chunk({}, { usage: { prompt_tokens: 11, completion_tokens: PACE.tokens, total_tokens: 11 + PACE.tokens } }),
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  })().catch(() => {});
+}
+
 const last4 = (s) => (typeof s === 'string' && s.length >= 4 ? s.slice(-4) : null);
 
 function systemoneFixture(inputTokens) {
@@ -120,6 +160,9 @@ const server = http.createServer((req, res) => {
         entry.responded = 401;
         res.writeHead(401, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { type: 'authentication_error', message: 'invalid api key' } }));
+      }
+      if (SSE && (() => { try { return JSON.parse(raw.toString('utf8')).stream === true; } catch { return false; } })()) {
+        return streamChat(res, entry);
       }
       entry.responded = 200;
       res.writeHead(200, { 'content-type': 'application/json' });
