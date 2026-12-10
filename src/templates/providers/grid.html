@@ -101,6 +101,25 @@
              hx-get="{{ card.dialog_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
              hx-push-url="false" data-open-dialog="{{ card.slug }}"
              data-focus-id="open-{{ card.slug }}">Cấu hình</a>
+          {#- HYP-444: **Models** lives on the card, next to Cấu hình/Quota, and
+              opens the Models dialog directly — it is no longer a button inside
+              the configuration dialog. A card with no row yet has no model to
+              list (and no id to ask about), so it carries no `hx-get` at all: a
+              disabled button with the reason, never a request that can only
+              404. Same one page-level placeholder `#provider-models-dialog`
+              (list.html) that the fragment `outerHTML`-replaces. -#}
+          {% if card.has_probe() %}
+            <button class="btn btn-sm btn-outline-secondary" type="button"
+                    hx-get="/providers/{{ card.probe_id() }}/active-models/dialog"
+                    hx-target="#provider-models-dialog" hx-swap="outerHTML"
+                    data-focus-id="models-{{ card.slug }}"
+                    aria-label="Quản lý model active của provider {{ card.slug }}">Models</button>
+          {% else %}
+            <button class="btn btn-sm btn-outline-secondary" type="button" disabled
+                    data-focus-id="models-{{ card.slug }}"
+                    title="Chưa cấu hình — bật toggle để tạo kết nối trước"
+                    aria-label="Quản lý model active của provider {{ card.slug }}">Models</button>
+          {% endif %}
           {#- HYP-435: exactly one quota button per card, configured or not. A
               configured card fetches the read-only fragment HYP-434 serves
               (`GET /providers/{id}/quota`) into the page's single dialog — same

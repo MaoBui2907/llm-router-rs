@@ -857,16 +857,26 @@ nhất là 360/768/900/1024/1199/1200/1440px với −13px, tức badge chạm �
 
 ### 6.3.3 Hộp thoại con "Models" — active model của provider (HYP-429/T2, HYP-431)
 
-Từ trong `#provider-dialog` (provider **đã cấu hình**), nút **Models**
-(`data-focus-id="open-models-dialog"`, `hx-get="/providers/{id}/active-models/dialog"`,
+HYP-444 đưa nút **Models** ra **card provider** ở `/providers` (cùng hàng với Cấu hình / Quota,
+cùng cỡ `btn-sm`; card chưa có row thì nút `disabled` kèm lý do, không phát request 404) và bỏ nút
+này khỏi dialog cấu hình. Trên card, nút **Models**
+(`data-focus-id="models-{slug}"`, `hx-get="/providers/{id}/active-models/dialog"`,
 `hx-target="#provider-models-dialog"`, `hx-swap="outerHTML"`) **thay chính placeholder**
-`<dialog id="provider-models-dialog">` rỗng nằm trong thân `#provider-dialog` bằng fragment
-`providers/active_models.html`, rồi mở **`<dialog>` native thứ hai** đó bằng `showModal()` — nên nó
-nằm trong top layer **trên** `#provider-dialog`, bấm được bằng chuột thật (đã đo bằng browser:
+`<dialog id="provider-models-dialog">` rỗng ở **cấp trang** (cạnh `#provider-dialog`, `list.html`)
+bằng fragment `providers/active_models.html`, rồi mở **`<dialog>` native thứ hai** đó bằng `showModal()` — nên nó
+nằm trong top layer, bấm được bằng chuột thật (đã đo bằng browser:
 `elementFromPoint` tại tâm hộp thoại trả về chính nó). Nút **Add** mở tiếp `<dialog>` thứ ba
 (`#provider-model-form-dialog`) theo cùng cơ chế; `data-open-on-swap` trong `app.js`
 là chỗ duy nhất gọi `showModal()` sau swap. Không có phần tử mount trung gian nào: mọi thao tác
 (mở, add, toggle, gỡ) đều `outerHTML` vào `#provider-models-dialog`.
+
+Cả hai dialog Models và Add dùng đúng khuôn modal của dialog cấu hình — `dialog.provider-dialog` →
+`.modal-dialog` → `.modal-content` → `.modal-header` / `.modal-body` / `.modal-footer`, `<form>`
+nằm **trong** `.modal-body`, nút submit ở `.modal-footer` (gắn bằng `form="provider-model-form"`).
+Vỏ `<dialog>` lấy kích thước/khoảng cách ngoài từ block `dialog.provider-dialog` trong
+`theme.css` — ngoại lệ **duy nhất** được ghi tên trong `scripts/ci/ui-gate.mjs` của luật
+"theme.css chỉ có token": `<dialog>` của UA không có rule `width` nào, nên trước đây bảng model
+làm hộp thoại nở quá viewport (lỗi layout HYP-444).
 
 - Fragment là **thân hộp thoại**, không có `<html>`: `providers/active_models.html`
   (danh sách + empty state) và `providers/active_models_form.html` (form Add).

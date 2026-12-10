@@ -8,19 +8,19 @@
     Vì sao là native `<dialog>` chứ không phải Bootstrap `.modal`: `#provider-dialog`
     là modal `<dialog>` nằm trong **top layer**, nên một `.modal` (z-index 1055,
     layer thường) mở từ trong nó sẽ bị che hoàn toàn — đúng sự cố HYP-420 đã
-    sửa cho confirm dialog. `showModal()` xếp chồng lên trên, nên dialog con
+    sửa cho confirm dialog. `showModal()` xếp chồng lên trên, nên dialog được
     nhìn thấy và bấm được (`app.js` mở nó sau swap qua `data-open-on-swap`).
 
-    Hợp đồng giữ nguyên của HYP-400/HYP-405: trang `/providers` vẫn chỉ có một
-    `<dialog id="provider-dialog">`; dialog này **nằm trong** thân của nó, không
-    thêm dialog cấp trang nào.
+    HYP-444: nó **không còn nằm trong** thân `#provider-dialog` — nút **Models**
+    trên card mở thẳng dialog này (`outerHTML` vào placeholder cùng tên ở
+    `providers/list.html`), nên `#provider-dialog` không phải mở kèm.
 
     Không có secret nào trong markup: chỉ tên hiển thị, id model upstream và
     trạng thái bật/tắt. Giá/ngữ cảnh trong dropdown lấy từ payload `/models` của
     upstream, không phải từ khoá.
 -#}
 {% import "macros.html" as ui %}
-<dialog id="provider-models-dialog" class="provider-dialog border-0 p-0"
+<dialog id="provider-models-dialog" class="provider-dialog modal-shell border-0 p-0"
         aria-labelledby="provider-models-title" data-open-on-swap data-close-on-backdrop>
   <div class="modal-dialog">
     <div class="modal-content">

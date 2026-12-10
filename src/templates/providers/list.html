@@ -51,6 +51,15 @@
     a modal `<dialog>` on Escape or an explicit `close()`. -#}
 <dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
         data-close-on-backdrop>
-  <div id="provider-dialog-body"></div>
+  <div id="provider-dialog-body" class="p-3"></div>
 </dialog>
+
+{#- ONE placeholder for the provider's "Models" dialog (HYP-444). It sits at
+    page level, next to `#provider-dialog`, because the card's **Models** button
+    — not the configuration dialog — is what opens it: the fragment
+    `providers/active_models.html` `outerHTML`-replaces this node, then `app.js`
+    opens it (`data-open-on-swap`, `showModal()`); every later action
+    (add/toggle/gỡ) replaces it again. Still two `<dialog>` on the page at most,
+    and the provider dialog keeps its own. -#}
+<dialog id="provider-models-dialog" class="provider-dialog modal-shell p-0 border-0"></dialog>
 {% endblock %}

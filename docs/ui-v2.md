@@ -168,7 +168,7 @@ Ngoài 5 luồng của stage 1. Cùng cơ chế, không thêm cơ chế mới:
 | | |
 |---|---|
 | Trước | dialog provider đang mở (provider **đã cấu hình**), chưa có model active |
-| Thao tác | nút **Models** `hx-get=/providers/{id}/active-models/dialog` → `hx-target=#provider-models-dialog` → `hx-swap=outerHTML` (thay chính placeholder `<dialog id="provider-models-dialog">` rỗng nằm trong thân `#provider-dialog`); `app.js` `showModal()` dialog vừa swap qua `data-open-on-swap` |
+| Thao tác | nút **Models** trên **card provider** (HYP-444 — cùng hàng Cấu hình/Quota, `btn-sm`; card chưa cấu hình thì `disabled`) `hx-get=/providers/{id}/active-models/dialog` → `hx-target=#provider-models-dialog` → `hx-swap=outerHTML` (thay placeholder `<dialog id="provider-models-dialog">` rỗng ở **cấp trang**, cạnh `#provider-dialog`); `app.js` `showModal()` dialog vừa swap qua `data-open-on-swap` |
 | Sau | `<dialog>` thứ hai nằm trong top layer **trên** `#provider-dialog` (native `showModal()` — đúng hợp đồng "dialog mở sau xếp chồng lên trên"), empty state `chưa active model nào` |
 | Add | nút **Add** mở `<dialog>` thứ ba `#provider-model-form-dialog`: `display_name` + dropdown `upstream_model` lấy từ `GET {base_url}/models` (model đã active bị `disabled`) |
 | Sau add | bảng active đổi tại chỗ, **form dialog đóng**, cả hai dialog ngoài vẫn mở, **không reload trang** |

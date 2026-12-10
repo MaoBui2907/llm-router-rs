@@ -106,6 +106,21 @@ fn dialog_path(id: i64) -> String {
     format!("/providers/{id}/active-models/dialog")
 }
 
+/// The `<li>` of one provider card in the `/providers` grid (same helper shape as
+/// `tests/providers_list_grid.rs`).
+fn card_block<'a>(html: &'a str, name: &str) -> &'a str {
+    let slug = format!(">{name}<");
+    let at = html
+        .find(&slug)
+        .unwrap_or_else(|| panic!("card for {name} renders: {html}"));
+    let start = html[..at]
+        .rfind("<li class=\"provider-card")
+        .expect("the title lives inside a card");
+    let rest = &html[start..];
+    let end = rest.find("</li>").expect("the card closes") + "</li>".len();
+    &rest[..end]
+}
+
 async fn open(browser: &mut Browser, id: i64) -> Reply {
     browser.get(&dialog_path(id)).await
 }
@@ -170,29 +185,136 @@ async fn the_dialog_is_a_fragment_and_is_empty_before_anything_is_added() {
     assert!(!reply.body.contains("id=\"provider-model-form-dialog\""));
 }
 
+/// HYP-444: nút **Models** thuộc về card provider, không phải dialog cấu hình.
+/// Card đã cấu hình thì tải thẳng fragment Models; card chưa có row thì **không**
+/// phát request (chỉ 404) mà là nút `disabled` kèm lý do.
 #[tokio::test]
-async fn the_provider_dialog_offers_the_models_button_only_when_configured() {
+async fn the_models_button_lives_on_the_card_not_in_the_provider_dialog() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
 
+    let page = browser.get("/providers").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+
+    let card = card_block(&page.body, "pooled");
+    assert!(
+        card.contains(&format!("hx-get=\"/providers/{id}/active-models/dialog\"")),
+        "the card fetches the Models fragment: {card}"
+    );
+    assert!(
+        card.contains("hx-target=\"#provider-models-dialog\""),
+        "into the page-level placeholder: {card}"
+    );
+    assert!(
+        card.contains("hx-swap=\"outerHTML\""),
+        "the fragment replaces the placeholder itself: {card}"
+    );
+    assert!(
+        card.contains(&format!("data-focus-id=\"models-pooled\"")),
+        "focus comes back to the button that was pressed: {card}"
+    );
+    // Cùng hàng hành động với Cấu hình / Quota, cùng cỡ `btn-sm`.
+    assert!(
+        card.contains("btn btn-sm btn-outline-secondary\" type=\"button\"\n                    hx-get"),
+        "a btn-sm button in the card's action row: {card}"
+    );
+
+    // Placeholder nằm ở cấp trang, cạnh `#provider-dialog` — không nằm trong
+    // fragment của dialog cấu hình.
+    assert_eq!(
+        page.body.matches("<dialog id=\"provider-models-dialog\"").count(),
+        1,
+        "exactly one placeholder for the whole page: {}",
+        page.body
+    );
+
+    // Dialog cấu hình không còn nút Models và cũng không còn placeholder.
     let configured = browser.get(&format!("/providers/dialog?id={id}")).await;
     assert_eq!(configured.status, 200, "{}", configured.body);
-    assert!(configured
-        .body
-        .contains(&format!("hx-get=\"/providers/{id}/active-models/dialog\"")));
-    assert!(configured
-        .body
-        .contains("hx-target=\"#provider-models-dialog\""));
-    // Chỗ đứng rỗng + đóng: vô hình cho tới khi htmx swap fragment vào.
-    assert!(configured.body.contains(
-        "<dialog id=\"provider-models-dialog\" class=\"provider-dialog border-0 p-0\"></dialog>"
-    ));
+    assert!(
+        !configured.body.contains("active-models/dialog"),
+        "the configuration dialog must not offer Models any more: {}",
+        configured.body
+    );
+    assert!(!configured.body.contains("provider-models-dialog"));
 
-    // Preset chưa cấu hình: chưa có row thì chưa có model nào để active.
-    let unconfigured = browser.get("/providers/dialog?preset=ollama").await;
-    assert_eq!(unconfigured.status, 200);
-    assert!(!unconfigured.body.contains("active-models/dialog"));
+    // Card chưa cấu hình: nút Models vô hiệu, không `hx-get`, không 404.
+    let unconfigured_card = card_block(&page.body, "ollama");
+    assert!(
+        unconfigured_card.contains("data-focus-id=\"models-ollama\""),
+        "{unconfigured_card}"
+    );
+    assert!(
+        unconfigured_card.contains("disabled"),
+        "no row ⇒ nothing to list, so the button is disabled: {unconfigured_card}"
+    );
+    assert!(!unconfigured_card.contains("active-models/dialog"));
+}
+
+/// AC3 (HYP-444): dialog Models và dialog Add dùng đúng cấu trúc modal như
+/// dialog cấu hình — `dialog.provider-dialog` → `.modal-dialog` →
+/// `.modal-content` → header/body/footer, `<form>` **trong** `.modal-body`,
+/// nút submit ở `.modal-footer`.
+#[tokio::test]
+async fn both_models_dialogs_use_the_provider_dialog_modal_structure() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
+
+    let list = open(&mut browser, id).await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert_modal_structure(&list.body);
+
+    let form = open_form(&mut browser, id).await;
+    assert_eq!(form.status, 200, "{}", form.body);
+    assert_modal_structure(&form.body);
+
+    // Form là **con** của `.modal-body`, không phải bản thân nó, và nút submit
+    // nằm ngoài form trong `.modal-footer` (gắn bằng `form="…"`).
+    let body_at = form.body.find("<div class=\"modal-body\">").expect("modal-body");
+    let form_at = form
+        .body
+        .find("<form id=\"provider-model-form\"")
+        .expect("the form has an id for the footer button");
+    assert!(form_at > body_at, "the form lives inside .modal-body: {}", form.body);
+    let footer_at = form.body.find("<div class=\"modal-footer\">").expect("footer");
+    assert!(footer_at > form_at, "footer comes after the body: {}", form.body);
+    assert!(
+        form.body
+            .contains("type=\"submit\" form=\"provider-model-form\""),
+        "the submit button sits in the footer and points at the form: {}",
+        form.body
+    );
+}
+
+fn assert_modal_structure(html: &str) {
+    let order = [
+        "<dialog id=\"provider-models-dialog\" class=\"provider-dialog modal-shell",
+        "<div class=\"modal-dialog\">",
+        "<div class=\"modal-content\">",
+        "<div class=\"modal-header\">",
+        "<div class=\"modal-body",
+        "<div class=\"modal-footer\">",
+    ];
+    if !html.contains("\"provider-model-form-dialog\"") {
+        for needle in order {
+            assert!(html.contains(needle), "missing {needle}: {html}");
+        }
+    }
+    // Dialog Add là dialog riêng, cùng khuôn.
+    if html.contains("\"provider-model-form-dialog\"") {
+        for needle in [
+            "<dialog id=\"provider-model-form-dialog\" class=\"provider-dialog modal-shell",
+            "<div class=\"modal-dialog\">",
+            "<div class=\"modal-content\">",
+            "<div class=\"modal-header\">",
+            "<div class=\"modal-body\">",
+            "<div class=\"modal-footer\">",
+        ] {
+            assert!(html.contains(needle), "missing {needle}: {html}");
+        }
+    }
 }
 
 #[tokio::test]

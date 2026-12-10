@@ -160,6 +160,26 @@ test('theme.css có selector ngoài :root → theme-css-is-tokens', () => {
   assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
 });
 
+test('theme.css: ngoại lệ dialog đã ghi tên (HYP-444) không bị chặn', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/static/theme.css',
+    ':root { --bs-body-bg: #fff; }\ndialog.provider-dialog { padding: 0; }\n',
+  );
+  assert.ok(!failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
+test('theme.css: selector mới ngoài danh sách ngoại lệ vẫn bị chặn', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/static/theme.css',
+    ':root { --bs-body-bg: #fff; }\n.provider-card { padding: 0; }\n',
+  );
+  assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
 test('theme.css dùng !important → theme-css-is-tokens', () => {
   const root = fixture();
   write(root, 'src/static/theme.css', ':root { --bs-body-bg: #fff !important; }\n');

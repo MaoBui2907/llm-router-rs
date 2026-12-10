@@ -36,6 +36,18 @@ export { HOOK_CLASSES, LEGACY_UNSTYLED };
 /** `theme.css` is tokens only — a 150-line file that stays readable in one screen. */
 export const THEME_CSS_LINE_BUDGET = 150;
 
+/**
+ * The named exceptions to "`theme.css` is `:root` only" (HYP-444). A native
+ * `<dialog>` has no width rule and UA padding/border, so the shell of both
+ * `/providers` dialogs needs one block of its own. Anything not listed here is
+ * still a violation — a new selector must be added to this list on purpose.
+ */
+export const THEME_CSS_ALLOWED_SELECTORS = new Set([
+  'dialog.provider-dialog',
+  'dialog.provider-dialog.modal-shell',
+  'dialog.provider-dialog > .modal-dialog',
+]);
+
 /** The four vendored runtime files, relative to the repo root. */
 const VENDORED = [
   'src/static/vendor/bootstrap.min.css',
@@ -136,7 +148,7 @@ export const RULES = [
 
   {
     id: 'theme-css-is-tokens',
-    why: 'theme.css chỉ có :root token, 0 !important, ≤150 dòng (AC-1)',
+    why: 'theme.css chỉ có :root token (+ ngoại lệ dialog đã ghi tên), 0 !important, ≤150 dòng (AC-1)',
     run(root) {
       const file = 'src/static/theme.css';
       const source = readFileSync(join(root, file), 'utf8');
@@ -154,7 +166,10 @@ export const RULES = [
           .split(',')
           .map((value) => value.trim())
           .filter(Boolean);
-        const bad = selectors.filter((selector) => selector !== ':root');
+        const bad = selectors.filter(
+          (selector) =>
+            selector !== ':root' && !THEME_CSS_ALLOWED_SELECTORS.has(selector),
+        );
         if (bad.length > 0) {
           errors.push({ file, detail: `selector ngoài :root → ${bad.join(', ')}` });
         }

@@ -4,10 +4,14 @@
    ONLY design tokens: our own `--lr-*` variables plus overrides of the CSS custom
    properties Bootstrap 5.3 publishes. Loaded after `vendor/bootstrap.min.css`.
 
-   Hard rule (docs/ui-v2.md §3): no selector here other than `:root`. No layout,
-   no component, no override flag. Every visual rule lives in Bootstrap's dist —
-   that is what makes "0 CSS tự viết ngoài token" measurable instead of a promise.
-   If a change here needs a selector, the design is wrong, not the CSS.
+   Hard rule (docs/ui-v2.md §3): the only blocks here are `:root` token blocks.
+   No layout, no component, no override flag. Every visual rule lives in
+   Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
+   instead of a promise. **Một ngoại lệ duy nhất** (`dialog.provider-dialog`,
+   HYP-444) được ghi tên trong `scripts/ci/ui-gate.mjs`: native `<dialog>` có
+   padding/border của UA và không có rule width nào, nên nội dung bên trong
+   không có khoảng cách ngoài và nở theo bảng. Ngoại lệ này mở rộng thêm thì phải
+   sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -74,4 +78,38 @@
   /* ---- ours (utilities shipped by Bootstrap that take a var) ----------- */
   --lr-rule: var(--bs-border-color);
   --lr-mask: "••••";
+}
+
+/* ==========================================================================
+   Dialog shell (HYP-444) — the one named exception to the token-only rule.
+
+   `dialog.provider-dialog` is the shell of both dialogs on `/providers`
+   (`#provider-dialog` in `list.html`, the Models/Add dialogs swapped into
+   `#provider-models-dialog`). Without it the shell is a UA-styled `<dialog>`:
+   no width rule, so `.modal-content` had no outer spacing and the active-model
+   table grew the box past the viewport — the "layout bể" the operator reported.
+
+   Tokens only, no colour/typography of its own. `.modal-shell` marks the shells
+   whose frame is drawn by `.modal-content` inside them, so they are not painted
+   twice.
+   ========================================================================== */
+dialog.provider-dialog {
+  width: min(calc(100% - 2rem), var(--bs-modal-width));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 0;
+  border-radius: var(--bs-modal-border-radius);
+  background: var(--bs-modal-bg);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+dialog.provider-dialog.modal-shell {
+  background: transparent;
+  border-radius: 0;
+}
+
+dialog.provider-dialog > .modal-dialog {
+  max-width: none;
+  margin: 0;
 }
