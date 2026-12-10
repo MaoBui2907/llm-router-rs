@@ -739,7 +739,11 @@ async fn an_unsupported_provider_states_its_reason_in_the_dialog_fragment() {
         .await;
 
     let reply = browser.get(&format!("/providers/{id}/quota")).await;
-    assert_eq!(reply.status, 200, "a quota dialog must not 5xx: {}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "a quota dialog must not 5xx: {}",
+        reply.body
+    );
     assert!(
         reply.body.contains("data-quota-status=\"unsupported\""),
         "{}",
@@ -811,27 +815,44 @@ async fn a_provider_whose_every_key_fails_is_never_read_as_available() {
     // The input the dialog is handed: the provider block still says `available`,
     // and both key blocks failed — each with a sentence a human can read.
     assert!(
-        reply.body.contains("data-quota-scope=\"provider\" data-quota-status=\"available\""),
+        reply
+            .body
+            .contains("data-quota-scope=\"provider\" data-quota-status=\"available\""),
         "the provider block is the adapter statement, not availability: {}",
         reply.body
     );
     assert_eq!(
-        reply.body.matches("data-quota-scope=\"key\" data-quota-status=\"error\"").count(),
+        reply
+            .body
+            .matches("data-quota-scope=\"key\" data-quota-status=\"error\"")
+            .count(),
         2,
         "every key block failed: {}",
         reply.body
     );
-    assert_eq!(
-        reply.body.matches("data-quota-message").count(),
-        2,
-        "and every failed key says why: {}",
-        reply.body
-    );
-    assert!(
-        reply.body.contains("401"),
-        "the message carries the status code, never the upstream body: {}",
-        reply.body
-    );
+    // Every failed key block carries its own sentence — a dialog that listed
+    // two red blocks with nothing in them would be unreadable.
+    let key_sections: Vec<&str> = reply
+        .body
+        .split("data-quota-scope=\"key\"")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</section>").expect("a key block closes")])
+        .collect();
+    assert_eq!(key_sections.len(), 2, "{}", reply.body);
+    for section in &key_sections {
+        assert!(
+            section.contains("data-quota-status=\"error\""),
+            "this key block failed: {section}"
+        );
+        assert!(
+            section.contains("data-quota-message"),
+            "and it says why: {section}"
+        );
+        assert!(
+            section.contains("401"),
+            "the message carries the status code, never the upstream body: {section}"
+        );
+    }
 
     // The dialog half: `app.js` derives the dialog status from the key blocks
     // and stops the provider block from reading as "còn hàng".
@@ -848,7 +869,8 @@ async fn a_provider_whose_every_key_fails_is_never_read_as_available() {
         glue.body
     );
     assert!(
-        glue.body.contains("Không key nào trong pool đọc được quota"),
+        glue.body
+            .contains("Không key nào trong pool đọc được quota"),
         "dialog phải có một câu lỗi đọc được ở cấp dialog: {}",
         glue.body
     );

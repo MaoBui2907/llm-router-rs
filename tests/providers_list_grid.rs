@@ -1120,7 +1120,13 @@ async fn every_card_has_one_quota_button_that_opens_the_page_dialog() {
         "one quota button per card before anything is configured: {}",
         page.body
     );
-    for slug in ["deepseek", "openrouter", "commandcode", "ollama", "verathos"] {
+    for slug in [
+        "deepseek",
+        "openrouter",
+        "commandcode",
+        "ollama",
+        "verathos",
+    ] {
         let card = card_block(&page.body, slug);
         assert_eq!(
             card.matches("data-open-quota=").count(),
