@@ -855,6 +855,33 @@ nhất là 360/768/900/1024/1199/1200/1440px với −13px, tức badge chạm �
   3 dòng).
 - Base URL hiện đủ, wrap trong card; hành động gom về footer, `.button.tiny`.
 
+### 6.3.3 Hộp thoại con "Models" — active model của provider (HYP-429/T2, HYP-431)
+
+Từ trong `#provider-dialog` (provider **đã cấu hình**), nút **Models**
+(`data-focus-id="open-models-dialog"`, `hx-get="/providers/{id}/active-models/dialog"`)
+đắp fragment vào `#provider-active-models-mount` và mở **`<dialog>` native thứ hai**
+(`#provider-models-dialog`) bằng `showModal()` — nên nó nằm trong top layer **trên**
+`#provider-dialog`, bấm được bằng chuột thật (đã đo bằng browser: `elementFromPoint`
+tại tâm hộp thoại trả về chính nó). Nút **Add** mở tiếp `<dialog>` thứ ba
+(`#provider-model-form-dialog`) theo cùng cơ chế; `data-open-on-swap` trong `app.js`
+là chỗ duy nhất gọi `showModal()` sau swap.
+
+- Fragment là **thân hộp thoại**, không có `<html>`: `providers/active_models.html`
+  (danh sách + empty state) và `providers/active_models_form.html` (form Add).
+- Route: `GET|POST /providers/{id}/active-models/dialog`,
+  `POST …/dialog/{model_id}/toggle`, `POST …/dialog/{model_id}/archive`. Chúng **dùng
+  lại** hàm T1 của HYP-430 (`provider_active_models.rs`) và **không** đụng các route
+  JSON `/providers/{id}/active-models…` — hai bề mặt, một nguồn dữ liệu (`provider_model`).
+- Dropdown `upstream_model` lấy từ catalogue upstream `GET {base_url}/models`
+  (`provider_models.rs`), **không** tạo bảng model thứ hai; model đã active bị `disabled`.
+- Upstream không trả được `/models`: fragment hiện câu `không trả được danh sách model`
+  và thay dropdown bằng ô nhập tay `#active_model_upstream_manual` — admin không bị kẹt.
+- Lỗi nghiệp vụ (trùng, rỗng, catalogue lỗi) trả **HTTP 200 + thông báo trong fragment**
+  (giữ nguyên giá trị đã nhập, form mở lại); provider không tồn tại/đã archive vẫn 404,
+  thiếu CSRF 403, mất session thì redirect `/login`.
+- Fragment **không** chứa key, ciphertext, `api_key` hay header xác thực (test
+  `no_fragment_ever_carries_a_key_or_ciphertext`).
+
 ### 6.4 `GET|POST /providers/{id}` — `providers/form.html`
 **Trường thật của form** (`providers/form.html`): Preset · Tên (slug) · Tên hiển thị · Base URL · Key upstream (+ ô "Xoá key") · Header phụ. Bật/tắt provider **không** ở form này — nằm ở `/providers`.
 

@@ -3411,7 +3411,8 @@ async fn active_models_dialog(
         .unwrap_or(false);
 
     let form = if want_form {
-        let active = crate::admin::provider_active_models::list_models(&state, row.id, false).await?;
+        let active =
+            crate::admin::provider_active_models::list_models(&state, row.id, false).await?;
         let (catalogue_ok, catalogue_detail, options) =
             active_model_options(&state, &row, &active, "").await;
         Some(ActiveModelFormState {

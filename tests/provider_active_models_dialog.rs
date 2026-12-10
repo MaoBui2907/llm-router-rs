@@ -153,9 +153,9 @@ async fn the_provider_dialog_offers_the_models_button_only_when_configured() {
         .body
         .contains("hx-target=\"#provider-models-dialog\""));
     // Chỗ đứng rỗng + đóng: vô hình cho tới khi htmx swap fragment vào.
-    assert!(configured
-        .body
-        .contains("<dialog id=\"provider-models-dialog\" class=\"provider-dialog border-0 p-0\"></dialog>"));
+    assert!(configured.body.contains(
+        "<dialog id=\"provider-models-dialog\" class=\"provider-dialog border-0 p-0\"></dialog>"
+    ));
 
     // Preset chưa cấu hình: chưa có row thì chưa có model nào để active.
     let unconfigured = browser.get("/providers/dialog?preset=ollama").await;
@@ -172,7 +172,11 @@ async fn the_add_form_lists_the_upstream_catalogue_and_marks_already_active_mode
     let reply = open_form(&mut browser, id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(reply.body.contains("id=\"provider-model-form-dialog\""));
-    assert!(reply.body.contains("<select"), "dropdown model: {}", reply.body);
+    assert!(
+        reply.body.contains("<select"),
+        "dropdown model: {}",
+        reply.body
+    );
     assert!(reply.body.contains("value=\"deepseek-chat\""));
     assert!(reply.body.contains("value=\"deepseek-reasoner\""));
     // Model chỉ nói /messages không gọi được qua chat ⇒ không được chọn.
@@ -181,7 +185,10 @@ async fn the_add_form_lists_the_upstream_catalogue_and_marks_already_active_mode
     assert!(reply.body.contains("ctx 64"), "{}", reply.body);
 
     // Sau khi add, option đó bị khoá (server vẫn chặn trùng ở tầng dưới).
-    assert_eq!(add(&mut browser, id, "Chat", "deepseek-chat").await.status, 200);
+    assert_eq!(
+        add(&mut browser, id, "Chat", "deepseek-chat").await.status,
+        200
+    );
     let again = open_form(&mut browser, id).await;
     let option = again
         .body
@@ -227,7 +234,10 @@ async fn a_duplicate_or_empty_add_keeps_the_form_open_with_the_reason() {
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
 
-    assert_eq!(add(&mut browser, id, "Chat", "deepseek-chat").await.status, 200);
+    assert_eq!(
+        add(&mut browser, id, "Chat", "deepseek-chat").await.status,
+        200
+    );
 
     let duplicate = add(&mut browser, id, "Tên khác", "deepseek-chat").await;
     // Vẫn 200 (htmx chỉ swap 2xx) nhưng mang lý do trong markup.
@@ -251,7 +261,10 @@ async fn toggling_and_archiving_answer_with_the_refreshed_dialog() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
-    assert_eq!(add(&mut browser, id, "Chat", "deepseek-chat").await.status, 200);
+    assert_eq!(
+        add(&mut browser, id, "Chat", "deepseek-chat").await.status,
+        200
+    );
 
     let model_id: i64 = sqlx::query_scalar(
         "SELECT id FROM provider_model WHERE provider_id = ?1 AND archived_at IS NULL",
@@ -353,7 +366,10 @@ async fn no_fragment_ever_carries_a_key_or_ciphertext() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let (id, _server) = provider_with_catalogue(&harness, &mut browser, "pooled").await;
-    assert_eq!(add(&mut browser, id, "Chat", "deepseek-chat").await.status, 200);
+    assert_eq!(
+        add(&mut browser, id, "Chat", "deepseek-chat").await.status,
+        200
+    );
 
     // Fragment của dialog Models: không có cột key nào, không có header xác thực.
     for body in [
@@ -363,12 +379,18 @@ async fn no_fragment_ever_carries_a_key_or_ciphertext() {
         assert!(!body.contains(UPSTREAM_KEY), "plaintext key in markup");
         assert!(!body.contains("FIXTURE"), "key fragment in markup");
         assert!(!body.contains("api_key"), "a key column name in markup");
-        assert!(!body.contains("Authorization"), "a credential header in markup");
+        assert!(
+            !body.contains("Authorization"),
+            "a credential header in markup"
+        );
         assert!(!body.contains("cipher"), "a ciphertext column in markup");
     }
 
     // Cả dialog provider (có form thêm key) cũng không lộ giá trị nào.
-    let dialog = browser.get(&format!("/providers/dialog?id={id}")).await.body;
+    let dialog = browser
+        .get(&format!("/providers/dialog?id={id}"))
+        .await
+        .body;
     assert!(!dialog.contains(UPSTREAM_KEY), "plaintext key in markup");
     assert!(!dialog.contains("FIXTURE"), "key fragment in markup");
 }
