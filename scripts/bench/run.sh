@@ -55,10 +55,20 @@ LOC=$(curl -sS -m 10 -b "$JAR" -X POST "$R/keys" --data-urlencode "_csrf=$T" \
   --data-urlencode "rpm_limit=" --data-urlencode "expires_at=" \
   -o /dev/null -D - | grep -io 'location: [^[:space:]]*' | sed 's/.*location: //I' | tr -d '\r')
 [ -n "$LOC" ] || { echo "FATAL: client key not created (no redirect)" >&2; exit 1; }
+# The plaintext sits on its own line inside the readonly input, so match the
+# `value="..." readonly` tail rather than the (multi-line) input tag.
 KEY=$(curl -sS -m 10 -b "$JAR" "${R}${LOC}" \
-  | grep -o 'id="plaintext-key"[^>]*value="[^"]*"' | sed 's/.*value="//;s/"$//')
+  | grep -o 'value="[^"]*" readonly' | head -1 | sed 's/value="//;s/" readonly//')
 [ -n "$KEY" ] || { echo "FATAL: key plaintext not found on reveal page" >&2; exit 1; }
 echo "client key: created (plaintext not logged)"
 
 node "$ROOT/latency-probe.mjs" --key "$KEY" --router-pid "$(cat "$QA/out/router.pid")" \
   --out "$ROOT/out" "$@"
+
+# Rows the probe actually wrote: one `usage_log` row per proxied request, and the
+# WAL size that grew for them. Code-derived claim, checked here instead of trusted.
+DB="$QA/data/router.db"
+if command -v sqlite3 >/dev/null; then
+  echo "usage_log rows: $(sqlite3 "$DB" 'select count(*) from usage_log')"
+  echo "db size: $(du -h "$DB" | cut -f1) (wal $(du -h "$DB-wal" 2>/dev/null | cut -f1))"
+fi

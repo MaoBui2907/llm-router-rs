@@ -16,6 +16,7 @@
 //   --repeat 3  --seq 20  --conc 10,50  --model ds-flash-test
 // Raw results are written to scripts/bench/out/<timestamp>.json.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const arg = (name, def) => {
@@ -30,7 +31,7 @@ const MODEL = arg('model', 'ds-flash-test');
 const REPEAT = Number(arg('repeat', 3));
 const SEQ = Number(arg('seq', 20));
 const CONC = arg('conc', '10,50').split(',').map(Number).filter((n) => n > 0);
-const ROUTER_PID = arg('router-pid', '');
+const ROUTER_PID = resolvePid(arg('router-pid', ''));
 const OUT = arg('out', path.join(import.meta.dirname, 'out'));
 
 if (!KEY) {
@@ -86,6 +87,21 @@ function summarize(samples) {
   };
 }
 
+/// The pid recorded by run.sh is the `timeout` wrapper, not the router; walk one
+/// level down so CPU/RSS describe the router process itself.
+function resolvePid(pid) {
+  if (!pid) return '';
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+    if (comm !== 'timeout') return pid;
+    const children = fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/);
+    return children[0] || pid;
+  } catch {
+    return pid;
+  }
+}
+
 /// CPU (utime+stime) in ms and RSS in kB of the router process, from /proc.
 function procSample(pid) {
   if (!pid) return null;
@@ -102,61 +118,79 @@ function procSample(pid) {
   }
 }
 
-async function measure(base, concurrency) {
-  if (concurrency === 1) {
-    const samples = [];
-    for (let i = 0; i < SEQ; i++) samples.push(await once(base));
-    return summarize(samples);
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+};
+
+/// Sequential, interleaved: one request straight to the mock, then the same
+/// request through the router, repeated n times. Pairing is what makes the
+/// result usable on a shared runner — a slow second on the box hits both halves
+/// of every pair, so the median paired delta survives noise that moves two
+/// separate medians apart.
+async function paired(n) {
+  const direct = [];
+  const router = [];
+  for (let i = 0; i < n; i++) {
+    direct.push(await once(MOCK));
+    router.push(await once(ROUTER));
   }
-  const samples = await Promise.all(Array.from({ length: concurrency }, () => once(base)));
+  return {
+    load: 'sequential-paired',
+    n,
+    direct: summarize(direct),
+    router: summarize(router),
+    delta_ttft_p50: round(median(router.map((r, i) => r.ttft - direct[i].ttft))),
+    delta_total_p50: round(median(router.map((r, i) => r.total - direct[i].total))),
+  };
+}
+
+/// One wave of `c` simultaneous requests against one target.
+async function wave(base, c) {
+  const samples = await Promise.all(Array.from({ length: c }, () => once(base)));
   return summarize(samples);
 }
 
 const results = {
   at: new Date().toISOString(),
   env: {
-    host_cpus: (await import('node:os')).cpus().length,
+    host_cpus: os.cpus().length,
     node: process.version,
-    uptime_load: (await import('node:os')).loadavg(),
+    loadavg: os.loadavg().map((n) => Math.round(n * 100) / 100),
+    mem_total_mb: Math.round(os.totalmem() / 1048576),
   },
   config: { model: MODEL, repeat: REPEAT, seq: SEQ, conc: CONC },
   runs: [],
 };
 
-const targets = [
-  ['direct', MOCK],
-  ['router', ROUTER],
-];
-
 for (let run = 1; run <= REPEAT; run++) {
-  // Warm-up: one request per target, discarded. Keeps first-request connect +
-  // mock JIT out of the numbers (and out of the router's per-request CPU).
-  for (const [, base] of targets) await once(base);
+  // Warm-up: one request per target, discarded. Keeps connect + JIT out of the
+  // numbers (and out of the router's per-request CPU).
+  await once(MOCK);
+  await once(ROUTER);
 
   const before = procSample(ROUTER_PID);
-  const rows = [];
-  for (const [name, base] of targets) {
-    rows.push({ target: name, load: 'sequential', ...(await measure(base, 1)) });
-    for (const c of CONC) {
-      rows.push({ target: name, load: `concurrency-${c}`, ...(await measure(base, c)) });
-    }
+  const sequential = await paired(SEQ);
+  const waves = [];
+  for (const c of CONC) {
+    waves.push({ load: `concurrency-${c}`, direct: await wave(MOCK, c), router: await wave(ROUTER, c) });
   }
   const after = procSample(ROUTER_PID);
 
-  const routerRows = rows.filter((r) => r.target === 'router');
-  const requests =
-    routerRows.find((r) => r.load === 'sequential').n + CONC.reduce((sum, c) => sum + c, 0);
+  const requests = SEQ * 2 + CONC.reduce((sum, c) => sum + 2 * c, 0);
   results.runs.push({
     run,
-    rows,
-    router_process: before && after
-      ? {
-          cpu_ms_total: after.cpu_ms - before.cpu_ms,
-          cpu_ms_per_request: round((after.cpu_ms - before.cpu_ms) / requests),
-          rss_kb_after: after.rss_kb,
-          requests,
-        }
-      : null,
+    sequential,
+    waves,
+    router_process:
+      before && after
+        ? {
+            cpu_ms_total: after.cpu_ms - before.cpu_ms,
+            cpu_ms_per_request: round((after.cpu_ms - before.cpu_ms) / requests),
+            rss_mb_after: Math.round(after.rss_kb / 1024),
+            requests,
+          }
+        : null,
   });
 }
 
@@ -164,20 +198,28 @@ fs.mkdirSync(OUT, { recursive: true });
 const file = path.join(OUT, `${results.at.replace(/[:.]/g, '-')}.json`);
 fs.writeFileSync(file, JSON.stringify(results, null, 2));
 
-// Human-readable: per-load delta of router vs direct, per run.
-const fmt = (v) => (v === null || v === undefined ? '  -  ' : String(v).padStart(7));
-console.log(`model=${MODEL} seq=${SEQ} conc=${CONC.join('/')} repeat=${REPEAT}`);
-console.log('run  load             target  ttft_p50 ttft_p95 total_p50 total_p95');
+const fmt = (v) => (v === null || v === undefined ? '  -  ' : String(v).padStart(8));
+const line = (target, s) =>
+  `  ${target.padEnd(7)} ttft p50/p95 ${fmt(s.ttft_p50)}${fmt(s.ttft_p95)}  total p50/p95 ${fmt(s.total_p50)}${fmt(s.total_p95)}`;
+console.log(`model=${MODEL} paired=${SEQ} conc=${CONC.join('/')} repeat=${REPEAT} cpus=${results.env.host_cpus}`);
 for (const run of results.runs) {
-  for (const row of run.rows) {
+  const s = run.sequential;
+  console.log(`run ${run.run} [sequential, ${s.n} interleaved pairs]`);
+  console.log(line('direct', s.direct));
+  console.log(line('router', s.router));
+  console.log(`  router − direct: ttft p50 ${fmt(s.delta_ttft_p50)}  total p50 ${fmt(s.delta_total_p50)}  (ms)`);
+  for (const w of run.waves) {
+    console.log(`run ${run.run} [${w.load}]`);
+    console.log(line('direct', w.direct));
+    console.log(line('router', w.router));
     console.log(
-      `${String(run.run).padEnd(4)} ${row.load.padEnd(16)} ${row.target.padEnd(7)} ${fmt(row.ttft_p50)} ${fmt(row.ttft_p95)} ${fmt(row.total_p50)} ${fmt(row.total_p95)}`,
+      `  router − direct: ttft p50 ${fmt(round(w.router.ttft_p50 - w.direct.ttft_p50))}  total p50 ${fmt(round(w.router.total_p50 - w.direct.total_p50))}  (ms)`,
     );
   }
   if (run.router_process) {
     const p = run.router_process;
     console.log(
-      `     router process: cpu ${p.cpu_ms_per_request} ms/request, rss ${Math.round(p.rss_kb_after / 1024)} MB after ${p.requests} requests`,
+      `  router process: cpu ${p.cpu_ms_per_request} ms/request, rss ${p.rss_mb_after} MB after ${p.requests} requests`,
     );
   }
 }

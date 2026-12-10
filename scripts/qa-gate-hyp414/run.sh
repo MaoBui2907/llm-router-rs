@@ -35,7 +35,14 @@ echo "mock pid $(cat "$ROOT/out/mock.pid")"
 sleep 1
 # The mock must serve the pinned catalogue: seed.sh derives price_in from it, and a
 # missing/failed mock would otherwise only show up as a later, confusing failure.
-if ! curl -fsS -m 4 http://127.0.0.1:9400/v1/models -o /dev/null; then
+# Ready check with a retry window: on a loaded runner node needs more than the
+# one second above before it accepts, and a single refused curl aborted the run.
+READY=0
+for _ in $(seq 1 40); do
+  if curl -fsS -m 2 http://127.0.0.1:9400/v1/models -o /dev/null; then READY=1; break; fi
+  sleep 0.25
+done
+if [ "$READY" != 1 ]; then
   echo "FATAL: mock upstream did not serve GET /v1/models — see $ROOT/out/mock.log" >&2
   tail -n 20 "$ROOT/out/mock.log" >&2
   exit 1
