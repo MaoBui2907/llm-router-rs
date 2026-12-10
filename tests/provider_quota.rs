@@ -11,9 +11,9 @@ mod common;
 use std::time::Duration;
 
 use common::{Browser, Harness, UPSTREAM_KEY};
-use llm_router::admin::provider_quota::{balance, key_usage, session_only, QuotaAdapter};
+use llm_router::admin::provider_quota::{alpha_billing, balance, key_usage, QuotaAdapter};
 use serde_json::json;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SECOND_KEY: &str = "sk-upstream-FIXTURE-SECOND-4a1d8e";
@@ -21,6 +21,9 @@ const OTHER_UPSTREAM_KEY: &str = "sk-other-upstream-FIXTURE-9c31bb";
 
 const BALANCE_FIXTURE: &str = include_str!("fixtures/deepseek_balance.json");
 const KEY_FIXTURE: &str = include_str!("fixtures/openrouter_key.json");
+const WHOAMI_FIXTURE: &str = include_str!("fixtures/commandcode_whoami.json");
+const CREDITS_FIXTURE: &str = include_str!("fixtures/commandcode_credits.json");
+const SUBS_FIXTURE: &str = include_str!("fixtures/commandcode_subscriptions.json");
 
 // ---------------------------------------------------------------------------
 // adapters: contract shape, from the documented examples
@@ -78,13 +81,55 @@ fn an_unlimited_key_is_never_rendered_as_zero() {
 }
 
 #[test]
-fn a_session_only_adapter_never_reaches_an_endpoint() {
-    assert!(!session_only::Adapter.usable_with_api_key());
-    assert!(session_only::Adapter
-        .endpoint("https://api.example.test/provider/v1")
+fn alpha_billing_adapter_reads_the_three_step_payload() {
+    let bodies: Vec<serde_json::Value> = [WHOAMI_FIXTURE, CREDITS_FIXTURE, SUBS_FIXTURE]
+        .iter()
+        .map(|fixture| serde_json::from_str(fixture).unwrap())
+        .collect();
+    let metrics = alpha_billing::Adapter.parse_all(&bodies).unwrap();
+    let pairs: Vec<(&str, &str)> = metrics
+        .iter()
+        .map(|metric| (metric.label.as_str(), metric.value.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("Credit tháng", "12.50"),
+            ("Credit đã mua", "5"),
+            ("Credit miễn phí", "2"),
+            ("Window 5 giờ", "3/10"),
+            ("Window tuần", "21.50/70"),
+            ("Gói", "individual-pro"),
+        ]
+    );
+    // Reset time comes from upstream, verbatim.
+    assert_eq!(metrics[3].reset_at, "2026-12-10T20:00:00.000Z");
+    assert_eq!(metrics[5].reset_at, "2027-01-10T00:00:00.000Z");
+    // No plan-to-cap table: the cap shown is the one upstream declared.
+    assert!(!metrics[3].value.contains("30"), "{}", metrics[3].value);
+}
+
+#[test]
+fn alpha_billing_adapter_needs_the_org_id_and_the_credits_body() {
+    let no_org: serde_json::Value = serde_json::json!({"user": {"id": "u"}});
+    assert!(alpha_billing::Adapter
+        .follow_up("https://api.example.test/v1", &[no_org])
         .is_err());
-    let reason = session_only::Adapter.unsupported_reason();
-    assert!(reason.contains("API key"), "{reason}");
+    let whoami: serde_json::Value = serde_json::from_str(WHOAMI_FIXTURE).unwrap();
+    // A 200 body that is not the credits contract is an error, never a fake zero.
+    assert!(alpha_billing::Adapter
+        .parse_all(&[whoami, serde_json::json!({"unexpected": true})])
+        .is_err());
+}
+
+#[test]
+fn alpha_billing_adapter_skips_a_window_upstream_left_empty() {
+    let whoami: serde_json::Value = serde_json::from_str(WHOAMI_FIXTURE).unwrap();
+    let credits = serde_json::json!({"credits": {}, "windowLimits": {"fiveHour": {"used": 4}}});
+    let metrics = alpha_billing::Adapter
+        .parse_all(&[whoami, credits, serde_json::json!({})])
+        .unwrap();
+    assert!(metrics.is_empty(), "{metrics:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -385,14 +430,52 @@ async fn the_key_usage_adapter_is_reached_through_the_versioned_base_url() {
     assert!(!reply.body.contains(UPSTREAM_KEY));
 }
 
+/// The three calls of the chain, in order, each carrying its own stub.
+async fn mount_commandcode(
+    upstream: &MockServer,
+    whoami: ResponseTemplate,
+    credits: ResponseTemplate,
+    subs: ResponseTemplate,
+) {
+    Mock::given(method("GET"))
+        .and(path("/alpha/whoami"))
+        .and(query_param("limits", "1"))
+        .respond_with(whoami)
+        .mount(upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/alpha/billing/credits"))
+        .and(query_param("orgId", "org_fixture_0001"))
+        .respond_with(credits)
+        .mount(upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/alpha/billing/subscriptions"))
+        .and(query_param("orgId", "org_fixture_0001"))
+        .respond_with(subs)
+        .mount(upstream)
+        .await;
+}
+
+fn fixture_body(fixture: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(serde_json::from_str::<serde_json::Value>(fixture).unwrap())
+}
+
 #[tokio::test]
-async fn a_session_only_upstream_is_unsupported_and_never_called() {
+async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
     let upstream = MockServer::start().await;
-    // Nothing is mounted: if the handler ever called upstream, wiremock answers
-    // 404 and the assertion below on "no request" fails.
+    mount_commandcode(
+        &upstream,
+        fixture_body(WHOAMI_FIXTURE),
+        fixture_body(CREDITS_FIXTURE),
+        fixture_body(SUBS_FIXTURE),
+    )
+    .await;
+
     let provider_id = harness
         .create_provider(
             &mut browser,
@@ -405,16 +488,133 @@ async fn a_session_only_upstream_is_unsupported_and_never_called() {
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(
-        reply.body.contains(r#"data-quota-status="unsupported""#),
+        reply.body.contains(r#"data-quota-adapter="alpha-billing""#),
         "{}",
         reply.body
     );
-    assert!(reply.body.contains("API key"), "{}", reply.body);
     assert!(
-        upstream.received_requests().await.unwrap().is_empty(),
-        "a session-only upstream must not be probed with the router's key"
+        reply.body.contains(r#"data-quota-status="available""#),
+        "{}",
+        reply.body
     );
-    assert!(!reply.body.contains(UPSTREAM_KEY));
+    assert!(reply.body.contains("12.50"), "{}", reply.body);
+    assert!(reply.body.contains("3/10"), "{}", reply.body);
+    assert!(reply.body.contains("21.50/70"), "{}", reply.body);
+    assert!(reply.body.contains("individual-pro"), "{}", reply.body);
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+
+    // The three calls happened in order, all authenticated with the pool key.
+    let seen: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            "/alpha/whoami",
+            "/alpha/billing/credits",
+            "/alpha/billing/subscriptions"
+        ],
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_at_any_step_of_the_chain_is_a_displayable_error() {
+    for refused in [
+        "/alpha/whoami",
+        "/alpha/billing/credits",
+        "/alpha/billing/subscriptions",
+    ] {
+        let harness = Harness::start().await;
+        let mut browser = harness.admin().await;
+        let upstream = MockServer::start().await;
+        // The refused step answers 401; every step has a stub so the assertion is
+        // about the refusal, not about a missing mock.
+        let refused_body = || ResponseTemplate::new(401).set_body_json(json!({"error": "no"}));
+        mount_commandcode(
+            &upstream,
+            if refused == "/alpha/whoami" {
+                refused_body()
+            } else {
+                fixture_body(WHOAMI_FIXTURE)
+            },
+            if refused == "/alpha/billing/credits" {
+                refused_body()
+            } else {
+                fixture_body(CREDITS_FIXTURE)
+            },
+            if refused == "/alpha/billing/subscriptions" {
+                refused_body()
+            } else {
+                fixture_body(SUBS_FIXTURE)
+            },
+        )
+        .await;
+
+        let provider_id = harness
+            .create_provider(
+                &mut browser,
+                "commandcode",
+                &format!("{}/provider/v1", upstream.uri()),
+                UPSTREAM_KEY,
+            )
+            .await;
+        let reply = quota_fragment(&mut browser, provider_id).await;
+        assert_eq!(reply.status, 200, "{refused}: {}", reply.body);
+        assert!(
+            reply.body.contains(r#"data-quota-status="error""#),
+            "{refused}: {}",
+            reply.body
+        );
+        assert!(reply.body.contains("401"), "{refused}: {}", reply.body);
+        assert!(!reply.body.contains(UPSTREAM_KEY), "{refused}");
+        // A refused chain stops there: later steps are never called.
+        let seen: Vec<String> = upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect();
+        assert_eq!(seen.last().map(String::as_str), Some(refused), "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_chain_answer_without_the_org_id_is_an_error_not_a_guess() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/alpha/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {"id": "u"}})))
+        .mount(&upstream)
+        .await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "commandcode",
+            &format!("{}/provider/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        1,
+        "no billing call is invented without an org id"
+    );
 }
 
 #[tokio::test]

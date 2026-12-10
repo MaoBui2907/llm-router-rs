@@ -2,7 +2,8 @@
 //!
 //! Một adapter trả lời đúng ba câu hỏi cho một upstream:
 //!
-//! 1. endpoint quota nằm ở đâu so với `provider.base_url`;
+//! 1. endpoint quota nằm ở đâu so với `provider.base_url` (và các call nối tiếp
+//!    nếu upstream cần nhiều bước);
 //! 2. body JSON 2xx của endpoint đó chứa những "metric" nào (nhãn / giá trị /
 //!    thời điểm reset);
 //! 3. upstream đó có đọc được quota bằng **API key** hay không.
@@ -26,9 +27,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub mod alpha_billing;
 pub mod balance;
 pub mod key_usage;
-pub mod session_only;
 
 /// Trần thời gian cho **một** call đọc quota. Ngắn hơn hẳn budget upstream của
 /// proxy: bấm dialog quota không được treo dashboard.
@@ -113,6 +114,25 @@ pub trait QuotaAdapter: Send + Sync {
 
     /// Đọc body JSON 2xx thành metric. Trả `Err` khi body không đúng contract.
     fn parse(&self, body: &serde_json::Value) -> Result<Vec<QuotaMetric>, String>;
+
+    /// URL của call kế tiếp trong chuỗi, dựng từ body các call trước. `Ok(None)` =
+    /// adapter chỉ cần một call (mặc định). Adapter nhiều call chỉ cần khai báo
+    /// thêm hàm này cộng [`QuotaAdapter::parse_all`].
+    fn follow_up(
+        &self,
+        _base_url: &str,
+        _prior: &[serde_json::Value],
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    /// Metric đọc từ **toàn bộ** body theo thứ tự call. Mặc định: adapter một call.
+    fn parse_all(&self, bodies: &[serde_json::Value]) -> Result<Vec<QuotaMetric>, String> {
+        match bodies.first() {
+            Some(body) => self.parse(body),
+            None => Err("Upstream không trả body nào.".to_string()),
+        }
+    }
 
     /// `false` khi upstream chỉ cho đọc quota bằng phiên đăng nhập tương tác —
     /// khi đó adapter **không** gọi upstream.
@@ -227,6 +247,9 @@ fn describe_transport(err: &reqwest::Error) -> String {
     }
 }
 
+/// Trần số call của một chuỗi adapter — chặn một `follow_up` viết sai gây vòng lặp.
+const MAX_CALLS: usize = 8;
+
 /// Đọc quota của một credential.
 ///
 /// `api_key` là plaintext chỉ tồn tại trong biến cục bộ của request gọi hàm này;
@@ -248,55 +271,89 @@ pub async fn fetch(
         return hit;
     }
 
-    let url = match adapter.endpoint(base_url) {
-        Ok(url) => url,
-        Err(message) => return QuotaOutcome::Failed(message),
-    };
-
-    let response = http
-        .get(&url)
-        .timeout(QUOTA_TIMEOUT)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .bearer_auth(api_key)
-        .send()
-        .await;
-
-    let outcome = match response {
-        Ok(response) => {
-            let status = response.status();
-            if !status.is_success() {
-                tracing::warn!(
-                    adapter = adapter.id(),
-                    status = status.as_u16(),
-                    "quota read refused by upstream"
-                );
-                QuotaOutcome::Failed(describe_status(status.as_u16()))
-            } else {
-                match response.json::<serde_json::Value>().await {
-                    Ok(body) => match adapter.parse(&body) {
-                        Ok(metrics) if !metrics.is_empty() => QuotaOutcome::Available(metrics),
-                        Ok(_) => QuotaOutcome::Failed(
-                            "Upstream trả 200 nhưng không có số liệu quota.".to_string(),
-                        ),
-                        Err(message) => QuotaOutcome::Failed(message),
-                    },
-                    Err(_) => QuotaOutcome::Failed(
-                        "Upstream trả body không phải JSON hợp lệ.".to_string(),
-                    ),
-                }
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                adapter = adapter.id(),
-                "quota read failed at transport level"
-            );
-            QuotaOutcome::Failed(describe_transport(&err))
-        }
-    };
-
+    let outcome = read_chain(adapter, http, base_url, api_key).await;
     store_outcome(cache_key, &outcome);
     outcome
+}
+
+/// Chạy chuỗi call của adapter trong **một** budget [`QUOTA_TIMEOUT`] chung:
+/// ba call không được phép thành 3 × 8 s.
+async fn read_chain(
+    adapter: &dyn QuotaAdapter,
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+) -> QuotaOutcome {
+    let deadline = Instant::now() + QUOTA_TIMEOUT;
+    let mut bodies: Vec<serde_json::Value> = Vec::new();
+    let mut next = adapter.endpoint(base_url);
+
+    loop {
+        let url = match next {
+            Ok(url) => url,
+            Err(message) => return QuotaOutcome::Failed(message),
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return QuotaOutcome::Failed(format!(
+                "Upstream không phản hồi trong {} s.",
+                QUOTA_TIMEOUT.as_secs()
+            ));
+        }
+
+        let response = http
+            .get(&url)
+            .timeout(remaining)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .bearer_auth(api_key)
+            .send()
+            .await;
+
+        let body = match response {
+            Ok(response) => {
+                let status = response.status();
+                if !status.is_success() {
+                    tracing::warn!(
+                        adapter = adapter.id(),
+                        status = status.as_u16(),
+                        "quota read refused by upstream"
+                    );
+                    return QuotaOutcome::Failed(describe_status(status.as_u16()));
+                }
+                match response.json::<serde_json::Value>().await {
+                    Ok(body) => body,
+                    Err(_) => {
+                        return QuotaOutcome::Failed(
+                            "Upstream trả body không phải JSON hợp lệ.".to_string(),
+                        )
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    adapter = adapter.id(),
+                    "quota read failed at transport level"
+                );
+                return QuotaOutcome::Failed(describe_transport(&err));
+            }
+        };
+        bodies.push(body);
+
+        if bodies.len() >= MAX_CALLS {
+            break;
+        }
+        next = match adapter.follow_up(base_url, &bodies) {
+            Ok(Some(url)) => Ok(url),
+            Ok(None) => break,
+            Err(message) => return QuotaOutcome::Failed(message),
+        };
+    }
+
+    match adapter.parse_all(&bodies) {
+        Ok(metrics) if !metrics.is_empty() => QuotaOutcome::Available(metrics),
+        Ok(_) => QuotaOutcome::Failed("Upstream trả 200 nhưng không có số liệu quota.".to_string()),
+        Err(message) => QuotaOutcome::Failed(message),
+    }
 }
 
 /// Một khối hiển thị trong fragment: provider hoặc một key trong pool.

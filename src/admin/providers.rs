@@ -3631,8 +3631,8 @@ async fn active_models_archive(
 
 static BALANCE_ADAPTER: provider_quota::balance::Adapter = provider_quota::balance::Adapter;
 static KEY_USAGE_ADAPTER: provider_quota::key_usage::Adapter = provider_quota::key_usage::Adapter;
-static SESSION_ONLY_ADAPTER: provider_quota::session_only::Adapter =
-    provider_quota::session_only::Adapter;
+static ALPHA_BILLING_ADAPTER: provider_quota::alpha_billing::Adapter =
+    provider_quota::alpha_billing::Adapter;
 
 /// Shown when no adapter knows this upstream. A provider without a quota adapter
 /// is a normal state, not an error: the fragment says so instead of rendering an
@@ -3651,7 +3651,7 @@ pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter>
         match slug {
             "deepseek" => return Some(&BALANCE_ADAPTER),
             "openrouter" => return Some(&KEY_USAGE_ADAPTER),
-            "commandcode" => return Some(&SESSION_ONLY_ADAPTER),
+            "commandcode" => return Some(&ALPHA_BILLING_ADAPTER),
             _ => {}
         }
     }
@@ -3667,7 +3667,7 @@ pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter>
             Some(&KEY_USAGE_ADAPTER)
         }
         Some(host) if host == "api.commandcode.ai" || host.ends_with(".commandcode.ai") => {
-            Some(&SESSION_ONLY_ADAPTER)
+            Some(&ALPHA_BILLING_ADAPTER)
         }
         _ => None,
     }
@@ -4674,7 +4674,7 @@ mod tests {
                 Some("commandcode")
             ))
             .map(|adapter| adapter.id()),
-            Some("session-only")
+            Some("alpha-billing")
         );
         assert!(quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none());
     }
