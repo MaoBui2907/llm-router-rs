@@ -177,7 +177,10 @@ for (let run = 1; run <= REPEAT; run++) {
   }
   const after = procSample(ROUTER_PID);
 
-  const requests = SEQ * 2 + CONC.reduce((sum, c) => sum + 2 * c, 0);
+  // Router CPU only accrues on requests that go through the router; the direct
+  // calls drive the mock, not the router process. Keep both counts explicit.
+  const requestsRouter = SEQ + CONC.reduce((sum, c) => sum + c, 0);
+  const requestsTotal = requestsRouter * 2;
   results.runs.push({
     run,
     sequential,
@@ -186,9 +189,10 @@ for (let run = 1; run <= REPEAT; run++) {
       before && after
         ? {
             cpu_ms_total: after.cpu_ms - before.cpu_ms,
-            cpu_ms_per_request: round((after.cpu_ms - before.cpu_ms) / requests),
+            cpu_ms_per_router_request: round((after.cpu_ms - before.cpu_ms) / requestsRouter),
             rss_mb_after: Math.round(after.rss_kb / 1024),
-            requests,
+            requests_router: requestsRouter,
+            requests_total: requestsTotal,
           }
         : null,
   });
@@ -219,7 +223,7 @@ for (const run of results.runs) {
   if (run.router_process) {
     const p = run.router_process;
     console.log(
-      `  router process: cpu ${p.cpu_ms_per_request} ms/request, rss ${p.rss_mb_after} MB after ${p.requests} requests`,
+      `  router process: cpu ${p.cpu_ms_per_router_request} ms/router-request over ${p.requests_router} router requests (${p.requests_total} total), rss ${p.rss_mb_after} MB`,
     );
   }
 }
