@@ -106,6 +106,12 @@ pub struct Filters {
     /// `<ts>_<id>` of the last row of the previous page.
     #[serde(default)]
     pub cursor: String,
+    /// How many rows the table had already appended. Carried in the sentinel's
+    /// own URL so the fragment can add its page to a running total without a
+    /// `COUNT` (which would break the `/usage` budget of 3 statements). Display
+    /// only, never SQL, and a bad value simply restarts the count.
+    #[serde(default)]
+    pub loaded: String,
     #[serde(default)]
     pub limit: String,
 }
@@ -468,6 +474,11 @@ struct UsageTemplate {
     filter_count: usize,
     filter_summary: String,
     page_cost: String,
+    /// Rows rendered so far: page 1 is exactly this page's rows.
+    loaded: usize,
+    /// Always `false`: the page renders the counter itself, the fragment updates
+    /// it out-of-band.
+    oob: bool,
     page_requests: usize,
     first_ts: String,
     last_ts: String,
@@ -511,8 +522,16 @@ fn base_query(filter: &SqlFilter) -> String {
 /// `path` + the current filter + the cursor of the next page. Used for both the
 /// fragment the sentinel asks for and the no-JS fallback link (`/usage`), so the
 /// two can never disagree about what "next page" means.
-fn cursor_href(path: &str, filter: &SqlFilter, cursor: &str) -> String {
-    let base = base_query(filter);
+fn cursor_href(path: &str, filter: &SqlFilter, cursor: &str, loaded: usize) -> String {
+    let mut base = base_query(filter);
+    if loaded > 0 {
+        let param = format!("loaded={loaded}");
+        base = if base.is_empty() {
+            param
+        } else {
+            format!("{base}&{param}")
+        };
+    }
     if base.is_empty() {
         format!("{path}?cursor={cursor}")
     } else {
@@ -598,7 +617,13 @@ async fn fetch_page(
 
 /// Build the table body. `has_more` decides whether the trailing sentinel asks
 /// for another page or says the list is finished.
-fn rows_template(rows: Vec<UsageRow>, filter: &SqlFilter, has_more: bool) -> RowsTemplate {
+fn rows_template(
+    rows: Vec<UsageRow>,
+    filter: &SqlFilter,
+    has_more: bool,
+    loaded_before: usize,
+    oob: bool,
+) -> RowsTemplate {
     let cursor = if has_more {
         rows.last()
             .map(|row| format!("{}_{}", row.ts, row.id))
@@ -606,19 +631,28 @@ fn rows_template(rows: Vec<UsageRow>, filter: &SqlFilter, has_more: bool) -> Row
     } else {
         String::new()
     };
+    let loaded = loaded_before.saturating_add(rows.len());
     let (next_href, next_page_href) = if cursor.is_empty() {
         (String::new(), String::new())
     } else {
         (
-            cursor_href("/usage/rows", filter, &cursor),
-            cursor_href("/usage", filter, &cursor),
+            cursor_href("/usage/rows", filter, &cursor, loaded),
+            cursor_href("/usage", filter, &cursor, 0),
         )
     };
     RowsTemplate {
         rows: rows.into_iter().map(UsageRowView::from).collect(),
         next_href,
         next_page_href,
+        loaded,
+        oob,
     }
+}
+
+/// `?loaded=` as a number. A cosmetic counter: a malformed value starts the count
+/// again instead of a `400`, because nothing else depends on it.
+fn loaded_before(raw: &str) -> usize {
+    raw.trim().parse().unwrap_or(0)
 }
 
 /// `GET /usage/rows` — the next page of the table, for the sentinel row.
@@ -631,7 +665,8 @@ async fn rows_fragment(
 ) -> Result<Response, AdminError> {
     let filter = raw.parse()?;
     let (rows, has_more) = fetch_page(&state.pool, &filter).await?;
-    Ok(Html(rows_template(rows, &filter, has_more).render()?).into_response())
+    let template = rows_template(rows, &filter, has_more, loaded_before(&raw.loaded), true);
+    Ok(Html(template.render()?).into_response())
 }
 
 #[derive(Template)]
@@ -640,6 +675,11 @@ struct RowsTemplate {
     rows: Vec<UsageRowView>,
     next_href: String,
     next_page_href: String,
+    /// Rows appended so far, this page included.
+    loaded: usize,
+    /// `true` when this is a `GET /usage/rows` answer: the count is then also
+    /// sent out-of-band (`hx-swap-oob`) so the line above the table keeps up.
+    oob: bool,
 }
 
 #[derive(Template)]
@@ -718,9 +758,10 @@ async fn list(
 
     let (filter_count, filter_summary) = filter_summary(&filter, &keys);
     let has_filters = filter_count > 0;
-    let rows = rows_template(rows, &filter, has_more);
+    let rows = rows_template(rows, &filter, has_more, 0, false);
     let next_href = rows.next_href.clone();
     let next_page_href = rows.next_page_href.clone();
+    let loaded = rows.loaded;
 
     let body = UsageTemplate {
         base,
@@ -753,6 +794,8 @@ async fn list(
         filter_count,
         filter_summary,
         page_cost: view::micro_usd(total_cost),
+        loaded,
+        oob: false,
         page_requests,
         first_ts,
         last_ts,

@@ -11,6 +11,10 @@
     The sentinel's `<a>` is the no-JS fallback: a plain full-page `/usage?cursor=`
     request, which is exactly the contract the pagination test walks. -#}
 {% import "macros.html" as ui %}
+{#- Out-of-band: only a `GET /usage/rows` answer carries this, and htmx lifts it
+    out of the payload to replace `#usage-loaded` in place — the row swap itself
+    stays rows-only. -#}
+{% if oob %}<span id="usage-loaded" hx-swap-oob="true"><strong>{{ loaded }}</strong> dòng đã tải</span>{% endif %}
 {% for r in rows %}
 <tr data-request-id="{{ r.request_id }}" tabindex="0"
     hx-get="/usage/{{ r.request_id }}/dialog" hx-target="#usage-row-dialog"
@@ -41,6 +45,6 @@
 </tr>
 {% else %}
 <tr>
-  <td colspan="11" class="text-center small text-body-secondary">Đã hết dòng khớp bộ lọc.</td>
+  <td colspan="11" class="text-center small text-body-secondary">Đã hết dòng khớp bộ lọc · {{ loaded }} dòng.</td>
 </tr>
 {% endif %}

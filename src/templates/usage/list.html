@@ -100,8 +100,13 @@
 </form>
 </details>
 
+{#- `#usage-loaded` is the running count of the rows on screen: page 1 renders it
+    here, every later page updates it out-of-band from `usage/rows.html`, so the
+    number grows as the operator scrolls — and no `COUNT` query is needed. -#}
 <div class="d-flex gap-2 small text-body-secondary mb-3">
-  <span><strong>{{ page_requests }}</strong> dòng</span>
+  <span id="usage-loaded"><strong>{{ loaded }}</strong> dòng đã tải</span>
+  <span>·</span>
+  <span>{{ page_requests }} dòng/trang</span>
   <span>·</span>
   <span>Tổng chi phí trang này <strong class="font-monospace">{{ page_cost }}</strong> USD</span>
   {% if !first_ts.is_empty() %}

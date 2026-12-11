@@ -189,6 +189,16 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         "newest first"
     );
 
+    // The running total is on screen from page 1, and it is the rows on screen —
+    // not a `COUNT` of the table (the page's statement budget forbids that).
+    assert!(
+        first
+            .body
+            .contains(r#"<span id="usage-loaded"><strong>25</strong> dòng đã tải"#),
+        "page 1 counts the rows it rendered: {}",
+        first.body
+    );
+
     // The sentinel asks for the *next* page and carries the cursor.
     assert!(
         first.body.contains("Đang tải thêm"),
@@ -205,12 +215,17 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         next.starts_with("/usage?") && next.contains("limit=25") && next.contains("cursor="),
         "the fallback keeps the filter and the page size: {next}"
     );
+    assert!(
+        first.body.contains("loaded=25"),
+        "the fragment is told how many rows are already on screen: {}",
+        first.body
+    );
 
     // The fragment the sentinel's htmx request hits: rows and a new sentinel, no
     // page chrome, no `<table>`.
     let cursor = next.split("cursor=").nth(1).expect("cursor").to_string();
     let fragment = browser
-        .get(&format!("/usage/rows?limit=25&cursor={cursor}"))
+        .get(&format!("/usage/rows?limit=25&loaded=25&cursor={cursor}"))
         .await;
     assert_eq!(fragment.status, 200, "{}", fragment.body);
     let page2 = data_request_ids(&fragment.body);
@@ -231,11 +246,25 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         "the fragment brings the next sentinel: {}",
         fragment.body
     );
+    // 25 + 25: the counter is out-of-band, so the row swap stays rows-only but the
+    // number above the table keeps up with what is on screen.
+    assert!(
+        fragment.body.contains(
+            r#"<span id="usage-loaded" hx-swap-oob="true"><strong>50</strong> dòng đã tải"#
+        ),
+        "page 2 raises the running total to 50: {}",
+        fragment.body
+    );
+    assert!(
+        fragment.body.contains("loaded=50"),
+        "the next sentinel carries the new total: {}",
+        fragment.body
+    );
 
     // Last page: the sentinel says the list is finished instead of loading again.
     let tail = last_page_cursor(&mut browser).await;
     let last = browser
-        .get(&format!("/usage/rows?limit=25&cursor={tail}"))
+        .get(&format!("/usage/rows?limit=25&loaded=100&cursor={tail}"))
         .await;
     assert_eq!(last.status, 200, "{}", last.body);
     assert_eq!(
@@ -245,7 +274,12 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         last.body
     );
     assert!(
-        last.body.contains("Đã hết dòng"),
+        last.body.contains(r#"<strong>120</strong> dòng đã tải"#),
+        "the total ends at every row the log has: {}",
+        last.body
+    );
+    assert!(
+        last.body.contains("Đã hết dòng") && !last.body.contains("hx-trigger=\"revealed\""),
         "the final page stops asking: {}",
         last.body
     );
