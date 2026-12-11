@@ -1,0 +1,123 @@
+{#- The alias create dialog (HYP-447), same shell as `providers/dialog.html`:
+    one `<dialog>` per page, `showModal()` after the fragment is swapped in
+    (`data-open-on-swap`, `app.js`), never via `hx-trigger="load"`.
+
+    Two states, one file:
+      * **open** (`reopen`) — the first open and a rejected submission. A refused
+        form keeps every typed value: the server echoes them back here;
+      * **closed** (`!reopen`) — the answer to a successful create. The dialog
+        replaces itself closed and the new row arrives as an out-of-band swap of
+        `#models-region` (`models/table.html`), so one request gives the operator
+        the updated list, a closed dialog and a short flash.
+
+    The form carries only what an alias needs to serve: name, plane, provider,
+    model, prices. `target_strategy` / `sticky_limit` keep their defaults
+    (`fallback`, 1) and stay editable on the alias page — no help text here.
+
+    No secret can reach this fragment: prices are display-only, and the provider
+    select renders names, never a key. -#}
+{% import "macros.html" as ui %}
+<dialog id="alias-dialog" class="provider-dialog modal-shell border-0 p-0"
+        aria-labelledby="alias-dialog-title"{% if reopen %} data-open-on-swap{% endif %}
+        data-close-on-backdrop>
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="alias-dialog-title">Thêm alias</h2>
+        <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
+      </div>
+
+      <div class="modal-body">
+        {% if !error.is_empty() %}{% call ui::alert("error", error) %}{% endif %}
+
+        {% if provider_missing %}
+          <div class="alert alert-warning d-flex align-items-center gap-2" role="alert">
+            <span aria-hidden="true">!</span>
+            <div>Chưa có provider đang hoạt động. <a href="/providers">Cấu hình provider</a> trước.</div>
+          </div>
+        {% endif %}
+
+        <form id="alias-form" method="post" action="/models"
+              hx-post="/models" hx-target="#alias-dialog" hx-swap="outerHTML"
+              data-plane-form>
+          <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+
+          <div class="row g-2 mb-2">
+            <div class="col-12 col-sm-7">
+              <label class="form-label" for="alias">Alias</label>
+              <input class="form-control" id="alias" name="alias" type="text" value="{{ alias }}"
+                     required maxlength="120" placeholder="ds-flash" autocomplete="off">
+            </div>
+            <div class="col-12 col-sm-5">
+              <label class="form-label" for="alias_plane">Mặt phẳng</label>
+              <select class="form-select" id="alias_plane" name="plane">
+                <option value="llm"{% if plane != "decision" %} selected{% endif %}>LLM (chat)</option>
+                <option value="decision"{% if plane == "decision" %} selected{% endif %}>Decision</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-12 col-sm-6">
+              <label class="form-label" for="provider_id">Provider</label>
+              <select class="form-select" id="provider_id" name="provider_id" required>
+                {% for p in providers %}
+                  <option value="{{ p.id }}" data-capability="{{ p.capability_slug() }}"
+                          data-label="{{ p.name }} — {{ p.display_name }}{% if p.enabled == 0 %} (đang tắt){% endif %}"
+                          {% if !p.supports_plane(plane) %}disabled{% endif %}
+                          {% if p.id == provider_id %}selected{% endif %}>
+                    {{ p.name }} — {{ p.display_name }}{% if !p.supports_plane(plane) %} (khác mặt phẳng){% endif %}{% if p.enabled == 0 %} (đang tắt){% endif %}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-12 col-sm-6">
+              <label class="form-label" for="upstream_model">Model upstream</label>
+              <select class="form-select" id="upstream_model" name="upstream_model" required data-model-select>
+                <option value="">— chọn model đã active —</option>
+                {% if !seed_model_active && !upstream_model.is_empty() %}
+                  <option value="{{ upstream_model }}" data-provider="{{ provider_id }}" selected>{{ upstream_model }} (không còn active)</option>
+                {% endif %}
+                {% for m in active_models %}
+                  <option value="{{ m.upstream_model }}" data-provider="{{ m.provider_id }}"
+                          {% if m.provider_id == provider_id && m.upstream_model == upstream_model %}selected{% endif %}>
+                    {{ m.display_name }} · {{ m.upstream_model }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <p class="small text-body-secondary mb-1">Giá theo micro-USD / 1M token · 1 USD = 1.000.000</p>
+          <div class="row g-2">
+            <div class="col-6 col-sm-3">
+              <label class="form-label" for="price_in">Input</label>
+              <input class="form-control" id="price_in" name="price_in" type="number" min="0" step="1"
+                     value="{{ price_in }}" required>
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label" for="price_cached_in">Cached</label>
+              <input class="form-control" id="price_cached_in" name="price_cached_in" type="number" min="0" step="1"
+                     value="{{ price_cached_in }}">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label" for="price_out">Output</label>
+              <input class="form-control" id="price_out" name="price_out" type="number" min="0" step="1"
+                     value="{{ price_out }}" required>
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label" for="context_window">Context</label>
+              <input class="form-control" id="context_window" name="context_window" type="number" min="0"
+                     value="{{ context_window }}" placeholder="65536">
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-outline-secondary" type="button" data-close-dialog>Huỷ</button>
+        <button class="btn btn-primary" type="submit" form="alias-form">Tạo alias</button>
+      </div>
+    </div>
+  </div>
+</dialog>

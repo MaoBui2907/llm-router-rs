@@ -569,4 +569,104 @@
       else dialog.setAttribute('open', '');
     }
   });
+
+  /* --------------------------------- 6. alias form filters (HYP-447) */
+  // Two selects of the alias form depend on each other: the plane decides which
+  // providers can serve the alias, and the provider decides which activated
+  // models the model dropdown offers. Both rules used to be inline `<script>` in
+  // `models/form.html`; they live here now because the same form also renders
+  // inside the `#alias-dialog` fragment, and a fragment's copy would drift from
+  // the page's.
+  //
+  // Wired on load and after every swap. Each form carries the attribute it was
+  // bound under, so a second pass cannot stack a second listener (two would fire
+  // the filter twice and, on a plane change, fight over the selection).
+  function planeValue(form) {
+    var select = form.querySelector('select[name="plane"]');
+    if (select) return select.value;
+    var checked = form.querySelector('input[name="plane"]:checked');
+    return checked ? checked.value : '';
+  }
+
+  // A plane change repoints which providers are usable. The browser never
+  // submits in between, so the filtering happens from `data-capability`.
+  function applyPlane(form, plane) {
+    var selects = form.querySelectorAll('select[name="provider_id"]');
+    for (var i = 0; i < selects.length; i += 1) {
+      var select = selects[i];
+      var j;
+      for (j = 0; j < select.options.length; j += 1) {
+        var option = select.options[j];
+        var capability = option.getAttribute('data-capability') || '';
+        var serves = capability === plane || capability === 'llm+decision';
+        option.disabled = !serves;
+        option.textContent = (option.getAttribute('data-label') || '') +
+          (serves ? '' : ' (khác mặt phẳng)');
+      }
+      if (select.selectedIndex < 0 || select.options[select.selectedIndex].disabled) {
+        for (j = 0; j < select.options.length; j += 1) {
+          if (!select.options[j].disabled) {
+            select.selectedIndex = j;
+            break;
+          }
+        }
+      }
+      // The model dropdown of the same form is filtered by this provider, so the
+      // select has to announce its new value: assigning it fires no event.
+      select.dispatchEvent(new Event('change'));
+    }
+  }
+
+  // The model dropdown only offers the active models of the provider selected in
+  // **that** form. A selection that no longer belongs to it is cleared rather
+  // than guessed: the server refuses a model that is not active, so an empty
+  // field is the honest state.
+  function syncModels(form) {
+    var provider = form.querySelector('select[name="provider_id"]');
+    var model = form.querySelector('select[data-model-select]');
+    if (!provider || !model) return;
+    var owner = provider.value;
+    var selected = model.value;
+    var kept = selected === '';
+    for (var i = 0; i < model.options.length; i += 1) {
+      var option = model.options[i];
+      var providerId = option.getAttribute('data-provider');
+      var usable = !providerId || providerId === owner;
+      option.disabled = !usable;
+      option.hidden = !usable;
+      if (usable && !kept && option.value === selected) kept = true;
+    }
+    if (!kept) model.value = '';
+  }
+
+  function initFormFilters(root) {
+    var forms = root.querySelectorAll('form');
+    for (var i = 0; i < forms.length; i += 1) {
+      var form = forms[i];
+      if (form.dataset.modelFilterBound !== '1' && form.querySelector('select[data-model-select]')) {
+        form.dataset.modelFilterBound = '1';
+        (function (owner) {
+          var provider = owner.querySelector('select[name="provider_id"]');
+          if (provider) provider.addEventListener('change', function () { syncModels(owner); });
+          syncModels(owner);
+        })(form);
+      }
+      if (form.dataset.planeFilterBound !== '1' && form.hasAttribute('data-plane-form')) {
+        form.dataset.planeFilterBound = '1';
+        (function (owner) {
+          var controls = owner.querySelectorAll('[name="plane"]');
+          for (var j = 0; j < controls.length; j += 1) {
+            controls[j].addEventListener('change', function () { applyPlane(owner, planeValue(owner)); });
+          }
+        })(form);
+      }
+    }
+  }
+
+  initFormFilters(document);
+  document.body.addEventListener('htmx:afterSwap', function () {
+    // The new markup is bound on its own nodes; the guards above keep the rest
+    // untouched, so this is safe to run for every swap on the page.
+    initFormFilters(document);
+  });
 })();

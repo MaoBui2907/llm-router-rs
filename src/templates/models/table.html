@@ -1,13 +1,15 @@
 {#- `/models` table — the swap target of every action taken on an alias row.
 
-    Rendered twice: `{% include %}`d by `models/list.html`, and on its own as the
-    answer to `POST /models/{id}/toggle` and `POST /models/{id}/archive`. That is
-    why it has no `extends` and no page chrome: an htmx answer swaps it over
-    `#models-region` (`outerHTML`, so the root element carries the id).
+    Rendered three ways: `{% include %}`d by `models/list.html`, on its own as the
+    answer to `POST /models/{id}/toggle` and `POST /models/{id}/archive`, and as
+    the **out-of-band** half of a successful create in the alias dialog (HYP-447,
+    `oob`). That is why it has no `extends` and no page chrome: an htmx answer
+    swaps it over `#models-region` (`outerHTML`, so the root element carries the
+    id).
 
     Hard rule: no secret can reach this fragment. Prices are display-only. -#}
 {%- import "macros.html" as ui -%}
-<div id="models-region">
+<div id="models-region"{% if oob %} hx-swap-oob="outerHTML:#models-region"{% endif %}>
   {% if !flash_text.is_empty() %}
     <div class="alert {% if flash_level == "danger" %}alert-danger{% else %}alert-success{% endif %} d-flex align-items-center gap-2 mb-3"
          role="{% if flash_level == "danger" %}alert{% else %}status{% endif %}">
@@ -17,12 +19,12 @@
   {% endif %}
 
   {% if aliases.is_empty() %}
-    {% call ui::empty_state("Chưa có model alias nào", "Alias là tên client gửi đi. Không có alias thì /v1/chat/completions trả 404 model_not_found.") %}
+    {% call ui::empty_state("Chưa có model alias nào", "Bấm Thêm alias để tạo alias đầu tiên.") %}
   {% else %}
   <div class="card">
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle mb-0" id="models-table">
-        <caption class="px-3">Alias đang phục vụ · cột giá là của target đầu tiên; mỗi target giữ giá riêng</caption>
+        <caption class="px-3">Giá tính theo target đầu tiên</caption>
         <thead>
           <tr>
             <th scope="col">Alias</th>
@@ -97,9 +99,5 @@
       </table>
     </div>
   </div>
-  <p class="text-body-secondary small mt-2 mb-0">
-    Giá tính theo <code>docs/schema.md §7.1</code>; mỗi request snapshot giá tại thời điểm gọi nên
-    sửa giá không làm sai lịch sử. Cột giá ở trên là của target đầu tiên — mỗi target giữ giá riêng.
-  </p>
   {% endif %}
 </div>

@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
@@ -66,6 +66,9 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/models", get(list).post(create))
         .route("/models/new", get(new_form))
+        // The create form as the list page's dialog fragment (HYP-447). Same
+        // fields, same handler behind `POST /models`; only the answer differs.
+        .route("/models/new/dialog", get(new_dialog))
         .route("/models/{id}", get(edit_form).post(update))
         .route("/models/{id}/toggle", post(toggle))
         .route("/models/{id}/archive", post(archive))
@@ -948,6 +951,9 @@ struct ListTemplate {
     aliases: Vec<AliasRow>,
     flash_level: String,
     flash_text: String,
+    /// `models/table.html` is `{% include %}`d here, so the page carries the
+    /// fragment's out-of-band switch too — `false`, the page is not an answer.
+    oob: bool,
 }
 
 /// The `/models` table fragment: the swap target of every action taken on an
@@ -960,6 +966,36 @@ struct TableTemplate {
     aliases: Vec<AliasRow>,
     flash_level: String,
     flash_text: String,
+    /// `true` when this render is the *second* fragment of an answer (the
+    /// successful create in `#alias-dialog`): htmx then swaps it into
+    /// `#models-region` as an out-of-band swap while the dialog is what the
+    /// request targeted.
+    oob: bool,
+}
+
+/// The create form as a dialog fragment (HYP-447). Same field names as
+/// [`FormTemplate`] on purpose: one POST, one validator, two presentations.
+#[derive(Template)]
+#[template(path = "models/dialog.html")]
+struct DialogTemplate {
+    base: Base,
+    alias: String,
+    plane: String,
+    providers: Vec<ProviderOption>,
+    active_models: Vec<ActiveModelOption>,
+    provider_id: i64,
+    upstream_model: String,
+    seed_model_active: bool,
+    price_in: String,
+    price_cached_in: String,
+    price_out: String,
+    context_window: String,
+    error: String,
+    provider_missing: bool,
+    /// Open the dialog after the swap: the first open, and a rejected
+    /// submission (the operator must see the reason, with what they typed).
+    /// A successful create answers `false`, so the dialog closes itself.
+    reopen: bool,
 }
 
 impl TableTemplate {
@@ -979,6 +1015,7 @@ impl TableTemplate {
             aliases,
             flash_level: String::new(),
             flash_text: String::new(),
+            oob: false,
         })
     }
 
@@ -1256,6 +1293,7 @@ async fn list(
             aliases,
             flash_level: String::new(),
             flash_text: String::new(),
+            oob: false,
         }
         .render()?,
     )
@@ -1306,6 +1344,60 @@ async fn new_form(
         .render()?,
     )
     .into_response())
+}
+
+/// `GET /models/new/dialog` — the create form as the list page's dialog.
+///
+/// `?plane=` is honoured for the same reason the page honours it (`HYP-414 D1`):
+/// an unknown value is a `400`, never a silent default.
+async fn new_dialog(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AdminError> {
+    let plane = plane_from_query(&query)?;
+    let template = dialog_fragment(&state, &session, plane, None, String::new(), true).await?;
+    Ok(Html(template.render()?).into_response())
+}
+
+/// Build the dialog fragment. `form = None` is a fresh open (seeded with a
+/// provider that can serve `plane`); `Some` echoes a rejected submission back, so
+/// a typo in one field never wipes the others.
+async fn dialog_fragment(
+    state: &AppState,
+    session: &AdminSession,
+    plane: String,
+    form: Option<AliasForm>,
+    error: String,
+    reopen: bool,
+) -> Result<DialogTemplate, AdminError> {
+    let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
+    let providers = provider_options(state).await?;
+    let active_models = active_model_options(state).await?;
+    let seed = match &form {
+        Some(form) => TargetSeed::from_alias_form(form),
+        None => TargetSeed::empty_for_plane(&providers, &plane),
+    };
+    let seed_model_active = active_models
+        .iter()
+        .any(|m| m.is_pair(seed.provider_id, &seed.upstream_model));
+    Ok(DialogTemplate {
+        base,
+        alias: form.as_ref().map(|f| f.alias.clone()).unwrap_or_default(),
+        plane,
+        provider_missing: providers.is_empty(),
+        providers,
+        active_models,
+        provider_id: seed.provider_id,
+        upstream_model: seed.upstream_model,
+        seed_model_active,
+        price_in: seed.price_in,
+        price_cached_in: seed.price_cached_in,
+        price_out: seed.price_out,
+        context_window: seed.context_window,
+        error,
+        reopen,
+    })
 }
 
 async fn edit_form(
@@ -1397,13 +1489,18 @@ async fn render_edit(
 async fn create(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
+    headers: HeaderMap,
     Form(form): Form<AliasForm>,
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
+    // One handler, two answers. An htmx request comes from `#alias-dialog`: it
+    // gets fragments (the dialog closed, the list swapped out-of-band) instead of
+    // a redirect that would throw the operator back to a full page load (HYP-447).
+    let from_dialog = headers.contains_key("hx-request");
 
     let input = match validate_alias_form(&form) {
         Ok(input) => input,
-        Err(message) => return new_page_error(&state, &session, form, message).await,
+        Err(message) => return new_page_error(&state, &session, form, message, from_dialog).await,
     };
 
     // A live provider is required; the FK alone would accept an archived one.
@@ -1413,6 +1510,7 @@ async fn create(
             &session,
             form,
             "Provider đã chọn không tồn tại hoặc đã bị archive.".to_string(),
+            from_dialog,
         )
         .await;
     };
@@ -1421,7 +1519,7 @@ async fn create(
     // Refused with a 400 that names both sides, never silently accepted and never
     // silently repointed to another provider.
     if let Some(message) = plane_mismatch(&input.plane, &provider) {
-        return new_page_error(&state, &session, form, message).await;
+        return new_page_error(&state, &session, form, message, from_dialog).await;
     }
 
     // T3: a new target may only point at a model the admin activated for that
@@ -1430,7 +1528,7 @@ async fn create(
     if let Some(message) =
         model_gate_error(&state, &provider, &input.target.upstream_model, false).await?
     {
-        return new_page_error(&state, &session, form, message).await;
+        return new_page_error(&state, &session, form, message, from_dialog).await;
     }
 
     let now = now_ms();
@@ -1471,6 +1569,7 @@ async fn create(
                 "Alias này đã tồn tại ở một hàng đang hoạt động **cùng mặt phẳng** — \
                  cùng tên khác mặt phẳng thì hợp lệ."
                     .to_string(),
+                from_dialog,
             )
             .await;
         }
@@ -1503,7 +1602,37 @@ async fn create(
         strategy = %input.target_strategy,
         "alias created with its first target"
     );
+    if from_dialog {
+        return created_in_dialog(&state, &session).await;
+    }
     Ok(form_redirect("/models?ok=alias_created"))
+}
+
+/// The answer to a create submitted from `#alias-dialog`: the dialog replaces
+/// itself **closed** and the re-read list arrives as an out-of-band swap of
+/// `#models-region`, so one request gives the operator the new row, a closed
+/// dialog and the flash — no page load, no second request (HYP-447).
+async fn created_in_dialog(
+    state: &AppState,
+    session: &AdminSession,
+) -> Result<Response, AdminError> {
+    let mut table = TableTemplate::load(state, session).await?.with_flash(
+        "success",
+        view::flash_ok("alias_created").unwrap_or_default(),
+    );
+    table.oob = true;
+    let mut body = dialog_fragment(
+        state,
+        session,
+        PLANES[0].to_string(),
+        None,
+        String::new(),
+        false,
+    )
+    .await?
+    .render()?;
+    body.push_str(&table.render()?);
+    Ok(Html(body).into_response())
 }
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
@@ -2151,7 +2280,29 @@ async fn new_page_error(
     session: &AdminSession,
     form: AliasForm,
     message: String,
+    from_dialog: bool,
 ) -> Result<Response, AdminError> {
+    if from_dialog {
+        // `200`, not `400`: htmx does not swap a non-2xx answer by default, so a
+        // `400` here would close nothing and show nothing — the operator would
+        // stare at the dialog they just submitted with no reason on it. The
+        // message travels as markup inside the fragment, like every other htmx
+        // answer in this admin (`providers::htmx_fragment`).
+        let template = dialog_fragment(
+            state,
+            session,
+            if form.plane.trim().is_empty() {
+                PLANES[0].to_string()
+            } else {
+                form.plane.clone()
+            },
+            Some(form),
+            message,
+            true,
+        )
+        .await?;
+        return Ok(Html(template.render()?).into_response());
+    }
     let base = Base::load(state, session, Nav::Models, view::Flash::NONE).await;
     let providers = provider_options(state).await?;
     let active_models = active_model_options(state).await?;
