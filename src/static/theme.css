@@ -9,9 +9,9 @@
    Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
    instead of a promise. Ngoại lệ **có tên** trong `scripts/ci/ui-gate.mjs`: 3
    block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
-   của UA và không có rule width nào) và 3 selector form (HYP-453 — focus ring /
-   checked của Bootstrap là literal `#0d6efd`, không token nào với tới). Thêm
-   selector thứ tư thì phải sửa gate — không lách bằng selector khác.
+   của UA và không có rule width nào) và 3 block form (HYP-453 — focus ring /
+   checked của Bootstrap là literal `#86b7fe`/`#0d6efd`, không token nào với
+   tới). Thêm selector thứ năm thì phải sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -149,14 +149,14 @@ dialog.provider-dialog > .modal-dialog {
 }
 
 /* ==========================================================================
-   Form controls (HYP-453) — three more named selectors the gate allows.
+   Form controls (HYP-453) — four more named selectors the gate allows.
 
    Bootstrap compiles the focus ring and the checked state as literals
    (`border-color:#86b7fe`, `box-shadow:…rgba(13,110,253,.25)`,
    `background-color:#0d6efd`), so no `:root` token reaches them and every
-   focused input kept the blue ring — the last Bootstrap-default leftover the
+   focused control kept the blue ring — the last Bootstrap-default leftover the
    operator could see. Each block reads only `--bs-primary` /
-   `--bs-focus-ring-*`: no literal colour, no override flag, no fourth selector.
+   `--bs-focus-ring-*`: no literal colour, no override flag, no fifth selector.
    ========================================================================== */
 .form-control:focus,
 .form-select:focus {
@@ -167,4 +167,9 @@ dialog.provider-dialog > .modal-dialog {
 .form-check-input:checked {
   background-color: var(--bs-primary);
   border-color: var(--bs-primary);
+}
+
+.form-check-input:focus {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
 }
