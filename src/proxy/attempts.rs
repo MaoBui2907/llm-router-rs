@@ -31,7 +31,7 @@
 use std::time::Instant;
 
 use axum::body::Bytes;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -45,6 +45,9 @@ use crate::routing::keys::{self, SelectError};
 use crate::routing::targets::{self, TargetStrategy};
 use crate::routing::AttemptEntry;
 use crate::state::AppState;
+
+/// The one `User-Agent` every upstream request carries, whatever the client sent.
+pub const ROUTER_USER_AGENT: &str = concat!("rs-router/", env!("CARGO_PKG_VERSION"));
 
 /// The two planes this router serves (HYP-408): the OpenAI-shaped LLM plane
 /// (`POST /v1/chat/completions`) and the System One decision plane
@@ -482,8 +485,12 @@ impl Run<'_> {
                             .as_ref()
                             .map(|candidate| candidate.backoff_level)
                             .unwrap_or(0);
-                        let effects =
-                            classify::classify_status(status.as_u16(), retry_after, backoff_level);
+                        let effects = classify::classify_response(
+                            status.as_u16(),
+                            retry_after,
+                            backoff_level,
+                            is_json_error_body(&body),
+                        );
                         self.record_failure_entry(
                             &target,
                             candidate.as_ref(),
@@ -921,12 +928,17 @@ async fn send_once(
             || lower == "content-length"
             || lower == "host"
             || lower == "accept-encoding"
+            // The upstream sees the router, not whichever SDK the client used:
+            // edge providers fingerprint `User-Agent` and block non-browser
+            // signatures wholesale (HYP-450).
+            || lower == "user-agent"
         {
             continue;
         }
         request = request.header(name, value);
     }
 
+    request = request.header(USER_AGENT, ROUTER_USER_AGENT);
     request = request.header("x-request-id", request_id.to_string());
     if wants_stream {
         request = request.header("accept-encoding", "identity");

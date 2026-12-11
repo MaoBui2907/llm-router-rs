@@ -225,6 +225,53 @@ async fn the_authorization_header_is_replaced_and_host_is_not_forwarded() {
         headers.get("content-type").unwrap().to_str().unwrap(),
         "application/json"
     );
+    // HYP-450 AC-1: the client's `user-agent` never travels; the upstream sees
+    // the router's own, so an edge provider cannot block one SDK for everybody.
+    assert_eq!(
+        headers.get("user-agent").unwrap().to_str().unwrap(),
+        llm_router::proxy::attempts::ROUTER_USER_AGENT,
+        "AC-1: the upstream gets the router's UA, not `curl/8.0.1`"
+    );
+}
+
+/// HYP-450 AC-1: any client UA ends up as the router's UA upstream.
+#[tokio::test]
+async fn whatever_user_agent_the_client_sends_the_upstream_sees_the_routers() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    for ua in [
+        "Python-urllib/3.11",
+        "Go-http-client/2.0",
+        "Mozilla/5.0 (Macintosh) Chrome/131.0 Safari/537.36",
+    ] {
+        let reply = harness
+            .client()
+            .post_raw(
+                "/v1/chat/completions",
+                chat_body("ds-flash").into_bytes(),
+                &[
+                    ("content-type", "application/json"),
+                    ("authorization", &format!("Bearer {key}")),
+                    ("user-agent", ua),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 200, "{ua}: {}", reply.body);
+    }
+
+    for request in received(&server).await {
+        assert_eq!(
+            request.headers.get("user-agent").unwrap().to_str().unwrap(),
+            llm_router::proxy::attempts::ROUTER_USER_AGENT,
+            "AC-1: the client UA is dropped, the router's UA is sent"
+        );
+    }
 }
 
 fn upstream_host(server: &MockServer) -> String {
