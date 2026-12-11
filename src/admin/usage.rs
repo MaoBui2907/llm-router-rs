@@ -476,9 +476,6 @@ struct UsageTemplate {
     page_cost: String,
     /// Rows rendered so far: page 1 is exactly this page's rows.
     loaded: usize,
-    /// Always `false`: the page renders the counter itself, the fragment updates
-    /// it out-of-band.
-    oob: bool,
     page_requests: usize,
     first_ts: String,
     last_ts: String,
@@ -622,7 +619,6 @@ fn rows_template(
     filter: &SqlFilter,
     has_more: bool,
     loaded_before: usize,
-    oob: bool,
 ) -> RowsTemplate {
     let cursor = if has_more {
         rows.last()
@@ -645,7 +641,6 @@ fn rows_template(
         next_href,
         next_page_href,
         loaded,
-        oob,
     }
 }
 
@@ -665,7 +660,7 @@ async fn rows_fragment(
 ) -> Result<Response, AdminError> {
     let filter = raw.parse()?;
     let (rows, has_more) = fetch_page(&state.pool, &filter).await?;
-    let template = rows_template(rows, &filter, has_more, loaded_before(&raw.loaded), true);
+    let template = rows_template(rows, &filter, has_more, loaded_before(&raw.loaded));
     Ok(Html(template.render()?).into_response())
 }
 
@@ -675,11 +670,8 @@ struct RowsTemplate {
     rows: Vec<UsageRowView>,
     next_href: String,
     next_page_href: String,
-    /// Rows appended so far, this page included.
+    /// Rows appended so far, this page included — printed by the sentinel row.
     loaded: usize,
-    /// `true` when this is a `GET /usage/rows` answer: the count is then also
-    /// sent out-of-band (`hx-swap-oob`) so the line above the table keeps up.
-    oob: bool,
 }
 
 #[derive(Template)]
@@ -758,7 +750,7 @@ async fn list(
 
     let (filter_count, filter_summary) = filter_summary(&filter, &keys);
     let has_filters = filter_count > 0;
-    let rows = rows_template(rows, &filter, has_more, 0, false);
+    let rows = rows_template(rows, &filter, has_more, 0);
     let next_href = rows.next_href.clone();
     let next_page_href = rows.next_page_href.clone();
     let loaded = rows.loaded;
@@ -795,7 +787,6 @@ async fn list(
         filter_summary,
         page_cost: view::micro_usd(total_cost),
         loaded,
-        oob: false,
         page_requests,
         first_ts,
         last_ts,

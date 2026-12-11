@@ -100,12 +100,11 @@
 </form>
 </details>
 
-{#- `#usage-loaded` is the running count of the rows on screen: page 1 renders it
-    here, every later page updates it out-of-band from `usage/rows.html`, so the
-    number grows as the operator scrolls — and no `COUNT` query is needed. -#}
+{#- The running total ("Đã tải N dòng") is printed by the table's own last row
+    (`usage/rows.html`), so it grows as rows append without a `COUNT` query and
+    without an out-of-band swap — a sibling element before the rows would break
+    the parser (see that file's header). -#}
 <div class="d-flex gap-2 small text-body-secondary mb-3">
-  <span id="usage-loaded"><strong>{{ loaded }}</strong> dòng đã tải</span>
-  <span>·</span>
   <span>{{ page_requests }} dòng/trang</span>
   <span>·</span>
   <span>Tổng chi phí trang này <strong class="font-monospace">{{ page_cost }}</strong> USD</span>

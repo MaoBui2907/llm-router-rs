@@ -81,7 +81,7 @@ fn count(haystack: &str, needle: &str) -> usize {
 
 /// The `href` of the sentinel row's no-JS fallback link, if there is one.
 fn sentinel_href(html: &str) -> Option<String> {
-    let start = html.find("Đang tải thêm")?;
+    let start = html.find("tải thêm")?;
     let rest = &html[start..];
     let open = rest.find("href=\"")? + 6;
     let end = rest[open..].find('"')?;
@@ -194,14 +194,14 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
     assert!(
         first
             .body
-            .contains(r#"<span id="usage-loaded"><strong>25</strong> dòng đã tải"#),
+            .contains(r#"Đã tải <strong>25</strong> dòng · đang tải thêm…"#),
         "page 1 counts the rows it rendered: {}",
         first.body
     );
 
     // The sentinel asks for the *next* page and carries the cursor.
     assert!(
-        first.body.contains("Đang tải thêm"),
+        first.body.contains("đang tải thêm"),
         "a sentinel row offers the next page: {}",
         first.body
     );
@@ -241,17 +241,44 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         "the answer is a row fragment: {}",
         fragment.body
     );
+
+    // The rack on which the first attempt hung (HYP-454 review round 2): htmx parses
+    // the answer inside a `<template>`, and in that insertion mode a leading
+    // non-table token (`<span>`, `<div>`, text) drops the parser into "in body",
+    // where the `<tr>`s that follow are **discarded** — the swap then appends
+    // nothing and lazy load stops after page 1. So: `<tr>` first, always, and no
+    // out-of-band sibling in this payload.
     assert!(
-        fragment.body.contains("Đang tải thêm"),
+        fragment.body.trim_start().starts_with("<tr"),
+        "the fragment must start with a row, or the parser eats every row: {}",
+        fragment.body
+    );
+    assert!(
+        !fragment.body.contains("hx-swap-oob"),
+        "no out-of-band element in a row payload: {}",
+        fragment.body
+    );
+    // The count lives inside the sentinel's `<td>`, which is what makes it legal.
+    let sentinel_cell = fragment
+        .body
+        .split("<td colspan=\"11\"")
+        .nth(1)
+        .expect("a sentinel cell");
+    assert!(
+        sentinel_cell.contains("<strong>50</strong>"),
+        "the count sits in the sentinel row's cell: {}",
+        fragment.body
+    );
+    assert!(
+        fragment.body.contains("đang tải thêm"),
         "the fragment brings the next sentinel: {}",
         fragment.body
     );
-    // 25 + 25: the counter is out-of-band, so the row swap stays rows-only but the
-    // number above the table keeps up with what is on screen.
+    // 25 + 25, printed by the fragment's own last row.
     assert!(
-        fragment.body.contains(
-            r#"<span id="usage-loaded" hx-swap-oob="true"><strong>50</strong> dòng đã tải"#
-        ),
+        fragment
+            .body
+            .contains(r#"Đã tải <strong>50</strong> dòng · đang tải thêm…"#),
         "page 2 raises the running total to 50: {}",
         fragment.body
     );
@@ -274,7 +301,8 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         last.body
     );
     assert!(
-        last.body.contains(r#"<strong>120</strong> dòng đã tải"#),
+        last.body
+            .contains(r#"Đã hết dòng khớp bộ lọc · <strong>120</strong> dòng."#),
         "the total ends at every row the log has: {}",
         last.body
     );

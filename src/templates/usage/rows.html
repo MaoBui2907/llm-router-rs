@@ -6,15 +6,15 @@
     sentinel takes the old one's slot.
 
     An `outerHTML` swap of a `<tr>` may only answer `<tr>`s — no `<table>`, no page
-    chrome, no `<script>`.
+    chrome, no `<script>` — and the **first token must be `<tr>`**. htmx parses the
+    answer inside a `<template>`; in that insertion mode a leading `<span>` drops
+    the parser into "in body", where every following `<tr>` is discarded (measured
+    on Chromium, HYP-454 review round 2). So the running count lives *inside* a
+    `<tr>`, never as a sibling element before the rows.
 
     The sentinel's `<a>` is the no-JS fallback: a plain full-page `/usage?cursor=`
     request, which is exactly the contract the pagination test walks. -#}
 {% import "macros.html" as ui %}
-{#- Out-of-band: only a `GET /usage/rows` answer carries this, and htmx lifts it
-    out of the payload to replace `#usage-loaded` in place — the row swap itself
-    stays rows-only. -#}
-{% if oob %}<span id="usage-loaded" hx-swap-oob="true"><strong>{{ loaded }}</strong> dòng đã tải</span>{% endif %}
 {% for r in rows %}
 <tr data-request-id="{{ r.request_id }}" tabindex="0"
     hx-get="/usage/{{ r.request_id }}/dialog" hx-target="#usage-row-dialog"
@@ -40,11 +40,12 @@
 {% if !next_href.is_empty() %}
 <tr hx-get="{{ next_href }}" hx-trigger="revealed" hx-swap="outerHTML">
   <td colspan="11" class="text-center small text-body-secondary">
-    Đang tải thêm… <a href="{{ next_page_href }}">Trang tiếp</a>
+    Đã tải <strong>{{ loaded }}</strong> dòng · đang tải thêm…
+    <a href="{{ next_page_href }}">Trang tiếp</a>
   </td>
 </tr>
 {% else %}
 <tr>
-  <td colspan="11" class="text-center small text-body-secondary">Đã hết dòng khớp bộ lọc · {{ loaded }} dòng.</td>
+  <td colspan="11" class="text-center small text-body-secondary">Đã hết dòng khớp bộ lọc · <strong>{{ loaded }}</strong> dòng.</td>
 </tr>
 {% endif %}
