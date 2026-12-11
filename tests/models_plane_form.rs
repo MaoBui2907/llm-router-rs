@@ -167,6 +167,16 @@ async fn create_form_refuses_a_plane_it_does_not_have() {
 async fn create_form_ships_the_plane_switch_for_the_provider_select() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
+    // A provider has to exist for the option-level attributes below to be on the
+    // page at all: with an empty pool the select renders no `<option>`.
+    harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
 
     let page = browser.get("/models/new").await;
     assert_eq!(page.status, 200, "{}", page.body);
@@ -175,8 +185,14 @@ async fn create_form_ships_the_plane_switch_for_the_provider_select() {
         page.body.contains("data-plane-form"),
         "the create form must be identifiable to the plane switch"
     );
+    // HYP-447: the listener itself moved out of the template into `app.js` (the
+    // same form now also renders inside the alias dialog, and a fragment's copy
+    // of the script would drift from the page's). The claim is unchanged: the
+    // switch ships, it just lives in the one file that owns behaviour.
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
     assert!(
-        page.body.contains("input[name=\"plane\"]"),
+        glue.body.contains("name=\"plane\""),
         "the switch has to listen on the plane radios"
     );
     assert!(
