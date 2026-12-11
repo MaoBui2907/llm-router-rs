@@ -545,10 +545,12 @@ async fn the_stream_response_has_the_sse_headers_and_no_length() {
         Some(format!("Bearer {UPSTREAM_KEY}").as_str())
     );
     let sent = String::from_utf8_lossy(&requests[0].body).to_string();
+    // HYP-452: same contract as `tests/proxy.rs` — the alias is spliced to the
+    // target's upstream id, every other byte is the client's.
     assert_eq!(
         sent,
-        alias_body("ds-flash"),
-        "the request body is forwarded verbatim"
+        alias_body("ds-flash").replacen(r#""model":"ds-flash""#, r#""model":"mock-model""#, 1),
+        "the request body is forwarded verbatim except `model`"
     );
     assert!(key_id > 0, "the key row exists");
 }

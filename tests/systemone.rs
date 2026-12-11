@@ -1286,15 +1286,15 @@ async fn a_malformed_body_is_400_before_routing() {
 }
 
 // ---------------------------------------------------------------------------
-// AC-6 — the LLM plane did not regress
+// AC-6 — both planes patch `model` and nothing else (HYP-452)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn ac6_the_llm_plane_still_forwards_the_client_body_byte_for_byte() {
-    // The decision plane patches `model`; the LLM plane must not. A shared code path
-    // that patched both would break the byte-identity `tests/proxy.rs` pins, and no
-    // test over there would notice because the alias and upstream id usually differ
-    // only in the decision tests.
+async fn ac6_the_llm_plane_patches_only_model() {
+    // HYP-452: the UI lets an alias name an upstream model that differs from the
+    // alias. Until this test changed, the LLM plane forwarded the alias and the
+    // upstream rejected it (`Model ds-flash isn't included in OpenCode Go`). The
+    // claim stays a byte claim: one string value differs, nothing else.
     let server = both_planes_upstream(chat_ok_body(10, 10), systemone_body(52)).await;
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
@@ -1320,10 +1320,11 @@ async fn ac6_the_llm_plane_still_forwards_the_client_body_byte_for_byte() {
 
     let requests = received(&server).await;
     assert_eq!(requests[0].url.path(), "/v1/chat/completions");
+    let sent = String::from_utf8(requests[0].body.clone()).expect("UTF-8 body");
     assert_eq!(
-        requests[0].body,
-        body.as_bytes().to_vec(),
-        "AC-6: the LLM plane still forwards the client bytes unchanged"
+        sent,
+        body.replacen(r#""model":"ds-flash""#, r#""model":"deepseek-chat""#, 1),
+        "AC-6: only `model` may differ from the client body"
     );
     assert_eq!(harness.usage_rows().await[0].prompt_tokens, Some(10));
 }

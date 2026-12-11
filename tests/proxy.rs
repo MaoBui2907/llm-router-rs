@@ -67,6 +67,17 @@ async fn seed_route(
     server: &MockServer,
     alias: &str,
 ) -> (i64, i64) {
+    seed_route_with(harness, browser, server, alias, "mock-model").await
+}
+
+/// Same, with the alias's upstream model named explicitly.
+async fn seed_route_with(
+    harness: &Harness,
+    browser: &mut Browser,
+    server: &MockServer,
+    alias: &str,
+    upstream_model: &str,
+) -> (i64, i64) {
     let provider_id = harness
         .create_provider(
             browser,
@@ -80,7 +91,7 @@ async fn seed_route(
             browser,
             alias,
             provider_id,
-            "mock-model",
+            upstream_model,
             PRICE_IN,
             Some(PRICE_CACHED),
             PRICE_OUT,
@@ -114,15 +125,25 @@ const VERBATIM_BODY: &str = concat!(
 );
 
 // ---------------------------------------------------------------------------
-// AC-1 — the upstream receives the client's bytes, unchanged
+// AC-1 / HYP-452 — the upstream receives the client's bytes, except `model`
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_upstream_receives_the_client_body_byte_for_byte() {
+async fn the_upstream_receives_the_client_body_byte_for_byte_except_model() {
     let server = upstream(upstream_body(10, 10)).await;
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
-    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    // HYP-452: the alias and the upstream id differ, which is the whole point of
+    // the UI's alias → upstream mapping — before the fix the upstream was handed
+    // `"model":"ds-flash"` and answered 400 (OpenCode Go, live).
+    seed_route_with(
+        &harness,
+        &mut browser,
+        &server,
+        "ds-flash",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;
@@ -143,11 +164,22 @@ async fn the_upstream_receives_the_client_body_byte_for_byte() {
     let requests = received(&server).await;
     assert_eq!(requests.len(), 1, "exactly one upstream call");
     let sent = requests[0].body.clone();
+    // AC-2: byte surgery, not a re-serialisation — the client body with only the
+    // `model` value spliced.
+    let expected = VERBATIM_BODY.replacen(
+        r#""model":"ds-flash""#,
+        r#""model":"deepseek-v4.1-flash""#,
+        1,
+    );
     assert_eq!(
         sent,
-        VERBATIM_BODY.as_bytes().to_vec(),
-        "AC-1: the upstream must receive the client's bytes unchanged, got:\n{}",
+        expected.as_bytes().to_vec(),
+        "AC-1: the upstream must receive the client's bytes with only `model` changed, got:\n{}",
         String::from_utf8_lossy(&sent)
+    );
+    assert!(
+        !String::from_utf8_lossy(&sent).contains(r#""model":"ds-flash""#),
+        "AC-1: the alias name never reaches the upstream"
     );
     // Spot-check the parts a re-serialiser would quietly normalise.
     let text = String::from_utf8(sent).unwrap();
@@ -161,6 +193,40 @@ async fn the_upstream_receives_the_client_body_byte_for_byte() {
     assert!(
         text.contains(r#""vendor_specific_flag":"keep-me""#),
         "unknown field preserved"
+    );
+}
+
+// AC-3 / HYP-452 — an alias that mirrors its upstream id is not patched
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_alias_whose_upstream_id_is_its_own_name_is_forwarded_unaltered() {
+    let server = upstream(upstream_body(10, 10)).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route_with(&harness, &mut browser, &server, "ds-flash", "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_raw(
+            "/v1/chat/completions",
+            VERBATIM_BODY.as_bytes().to_vec(),
+            &[
+                ("content-type", "application/json"),
+                ("authorization", &format!("Bearer {key}")),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let requests = received(&server).await;
+    assert_eq!(
+        requests[0].body,
+        VERBATIM_BODY.as_bytes().to_vec(),
+        "AC-3: alias == upstream id ⇒ no patch, byte-identical"
     );
 }
 

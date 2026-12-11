@@ -94,10 +94,10 @@ async fn chat_completions(State(state): State<AppState>, request: Request) -> Re
 
 /// `POST /v1/systemone` — the decision plane (System One, HYP-408/HYP-413).
 ///
-/// The **same** gate, attempt loop, quota and `usage_log` as the LLM plane: one
-/// engine, two shapes. Only the upstream path and the patched `model` value differ
-/// (`crate::proxy::attempts::send_once`), plus the `usage` block the response
-/// carries ([`tokens_for_plane`]).
+/// Same gate, attempt loop, quota and `usage_log` as the LLM plane: one engine,
+/// two shapes. Only the upstream path differs (`crate::proxy::attempts::send_once`),
+/// plus the `usage` block the response carries ([`tokens_for_plane`]); `model` is
+/// spliced to the target's `upstream_model` on both planes (HYP-452).
 async fn systemone(State(state): State<AppState>, request: Request) -> Response {
     proxy_completions(state, request, Plane::Decision).await
 }
