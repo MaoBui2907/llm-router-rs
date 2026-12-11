@@ -139,16 +139,23 @@ target này không?*.
 | Class | Điều kiện | Cooldown key | Thử key kế tiếp? | Sang target kế tiếp? |
 |---|---|---|---|---|
 | `key_invalid` | 401 | 600 s | có | có |
-| `key_forbidden` | 402, 403 | 600 s (402: 1800 s) | có | có |
+| `key_forbidden` | 402; 403 **có body là JSON lỗi của provider** (key bị chặn thật) | 600 s (402: 1800 s) | có | có |
 | `key_rate_limited` | 429 | `2 s × 2^(level-1)`, trần 300 s; có `Retry-After` thì dùng, trần 1800 s; `backoff_level` +1, trần 15 | có | có |
 | `model_unsupported` | 404, 406 | **không** (key khoẻ, mapping sai) | **không** — cùng provider + model sẽ lỗi y hệt | có |
 | `request_invalid` | 400, 413, 415, 422 | **không** | **không** | có (chỉ khi còn target + còn budget) |
-| `upstream_fault` | 500, 502, 503, 504 | 60 s | có | có |
+| `upstream_fault` | 500, 502, 503, 504; **403 mà body không phải JSON lỗi của provider** (WAF/Cloudflare, ví dụ `error code: 1010`) | 60 s; 403 edge: **không** (key không liên quan) | có | có |
 | `connect_failed` | TCP/TLS/DNS chưa xong | 30 s | có | có |
 | `aborted` | timeout, read error giữa chừng, stream đứt | **không** | **không** | **không** — trả lỗi cho client |
 | `config` | key không giải mã được / header tĩnh hỏng | 3600 s + `consecutive_failures` (UI báo admin) | có | có |
 
 Quy tắc an toàn (ràng buộc cứng, test bắt buộc — xem §6 và `docs/api.md §1`):
+
+- **403 chỉ khoá key khi provider tự nói key bị chặn.** `classify::classify_response` tách 403 có body JSON
+  lỗi của provider (`key_forbidden`, 600 s) khỏi 403 của edge/WAF (`upstream_fault`, không cooldown): một
+  client lạ `User-Agent` từng bị Cloudflare trả 403 và khoá key duy nhất 600 s, khiến **mọi** client nhận
+  `429 all_keys_cooling` (HYP-450).
+- **Upstream chỉ thấy `User-Agent` của router** (`rs-router/<version>`), không bao giờ UA do client đặt:
+  edge provider chặn theo dấu vân tay UA, nên UA của một SDK không được phép làm hỏng provider cho người khác.
 
 - **Không retry khi không chứng minh được upstream chưa xử lý.** Trả lời HTTP ≥ 400, hoặc connect
   chưa xong ⇒ chưa có completion ⇒ retry không double-charge. **Timeout và lỗi đọc giữa chừng** thì

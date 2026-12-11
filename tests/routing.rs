@@ -1366,3 +1366,121 @@ async fn ac10_one_attempt_never_retries() {
         "AC-10: the failing key was cooled, not forgotten"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-450 — a 403 from an edge/WAF is infrastructure, not a blocked key
+// ---------------------------------------------------------------------------
+
+/// Cloudflare's interstitial: a plain-text `error code: 1010`, not the
+/// provider's JSON error shape.
+fn waf_403() -> ResponseTemplate {
+    ResponseTemplate::new(403)
+        .insert_header("content-type", "text/plain")
+        .set_body_string("error code: 1010")
+}
+
+#[tokio::test]
+async fn hyp450_a_waf_403_is_an_upstream_fault_and_leaves_the_key_usable() {
+    let clock = clock();
+    let harness = Harness::start_fixed_clock(clock.clone()).await;
+    let mut browser = harness.admin().await;
+    let server = sequenced(vec![waf_403(), json_ok(), json_ok()]).await;
+    let (provider_id, _) =
+        provider_and_alias(&harness, &mut browser, &server, "ds-flash", &[KEY_A, KEY_B]).await;
+    let (client_key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    // Key A meets the edge; the retry on key B wins, and the trail names the class.
+    let first = harness
+        .client()
+        .post_json(
+            "/v1/chat/completions",
+            &chat_body("ds-flash"),
+            Some(&client_key),
+        )
+        .await;
+    assert_eq!(first.status, 200, "{}", first.body);
+
+    let rows = harness.usage_rows().await;
+    let trail: Value = serde_json::from_str(
+        rows[0]
+            .attempt_trail
+            .as_deref()
+            .expect("the attempt is recorded"),
+    )
+    .expect("the trail is JSON");
+    assert_eq!(
+        trail.as_array().expect("an array")[0]["class"],
+        "upstream_fault",
+        "HYP-450: a non-JSON 403 is `upstream_fault`, not `key_forbidden`"
+    );
+    let keys = key_rows(&harness, provider_id).await;
+    assert_eq!(
+        keys[0].3, None,
+        "HYP-450: an edge 403 must not park the only key for 600 s"
+    );
+
+    // Nothing was parked: the next request starts again at key A.
+    let second = harness
+        .client()
+        .post_json(
+            "/v1/chat/completions",
+            &chat_body("ds-flash"),
+            Some(&client_key),
+        )
+        .await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    let requests = received(&server).await;
+    assert_eq!(
+        requests.len(),
+        3,
+        "two attempts, then one: no key was skipped"
+    );
+    assert_eq!(auth_of(&requests[2]), format!("Bearer {KEY_A}"));
+}
+
+/// HYP-450 AC-3: a 403 that *is* the provider's JSON error still means "this key
+/// is blocked" — 600 s cooldown, unchanged.
+#[tokio::test]
+async fn hyp450_a_provider_json_403_still_cools_the_key() {
+    let clock = clock();
+    let harness = Harness::start_fixed_clock(clock.clone()).await;
+    let mut browser = harness.admin().await;
+    let server = sequenced(vec![json_error(403), json_ok()]).await;
+    let (provider_id, _) =
+        provider_and_alias(&harness, &mut browser, &server, "ds-flash", &[KEY_A]).await;
+    let (client_key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let first = harness
+        .client()
+        .post_json(
+            "/v1/chat/completions",
+            &chat_body("ds-flash"),
+            Some(&client_key),
+        )
+        .await;
+    assert_eq!(first.status, 403, "{}", first.body);
+
+    let keys = key_rows(&harness, provider_id).await;
+    let cooldown = keys[0].3.expect("AC-3: a provider 403 still cools the key");
+    assert_eq!(cooldown - clock.now_ms(), 600_000, "AC-3: unchanged 600 s");
+
+    let blocked = harness
+        .client()
+        .post_json(
+            "/v1/chat/completions",
+            &chat_body("ds-flash"),
+            Some(&client_key),
+        )
+        .await;
+    assert_eq!(blocked.status, 429, "AC-3: {}", blocked.body);
+    assert!(
+        blocked.body.contains("all_keys_cooling"),
+        "{}",
+        blocked.body
+    );
+    assert_eq!(received(&server).await.len(), 1, "AC-3: zero retries");
+}
