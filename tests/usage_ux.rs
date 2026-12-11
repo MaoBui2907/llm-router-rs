@@ -221,6 +221,23 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         first.body
     );
 
+    // D1 (HYP-454 QA): the swapped sentinel must not be a scroll anchor, or
+    // `revealed` re-fires by itself and one scroll loads the whole log. That is
+    // browser-only behaviour, so what is asserted here is only that the opt-out
+    // is wired end to end: the table carries the hook and `theme.css` has the
+    // rule for it. The scroll itself is proved in the browser, not by this test.
+    assert!(
+        first.body.contains("data-usage-table"),
+        "the log table opts out of scroll anchoring: {}",
+        first.body
+    );
+    let theme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/static/theme.css"))
+        .expect("theme.css ships with the binary's asset dir");
+    assert!(
+        theme.contains("table[data-usage-table]") && theme.contains("overflow-anchor: none"),
+        "theme.css must anchor the hook to `overflow-anchor: none`"
+    );
+
     // The fragment the sentinel's htmx request hits: rows and a new sentinel, no
     // page chrome, no `<table>`.
     let cursor = next.split("cursor=").nth(1).expect("cursor").to_string();

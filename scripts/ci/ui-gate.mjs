@@ -37,15 +37,19 @@ export { HOOK_CLASSES, LEGACY_UNSTYLED };
 export const THEME_CSS_LINE_BUDGET = 150;
 
 /**
- * The named exceptions to "`theme.css` is `:root` only" (HYP-444). A native
- * `<dialog>` has no width rule and UA padding/border, so the shell of both
- * `/providers` dialogs needs one block of its own. Anything not listed here is
- * still a violation — a new selector must be added to this list on purpose.
+ * The named exceptions to "`theme.css` is `:root` only". A native `<dialog>` has
+ * no width rule and UA padding/border, so the shell of both `/providers` dialogs
+ * needs one block of its own (HYP-444). `table[data-usage-table]` opts the
+ * `/usage` log table out of scroll anchoring, without which the lazy-load
+ * sentinel re-fires by itself and one scroll loads the whole history (HYP-454).
+ * Anything not listed here is still a violation — a new selector must be added
+ * to this list on purpose.
  */
 export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   'dialog.provider-dialog',
   'dialog.provider-dialog.modal-shell',
   'dialog.provider-dialog > .modal-dialog',
+  'table[data-usage-table]',
 ]);
 
 /** The four vendored runtime files, relative to the repo root. */

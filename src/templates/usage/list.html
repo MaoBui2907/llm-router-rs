@@ -128,7 +128,11 @@
 {% else %}
 <div class="card">
   <div class="table-responsive" role="region" aria-label="Usage — bảng request cuộn được" tabindex="0">
-    <table class="table table-sm table-hover align-middle mb-0">
+    {#- `data-usage-table` opts this table out of browser scroll anchoring (see
+        `src/static/theme.css`). The lazy-load sentinel is re-inserted by the swap;
+        without this, the anchor picks the new sentinel, `revealed` fires again by
+        itself and one scroll walks the whole log (HYP-454 QA D1). -#}
+    <table class="table table-sm table-hover align-middle mb-0" data-usage-table>
       <caption class="px-3">{{ page_requests }} request mỗi trang, mới nhất trước · thời điểm theo UTC</caption>
       <thead>
         <tr>

@@ -127,3 +127,18 @@ dialog.provider-dialog > .modal-dialog {
   max-width: none;
   margin: 0;
 }
+
+/* ==========================================================================
+   Lazy-load table (HYP-454) — second named exception, same rule: a block is
+   here only because a gate-approved selector names it.
+
+   `table[data-usage-table]` is the `/usage` log table. Its last row is a
+   `revealed` sentinel that the swap replaces; with scroll anchoring on, the
+   browser anchors to that new sentinel, `revealed` fires again immediately and
+   one scroll loads the entire history while dragging the reader down (measured:
+   28 requests / 1400 rows from one scroll at 250 ms latency). Opting the table
+   out keeps the reader's place, so each scroll reveals the sentinel exactly once.
+   ========================================================================== */
+table[data-usage-table] {
+  overflow-anchor: none;
+}
