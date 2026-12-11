@@ -9,8 +9,14 @@
     label and its last four characters; the view model carries no plaintext and
     no ciphertext, and the message of a failed read is our own sentence (status
     code only), never the upstream body.
+
+    HYP-453: this fragment is swapped into `#provider-dialog-body`, i.e. straight
+    into the dialog's `.modal-content`, so it brings its own `.modal-body` —
+    without it the block would sit flush against the frame (the mount used to
+    carry `p-3` for it).
 -#}
-<div data-quota-provider="{{ provider_name }}"
+<div class="modal-body"
+     data-quota-provider="{{ provider_name }}"
      data-quota-adapter="{{ adapter_id }}" data-quota-evidence="{{ evidence }}"
      data-quota-keys="{{ key_count }}">
   <p class="small text-body-secondary mb-2">

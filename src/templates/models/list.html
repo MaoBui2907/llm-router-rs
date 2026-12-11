@@ -6,7 +6,7 @@
   {#- HYP-447: "Thêm alias" opens the dialog in place — no navigation, no page
       load. The fragment replaces the placeholder below (`outerHTML`), and
       `app.js` opens it once its content is in place (`data-open-on-swap`). -#}
-  <button class="btn btn-primary btn-sm" type="button"
+  <button class="btn btn-dark btn-sm" type="button"
           hx-get="/models/new/dialog" hx-target="#alias-dialog" hx-swap="outerHTML"
           hx-push-url="false" data-focus-id="models-add-alias">Thêm alias</button>
 </div>
