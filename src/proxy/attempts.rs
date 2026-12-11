@@ -85,8 +85,6 @@ pub(crate) struct Alias {
     pub(crate) archived: bool,
     pub(crate) target_strategy: String,
     pub(crate) sticky_limit: i64,
-    /// `model_alias.plane` (`0005`).
-    pub(crate) plane: String,
 }
 
 /// Resolve `body.model` to a live alias row **on the requested plane**.
@@ -112,7 +110,7 @@ pub(crate) async fn resolve_alias(
     sqlx::query_as(
         "SELECT a.id, a.alias, a.enabled AS enabled, \
                 (a.archived_at IS NOT NULL) AS archived, \
-                a.target_strategy, a.sticky_limit, a.plane \
+                a.target_strategy, a.sticky_limit \
            FROM model_alias a \
           WHERE a.alias = ?1 AND a.plane = ?2 AND a.archived_at IS NULL",
     )
