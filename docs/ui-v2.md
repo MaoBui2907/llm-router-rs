@@ -65,13 +65,15 @@ Không thêm route, không thêm feature, không đổi nhãn tiếng Việt hi�
 | Selector tự viết | **0** (chỉ `:root`) | `check.sh` bóc comment, liệt kê prelude `{` → phải đúng `[':root']` |
 | Khai báo ngoài token | **0** — mọi dòng trong `:root` phải là `--tên: giá trị;` | như trên |
 | `!important` | **0** | `grep -c '!important' theme.css` |
-| Dòng `theme.css` | ≤ 150 | `wc -l` = 77 |
+| Dòng `theme.css` | ≤ 150 | `wc -l` = 81 |
 | Handler inline | **0** `on*=` | `grep -cE 'on(click\|submit\|change\|load)=\| style="'` |
 | `window.confirm()` | **0** | `grep` trên `app.js` sau khi bóc comment = 0 |
 | Asset ngoài | **0** — chỉ `vendor/`, `theme.css`, `app.js` | `check.sh` quét `link/script/img/url()/@import` |
 | License | chỉ MIT / Apache-2.0 / BSD / 0BSD | bảng §7 |
 
 Token `theme.css` chia 4 nhóm: **surfaces** (nền/chữ/viền), **action** (monochrome — hành động không mang nghĩa trạng thái), **state** (chỉ nơi màu mang nghĩa, luôn kèm chữ), **components + type** (2 font hệ thống, không web font → 0 request).
+
+**Ranh giới của `:root` (HYP-453 — đọc trước khi thêm token).** Bootstrap khai token của **từng component trên chính component đó** (`.card`, `.modal`, `.badge`, `.table`, `.progress`, `.navbar`), nên một dòng `--bs-card-border-color: …` trong `:root` **không bao giờ thắng** — cascade dừng ở component. Muốn đổi thì đổi **token nguồn** mà component đọc (`--bs-border-color-translucent`, `--bs-border-radius`, `--bs-modal-*` — bản thật khai đủ họ `--bs-modal-*` trong `:root` vì `<dialog>` của mình không có `.modal`). Còn lại Bootstrap biên dịch **literal**: `.btn-primary` và `.form-check-input:checked` = `#0d6efd`, nên **hành động chính dùng `btn-dark`** (đúng như prototype, `docs/ui-v2.md §4`), và ô checkbox/radio đang chọn vẫn xanh Bootstrap cho tới khi gate cho phép một selector component — việc của CTO, không tự nới (`scripts/ci/ui-gate.mjs`).
 
 Tương phản đã chọn: chữ `#1b1f24` trên nền `#f6f7f8` = 15,6:1 · chữ phụ `#55606b` = 6,2:1 (bản cũ 2,96:1) · viền control `#ccd3db` = 3,1:1 (WCAG 1.4.11) · link `#25377a` = 8,9:1 · focus ring `rgba(37,55,122,.45)`.
 
