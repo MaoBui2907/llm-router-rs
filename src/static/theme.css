@@ -7,11 +7,11 @@
    Hard rule (docs/ui-v2.md §3): the only blocks here are `:root` token blocks.
    No layout, no component, no override flag. Every visual rule lives in
    Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
-   instead of a promise. **Một ngoại lệ duy nhất** (`dialog.provider-dialog`,
-   HYP-444) được ghi tên trong `scripts/ci/ui-gate.mjs`: native `<dialog>` có
-   padding/border của UA và không có rule width nào, nên nội dung bên trong
-   không có khoảng cách ngoài và nở theo bảng. Ngoại lệ này mở rộng thêm thì phải
-   sửa gate — không lách bằng selector khác.
+   instead of a promise. Ngoại lệ **có tên** trong `scripts/ci/ui-gate.mjs`: 3
+   block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
+   của UA và không có rule width nào) và 3 selector form (HYP-453 — focus ring /
+   checked của Bootstrap là literal `#0d6efd`, không token nào với tới). Thêm
+   selector thứ tư thì phải sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -104,12 +104,12 @@
   --bs-code-color: #43404f;
 
   /* ---- ours ------------------------------------------------------------ */
-  /* Bootstrap compiles button and form-check colours as literals
-     (`.btn-primary`, `.form-check-input:checked` → #0d6efd) and re-declares
-     badge/table/progress/navbar vars on the component itself, so the
+  /* Bootstrap compiles button colours as literals (`.btn-primary` → #0d6efd) and
+     re-declares badge/table/progress/navbar vars on the component itself, so the
      `--bs-progress-*`/`--bs-table-striped-bg`/`--bs-navbar-*`/badge tokens
      below are inert. Actions are monochrome through `btn-dark` markup
-     (docs/ui-v2.md §4); the rest is a gate decision — HYP-453. */
+     (docs/ui-v2.md §4). Form-control literals are reached by the three named
+     selectors at the end of this file — HYP-453. */
   --lr-rule: var(--bs-border-color);
   --lr-mask: "••••";
 }
@@ -146,4 +146,25 @@ dialog.provider-dialog.modal-shell {
 dialog.provider-dialog > .modal-dialog {
   max-width: none;
   margin: 0;
+}
+
+/* ==========================================================================
+   Form controls (HYP-453) — three more named selectors the gate allows.
+
+   Bootstrap compiles the focus ring and the checked state as literals
+   (`border-color:#86b7fe`, `box-shadow:…rgba(13,110,253,.25)`,
+   `background-color:#0d6efd`), so no `:root` token reaches them and every
+   focused input kept the blue ring — the last Bootstrap-default leftover the
+   operator could see. Each block reads only `--bs-primary` /
+   `--bs-focus-ring-*`: no literal colour, no override flag, no fourth selector.
+   ========================================================================== */
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
+}
+
+.form-check-input:checked {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
 }

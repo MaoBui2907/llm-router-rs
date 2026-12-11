@@ -33,19 +33,30 @@ import { DEFAULT_CSS, HOOK_CLASSES, LEGACY_UNSTYLED } from './ui-config.mjs';
  */
 export { HOOK_CLASSES, LEGACY_UNSTYLED };
 
-/** `theme.css` is tokens only — a 150-line file that stays readable in one screen. */
-export const THEME_CSS_LINE_BUDGET = 150;
+/**
+ * `theme.css` is tokens only — a file that stays readable in one screen.
+ * 150 → 175 in HYP-453: the three form-control selectors below need ~24 lines.
+ */
+export const THEME_CSS_LINE_BUDGET = 175;
 
 /**
- * The named exceptions to "`theme.css` is `:root` only" (HYP-444). A native
- * `<dialog>` has no width rule and UA padding/border, so the shell of both
- * `/providers` dialogs needs one block of its own. Anything not listed here is
- * still a violation — a new selector must be added to this list on purpose.
+ * The named exceptions to "`theme.css` is `:root` only". Anything not listed
+ * here is still a violation — a new selector must be added to this list on
+ * purpose, with the reason written down.
+ *
+ * HYP-444: a native `<dialog>` has no width rule and UA padding/border, so the
+ * shell of both `/providers` dialogs needs blocks of its own.
+ * HYP-453: Bootstrap compiles the form focus ring and the checked state as
+ * literals (`#86b7fe`, `rgba(13,110,253,.25)`, `#0d6efd`), so no `:root` token
+ * reaches them. These three blocks read tokens only. A fourth is not allowed.
  */
 export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   'dialog.provider-dialog',
   'dialog.provider-dialog.modal-shell',
   'dialog.provider-dialog > .modal-dialog',
+  '.form-control:focus',
+  '.form-select:focus',
+  '.form-check-input:checked',
 ]);
 
 /** The four vendored runtime files, relative to the repo root. */
@@ -148,7 +159,7 @@ export const RULES = [
 
   {
     id: 'theme-css-is-tokens',
-    why: 'theme.css chỉ có :root token (+ ngoại lệ dialog đã ghi tên), 0 !important, ≤150 dòng (AC-1)',
+    why: 'theme.css chỉ có :root token (+ ngoại lệ có tên trong THEME_CSS_ALLOWED_SELECTORS), 0 !important, ≤175 dòng (AC-1)',
     run(root) {
       const file = 'src/static/theme.css';
       const source = readFileSync(join(root, file), 'utf8');

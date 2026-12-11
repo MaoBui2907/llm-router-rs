@@ -30,7 +30,7 @@ Ba câu hỏi của người vận hành (giữ nguyên từ `docs/ui.md §1`): 
 
 Cái phải sửa lần này không phải màu, mà là **cơ chế**:
 
-1. **Không tự viết CSS nữa.** Toàn bộ hình dạng đến từ dist Bootstrap; ta chỉ đổi token. Đo được: `theme.css` có 0 selector.
+1. **Không tự viết CSS nữa.** Toàn bộ hình dạng đến từ dist Bootstrap; ta chỉ đổi token. Đo được: `theme.css` của bản thật chỉ có `:root` + đúng 6 selector ngoại lệ **ghi tên trong `scripts/ci/ui-gate.mjs`** (3 block dialog HYP-444, 3 selector form HYP-453); prototype vẫn 0 selector.
 2. **Không tự chế JS trong markup.** 0 `onclick/onsubmit/onchange`, 0 `style=`. Mọi tương tác là `hx-*` + hết.
 3. **"Bấm nút loạn" phải hết và phải chứng minh được.** Nguyên nhân cũ (đo trên `main` = `e3886b0`): 23 form POST nhưng chỉ 3 dùng `hx-post` → 20 form reload cả trang; 31 chỗ `redirect` sau khi ghi → mất scroll/vị trí; 11 handler inline + 7 `window.confirm()` → chặn JS, mất focus; dialog mở bằng `hx-trigger="load"` → nhấp nháy. v2 bỏ cả bốn.
 
@@ -73,7 +73,7 @@ Không thêm route, không thêm feature, không đổi nhãn tiếng Việt hi�
 
 Token `theme.css` chia 4 nhóm: **surfaces** (nền/chữ/viền), **action** (monochrome — hành động không mang nghĩa trạng thái), **state** (chỉ nơi màu mang nghĩa, luôn kèm chữ), **components + type** (2 font hệ thống, không web font → 0 request).
 
-**Ranh giới của `:root` (HYP-453 — đọc trước khi thêm token).** Bootstrap khai token của **từng component trên chính component đó** (`.card`, `.modal`, `.badge`, `.table`, `.progress`, `.navbar`), nên một dòng `--bs-card-border-color: …` trong `:root` **không bao giờ thắng** — cascade dừng ở component. Muốn đổi thì đổi **token nguồn** mà component đọc (`--bs-border-color-translucent`, `--bs-border-radius`, `--bs-modal-*` — bản thật khai đủ họ `--bs-modal-*` trong `:root` vì `<dialog>` của mình không có `.modal`). Còn lại Bootstrap biên dịch **literal**: `.btn-primary` và `.form-check-input:checked` = `#0d6efd`, nên **hành động chính dùng `btn-dark`** (đúng như prototype, `docs/ui-v2.md §4`), và ô checkbox/radio đang chọn vẫn xanh Bootstrap cho tới khi gate cho phép một selector component — việc của CTO, không tự nới (`scripts/ci/ui-gate.mjs`).
+**Ranh giới của `:root` (HYP-453 — đọc trước khi thêm token).** Bootstrap khai token của **từng component trên chính component đó** (`.card`, `.modal`, `.badge`, `.table`, `.progress`, `.navbar`), nên một dòng `--bs-card-border-color: …` trong `:root` **không bao giờ thắng** — cascade dừng ở component. Muốn đổi thì đổi **token nguồn** mà component đọc (`--bs-border-color-translucent`, `--bs-border-radius`, `--bs-modal-*` — bản thật khai đủ họ `--bs-modal-*` trong `:root` vì `<dialog>` của mình không có `.modal`). Còn lại Bootstrap biên dịch **literal**: `.btn-primary` = `#0d6efd` (nên **hành động chính dùng `btn-dark`**, đúng như prototype, `docs/ui-v2.md §4`) và focus ring / checked của form (`#86b7fe`, `rgba(13,110,253,.25)`, `#0d6efd`) — nhóm sau được CTO mở đúng **3 selector** trong `THEME_CSS_ALLOWED_SELECTORS` (HYP-453: `.form-control:focus`, `.form-select:focus`, `.form-check-input:checked`), mỗi block chỉ đọc `--bs-primary` / `--bs-focus-ring-*`, 0 literal, 0 `!important`. Ngân sách dòng của bản thật `≤ 175`. **Selector thứ tư** (kể cả `.form-check-input:focus`) vẫn là vi phạm gate.
 
 Tương phản đã chọn: chữ `#1b1f24` trên nền `#f6f7f8` = 15,6:1 · chữ phụ `#55606b` = 6,2:1 (bản cũ 2,96:1) · viền control `#ccd3db` = 3,1:1 (WCAG 1.4.11) · link `#25377a` = 8,9:1 · focus ring `rgba(37,55,122,.45)`.
 
@@ -243,7 +243,7 @@ Không có GPL/AGPL. Không đọc/copy code từ `Helicone/ai-gateway` (GPL-3.0
 
 ## 8. Điều Engineer phải giữ ở stage 2–4
 
-1. `theme.css` **không được mọc thêm selector**. Cần đổi hình dạng ⇒ đổi token hoặc đổi class Bootstrap; cần selector ⇒ thiết kế sai.
+1. `theme.css` **không được mọc thêm selector** ngoài danh sách ngoại lệ có tên trong `scripts/ci/ui-gate.mjs` (hiện là 6: 3 block dialog, 3 selector form). Cần đổi hình dạng ⇒ đổi token hoặc đổi class Bootstrap; cần selector mới ⇒ báo CTO, đừng tự thêm.
 2. `scripts/ci/class-rules.mjs` hiện so class trong template với `app.css`. Sang v2 phải đổi đích sang **dist Bootstrap + `theme.css`**: class Bootstrap không có trong `app.css` sẽ làm script báo thiếu. Đây là việc của stage 2, không phải của prototype.
 3. `tests/admin_auth.rs:384` đang assert `app.css` chứa `--accent`. Đổi sang `theme.css` + token mới thì test này phải sửa cùng lúc, không để đỏ.
 4. Bỏ `hx-ext="mock"` khỏi `<body>`, xoá khối `<template data-mock>` và nhánh `defineExtension('mock')`. Giữ nguyên mọi `hx-*`, `data-confirm`, `data-flash-region`, `data-focus-id`.
@@ -258,7 +258,7 @@ Một màn chỉ được coi là đạt khi tất cả đúng:
 - **AC-UI-1** Markup render ra **khớp prototype** về thành phần: đúng component, đúng thứ tự khối, đúng nhãn tiếng Việt. So bằng mắt trên 2 ảnh chụp (prototype ↔ bản thật) hoặc diff cấu trúc `class`+`data-*`.
 - **AC-UI-2** Mọi thao tác ghi: **1 request**, không reload trang (`document` không được tải lại — kiểm bằng network log + một biến JS sống sót), scroll không nhảy, focus trở lại phần tử vừa bấm.
 - **AC-UI-3** Mọi thao tác phá huỷ đi qua **modal của lib**, 0 lần `window.confirm()` (stub `window.confirm` và assert không được gọi).
-- **AC-UI-4** Không có `onclick/onsubmit/onchange/style=` trong HTML render; `theme.css` vẫn 0 selector; 0 asset ngoài (Docker chạy không network).
+- **AC-UI-4** Không có `onclick/onsubmit/onchange/style=` trong HTML render; `theme.css` chỉ có `:root` + ngoại lệ có tên trong gate; 0 asset ngoài (Docker chạy không network).
 - **AC-UI-5** Trạng thái rỗng/lỗi/đang tải phải có mặt ở **cả 8 màn**. Prototype mới dựng 4 chỗ, phần còn lại là việc của stage 2–4 (xem bảng dưới), nên AC này chưa đóng ở stage 1.
 
 | Màn | Trạng thái đã dựng trong prototype | Còn phải dựng |
