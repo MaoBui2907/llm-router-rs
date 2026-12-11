@@ -112,7 +112,7 @@
     <span>·</span>
     <span>Mới nhất <span class="font-monospace">{{ first_ts }}</span></span>
     <span>·</span>
-    <span>Cũ nhất <span class="font-monospace">{{ last_ts }}</span></span>
+    <span>Cũ nhất trong trang đầu <span class="font-monospace">{{ last_ts }}</span></span>
   {% endif %}
 </div>
 
@@ -129,7 +129,7 @@
 <div class="card">
   <div class="table-responsive" role="region" aria-label="Usage — bảng request cuộn được" tabindex="0">
     <table class="table table-sm table-hover align-middle mb-0">
-      <caption class="px-3">{{ page_requests }} request mới nhất khớp bộ lọc · thời điểm theo UTC</caption>
+      <caption class="px-3">{{ page_requests }} request mỗi trang, mới nhất trước · thời điểm theo UTC</caption>
       <thead>
         <tr>
           <th scope="col">Thời điểm</th>
