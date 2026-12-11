@@ -63,7 +63,7 @@ migrations/0001_init.sql
 
 | Method | Path | Ghi chú |
 |---|---|---|
-| POST | `/v1/chat/completions` | stream + non-stream, **body pass-through nguyên văn** |
+| POST | `/v1/chat/completions` | stream + non-stream, **body pass-through nguyên văn trừ `model`** (splice sang `upstream_model`, `docs/api.md §1`) |
 | GET | `/v1/models` | trả danh sách alias đang bật, shape `{"object":"list",...}` |
 
 **Admin web (session cookie, HTML)** — `GET/POST` cho: `/login`, `/logout`, `/` (dashboard), `/providers[/new|/:id|/:id/delete]`, `/models[...]`, `/keys[...]`, `/usage`, `/settings`. Secret của key **chỉ** hiện một lần trên trang kết quả của `POST /keys` (và `POST /keys/:id/rotate`); không có route đọc lại secret.

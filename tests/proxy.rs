@@ -136,7 +136,14 @@ async fn the_upstream_receives_the_client_body_byte_for_byte_except_model() {
     // HYP-452: the alias and the upstream id differ, which is the whole point of
     // the UI's alias → upstream mapping — before the fix the upstream was handed
     // `"model":"ds-flash"` and answered 400 (OpenCode Go, live).
-    seed_route_with(&harness, &mut browser, &server, "ds-flash", "deepseek-v4.1-flash").await;
+    seed_route_with(
+        &harness,
+        &mut browser,
+        &server,
+        "ds-flash",
+        "deepseek-v4.1-flash",
+    )
+    .await;
     let (key, _) = harness
         .create_key(&mut harness.admin().await, &KeyFields::default())
         .await;

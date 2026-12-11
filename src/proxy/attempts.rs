@@ -85,18 +85,8 @@ pub(crate) struct Alias {
     pub(crate) archived: bool,
     pub(crate) target_strategy: String,
     pub(crate) sticky_limit: i64,
-    /// `model_alias.plane` (`0005`). Read back so the attempt loop patches the body
-    /// and picks the upstream path from the stored plane, never from the route.
+    /// `model_alias.plane` (`0005`).
     pub(crate) plane: String,
-}
-
-impl Alias {
-    pub(crate) fn plane(&self) -> Plane {
-        match self.plane.as_str() {
-            "decision" => Plane::Decision,
-            _ => Plane::Llm,
-        }
-    }
 }
 
 /// Resolve `body.model` to a live alias row **on the requested plane**.
@@ -221,11 +211,8 @@ struct Run<'a> {
     request_id: Uuid,
     wants_stream: bool,
     started: Instant,
-    /// The plane the alias belongs to. Decides the upstream path
-    /// (`/chat/completions` vs `/systemone`) and whether `body.model` is patched.
-    plane: Plane,
-    /// The alias name the client asked for — the one value a decision body may
-    /// change, and only to the target's `upstream_model`.
+    /// The alias name the client asked for — the one value a body may change, and
+    /// only to the target's `upstream_model`.
     requested_model: &'a str,
 }
 
@@ -261,7 +248,6 @@ pub(crate) async fn run(
         request_id,
         wants_stream,
         started,
-        plane: alias.plane(),
         requested_model,
     };
     run.execute().await
