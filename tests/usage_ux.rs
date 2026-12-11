@@ -231,8 +231,9 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
         "the log table opts out of scroll anchoring: {}",
         first.body
     );
-    let theme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/static/theme.css"))
-        .expect("theme.css ships with the binary's asset dir");
+    let theme =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/static/theme.css"))
+            .expect("theme.css ships with the binary's asset dir");
     assert!(
         theme.contains("table[data-usage-table]") && theme.contains("overflow-anchor: none"),
         "theme.css must anchor the hook to `overflow-anchor: none`"
