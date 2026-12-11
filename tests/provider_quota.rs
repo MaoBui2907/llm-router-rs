@@ -668,3 +668,28 @@ async fn the_quota_route_is_admin_gated() {
         reply.status
     );
 }
+
+/// HYP-458 AC-1: the fragment names the provider, not where it points — the
+/// address lives in the configuration dialog only.
+#[tokio::test]
+async fn the_quota_fragment_no_longer_prints_the_base_url() {
+    const ADDRESS: &str = "https://quota-quiet.example/v1";
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(&mut browser, "quota-quiet", ADDRESS, UPSTREAM_KEY)
+        .await;
+
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("quota-quiet"),
+        "the header still names the provider: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains(ADDRESS),
+        "but not its base URL: {}",
+        reply.body
+    );
+}

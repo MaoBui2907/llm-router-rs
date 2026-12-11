@@ -78,14 +78,12 @@ struct ProviderStatusRow {
     display_name: String,
     enabled: i64,
     auth_kind: String,
-    base_url: String,
     live_aliases: i64,
 }
 
 pub struct ProviderStatusView {
     pub name: String,
     pub display_name: String,
-    pub base_url: String,
     pub key_label: &'static str,
     pub live_aliases: i64,
     pub enabled: bool,
@@ -247,7 +245,7 @@ async fn index(
 
     // 3. Provider status (never a key, only whether one is configured).
     let provider_rows: Vec<ProviderStatusRow> = sqlx::query_as(
-        "SELECT p.name, p.display_name, p.enabled, p.auth_kind, p.base_url, \
+        "SELECT p.name, p.display_name, p.enabled, p.auth_kind, \
                 CAST(SUM(CASE WHEN a.archived_at IS NULL AND a.enabled = 1 THEN 1 ELSE 0 END) \
                      AS INTEGER) AS live_aliases \
            FROM provider p LEFT JOIN model_alias a ON a.provider_id = p.id \
@@ -261,7 +259,6 @@ async fn index(
         .map(|row| ProviderStatusView {
             name: row.name,
             display_name: row.display_name,
-            base_url: row.base_url,
             key_label: if row.auth_kind == "none" {
                 "không dùng key"
             } else {
