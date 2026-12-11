@@ -17,12 +17,26 @@
   </div>
 </div>
 
-<form method="get" action="/usage" class="card mb-3">
-  <div class="card-header d-flex align-items-center justify-content-between">
-    <h2 class="h6 mb-0">Bộ lọc</h2>
-    <span class="small text-body-secondary">GET form — chạy được khi không có JS</span>
-  </div>
-  <div class="card-body">
+{#- HYP-454: the filter set stays out of the way. One native `<details>`, closed
+    on load, so the table occupies the page; the closed `<summary>` still says
+    what is being filtered, and the form itself is an ordinary GET form — the
+    panel works with JS off and a filter change is a plain navigation, which
+    resets the table to page 1. -#}
+<details class="card mb-3">
+  <summary class="card-header d-flex align-items-center justify-content-between gap-2">
+    <span class="d-flex align-items-center gap-2">
+      <span class="fw-semibold">Bộ lọc</span>
+      {% if has_filters %}
+        <span class="badge text-bg-primary">{{ filter_count }} bộ lọc</span>
+        <span class="small text-body-secondary">{{ filter_summary }}</span>
+      {% else %}
+        <span class="badge text-bg-secondary">Không lọc</span>
+      {% endif %}
+    </span>
+    <span class="small text-body-secondary">Mở ra để lọc</span>
+  </summary>
+<form method="get" action="/usage">
+    <div class="card-body">
     <div class="row g-3">
       <div class="col-md-3">
         <label class="form-label">Từ ngày</label>
@@ -78,12 +92,13 @@
       </div>
     </div>
     <div class="d-flex align-items-center gap-2 mt-3">
-      <span class="small text-body-secondary">{{ page_label }}</span>
+      <span class="small text-body-secondary">GET form — chạy được khi không có JS. Đổi bộ lọc là quay về trang đầu.</span>
       <button class="btn btn-primary btn-sm" type="submit">Lọc</button>
       {% if has_filters %}<a class="btn btn-outline-secondary btn-sm" href="/usage">Xoá lọc</a>{% endif %}
     </div>
   </div>
 </form>
+</details>
 
 <div class="d-flex gap-2 small text-body-secondary mb-3">
   <span><strong>{{ page_requests }}</strong> dòng</span>
@@ -126,54 +141,27 @@
           <th scope="col" class="text-end">TTFT</th>
         </tr>
       </thead>
+      {#- Page 1 comes from the same partial `GET /usage/rows` answers with, so the
+          first page and the lazy-loaded pages can never diverge. -#}
       <tbody>
-        {% for r in rows %}
-        <tr data-request-id="{{ r.request_id }}">
-          <td class="font-monospace">{{ r.ts }}</td>
-          <td>{{ r.key }}</td>
-          <td class="font-monospace">{{ r.alias }}</td>
-          <td class="font-monospace">{{ r.upstream_model }}{% if r.stream %} <span class="badge text-bg-info">SSE</span>{% endif %}</td>
-          <td class="text-end font-monospace">{{ r.prompt }}</td>
-          <td class="text-end font-monospace">{{ r.completion }}</td>
-          <td class="text-end font-monospace">{{ r.cached }}</td>
-          <td class="text-end font-monospace">{{ r.cost }}</td>
-          <td>
-            <span class="font-monospace">{{ r.status }}</span>
-            {% if r.outcome_class == "danger" %}
-              {% call ui::badge("danger", r.outcome) %}
-            {% else if r.outcome_class == "warn" %}
-              {% call ui::badge("warning", r.outcome) %}
-            {% else if r.outcome_class == "ok" %}
-              {% call ui::badge("success", r.outcome) %}
-            {% else %}
-              {% call ui::badge("secondary", r.outcome) %}
-            {% endif %}
-            {% if r.missing_usage %}{% call ui::badge("warning", "thiếu usage") %}{% endif %}
-          </td>
-          <td class="text-end font-monospace">{{ r.latency }}</td>
-          <td class="text-end font-monospace">{{ r.ttft }}</td>
-        </tr>
-        {% endfor %}
+        {% include "usage/rows.html" %}
       </tbody>
     </table>
   </div>
 </div>
 
-<div class="d-flex align-items-center justify-content-between mt-3">
-  <span class="small text-body-secondary">Đang hiện {{ page_requests }} dòng · trang tiếp dùng cursor</span>
-  {% if !next_cursor.is_empty() %}
-    {% if base_query.is_empty() %}
-      <a class="btn btn-outline-secondary btn-sm" href="/usage?cursor={{ next_cursor }}&amp;limit={{ base_limit }}">Trang tiếp</a>
-    {% else %}
-      <a class="btn btn-outline-secondary btn-sm" href="/usage?{{ base_query }}&amp;cursor={{ next_cursor }}">Trang tiếp</a>
-    {% endif %}
-  {% else %}
-    <span class="btn btn-outline-secondary btn-sm disabled" aria-disabled="true">Trang tiếp</span>
-  {% endif %}
-</div>
+<p class="small text-body-secondary mt-3 mb-0">
+  {{ page_label }} · bảng tải theo trang khi cuộn tới cuối, không nạp cả lịch sử một lần; khi JS tắt mỗi trang vẫn tải được bằng liên kết “Trang tiếp”.
+</p>
 <p class="small text-body-secondary mt-2 mb-0">
   Chi phí tính bằng micro-USD đã chốt lúc request (1 USD = 1.000.000 micro-USD), đúng cột <code>cost_micro_usd</code>.
   "Thiếu usage" nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.
 </p>
 {% endif %}
+
+{#- The page's single row-detail dialog. Every `<tr>` targets it (`hx-swap=
+    outerHTML`), the fragment replaces it and `app.js` opens it; a NotFound answer
+    is not swapped, so this placeholder survives to serve the next click. -#}
+<dialog id="usage-row-dialog" class="provider-dialog modal-shell border-0 p-0"
+        aria-labelledby="usage-row-dialog-title"></dialog>
 {% endblock %}

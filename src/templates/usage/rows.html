@@ -1,0 +1,46 @@
+{#- The `<tbody>` body of the usage table, plus its lazy-load sentinel (HYP-454).
+
+    Rendered twice from the same file: inside `usage/list.html` for page 1, and by
+    `GET /usage/rows` for every page after that. A swapped answer replaces the
+    sentinel row (`outerHTML`), so rows append in `ts DESC` order and the next
+    sentinel takes the old one's slot.
+
+    An `outerHTML` swap of a `<tr>` may only answer `<tr>`s — no `<table>`, no page
+    chrome, no `<script>`.
+
+    The sentinel's `<a>` is the no-JS fallback: a plain full-page `/usage?cursor=`
+    request, which is exactly the contract the pagination test walks. -#}
+{% import "macros.html" as ui %}
+{% for r in rows %}
+<tr data-request-id="{{ r.request_id }}" tabindex="0"
+    hx-get="/usage/{{ r.request_id }}/dialog" hx-target="#usage-row-dialog"
+    hx-swap="outerHTML" hx-push-url="false"
+    hx-trigger="click, keyup[key=='Enter']">
+  <td class="font-monospace">{{ r.ts }}</td>
+  <td>{{ r.key }}</td>
+  <td class="font-monospace">{{ r.alias }}</td>
+  <td class="font-monospace">{{ r.upstream_model }}{% if r.stream %} <span class="badge text-bg-info">SSE</span>{% endif %}</td>
+  <td class="text-end font-monospace">{{ r.prompt }}</td>
+  <td class="text-end font-monospace">{{ r.completion }}</td>
+  <td class="text-end font-monospace">{{ r.cached }}</td>
+  <td class="text-end font-monospace">{{ r.cost }}</td>
+  <td>
+    <span class="font-monospace">{{ r.status }}</span>
+    {% call ui::badge(r.badge_variant, r.outcome) %}
+    {% if r.missing_usage %}{% call ui::badge("warning", "thiếu usage") %}{% endif %}
+  </td>
+  <td class="text-end font-monospace">{{ r.latency }}</td>
+  <td class="text-end font-monospace">{{ r.ttft }}</td>
+</tr>
+{% endfor %}
+{% if !next_href.is_empty() %}
+<tr hx-get="{{ next_href }}" hx-trigger="revealed" hx-swap="outerHTML">
+  <td colspan="11" class="text-center small text-body-secondary">
+    Đang tải thêm… <a href="{{ next_page_href }}">Trang tiếp</a>
+  </td>
+</tr>
+{% else %}
+<tr>
+  <td colspan="11" class="text-center small text-body-secondary">Đã hết dòng khớp bộ lọc.</td>
+</tr>
+{% endif %}

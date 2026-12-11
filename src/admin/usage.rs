@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
@@ -68,6 +68,11 @@ pub const OUTCOMES: [&str; 5] = [
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/usage", get(list))
+        // HYP-454: the table loads page by page (`usage/rows.html` sentinel) and
+        // a row answers its own dialog. Both are fragments, so neither has the
+        // page's layout statements — the `/usage` budget of 3 stays untouched.
+        .route("/usage/rows", get(rows_fragment))
+        .route("/usage/{request_id}/dialog", get(row_dialog))
         .route("/usage/export.csv", get(export))
 }
 
@@ -379,7 +384,10 @@ pub struct UsageRowView {
     pub cost: String,
     pub status: String,
     pub outcome: String,
-    pub outcome_class: &'static str,
+    /// Bootstrap variant for the outcome badge (`success` / `warning` /
+    /// `danger`), so the table and the row dialog cannot colour one outcome two
+    /// different ways.
+    pub badge_variant: &'static str,
     pub latency: String,
     pub ttft: String,
     pub stream: bool,
@@ -402,9 +410,9 @@ fn opt_ms(value: Option<i64>) -> String {
 
 impl From<UsageRow> for UsageRowView {
     fn from(row: UsageRow) -> Self {
-        let outcome_class = match row.outcome.as_str() {
-            "ok" => "ok",
-            "client_closed" => "warn",
+        let badge_variant = match row.outcome.as_str() {
+            "ok" => "success",
+            "client_closed" => "warning",
             _ => "danger",
         };
         Self {
@@ -430,7 +438,7 @@ impl From<UsageRow> for UsageRowView {
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "—".to_string()),
             outcome: row.outcome,
-            outcome_class,
+            badge_variant,
             latency: opt_ms(row.latency_ms),
             ttft: opt_ms(row.ttft_ms),
             stream: row.stream == 1,
@@ -452,11 +460,13 @@ struct UsageTemplate {
     from: String,
     to: String,
     alias: String,
-    base_limit: String,
     base_query: String,
-    next_cursor: String,
+    next_href: String,
+    next_page_href: String,
     page_label: String,
     has_filters: bool,
+    filter_count: usize,
+    filter_summary: String,
     page_cost: String,
     page_requests: usize,
     first_ts: String,
@@ -498,23 +508,69 @@ fn base_query(filter: &SqlFilter) -> String {
         .join("&")
 }
 
+/// `path` + the current filter + the cursor of the next page. Used for both the
+/// fragment the sentinel asks for and the no-JS fallback link (`/usage`), so the
+/// two can never disagree about what "next page" means.
+fn cursor_href(path: &str, filter: &SqlFilter, cursor: &str) -> String {
+    let base = base_query(filter);
+    if base.is_empty() {
+        format!("{path}?cursor={cursor}")
+    } else {
+        format!("{path}?{base}&cursor={cursor}")
+    }
+}
+
+/// "What am I filtering by" — printed in the collapsed filter panel's summary, so
+/// a closed panel still says what the table is showing. Returns the number of
+/// active filters and the human-readable list.
+fn filter_summary(filter: &SqlFilter, keys: &[OptionView]) -> (usize, String) {
+    let mut parts: Vec<String> = Vec::new();
+    match (filter.from.is_empty(), filter.to.is_empty()) {
+        (false, false) => parts.push(format!("{} → {}", filter.from, filter.to)),
+        (false, true) => parts.push(format!("từ {}", filter.from)),
+        (true, false) => parts.push(format!("đến {}", filter.to)),
+        (true, true) => {}
+    }
+    if !filter.key.is_empty() {
+        let label = keys
+            .iter()
+            .find(|option| option.value == filter.key)
+            .map(|option| option.label.clone())
+            .unwrap_or_else(|| format!("#{}", filter.key));
+        parts.push(format!("key {label}"));
+    }
+    if !filter.alias.is_empty() {
+        parts.push(format!("alias {}", filter.alias));
+    }
+    if !filter.outcome.is_empty() {
+        parts.push(format!("outcome {}", filter.outcome));
+    }
+    if !filter.stream.is_empty() {
+        parts.push(format!(
+            "stream {}",
+            if filter.stream == "1" {
+                "có"
+            } else {
+                "không"
+            }
+        ));
+    }
+    if !filter.missing.is_empty() {
+        parts.push("thiếu usage".to_string());
+    }
+    (parts.len(), parts.join(" · "))
+}
+
 // ---------------------------------------------------------------------------
 // GET /usage
 // ---------------------------------------------------------------------------
 
-async fn list(
-    State(state): State<AppState>,
-    Extension(session): Extension<AdminSession>,
-    Query(raw): Query<Filters>,
-) -> Result<Response, AdminError> {
-    let filter = raw.parse()?;
-
-    // One statement for the whole layout's site name (the page's query budget is
-    // 3: settings, rows, key list).
-    let settings = settings::load(&state.pool).await?;
-    let base = Base::from_settings(&settings, &session, Nav::Usage, view::Flash::NONE);
-
-    // Page rows: LIMIT n+1 so "is there a next page" needs no COUNT query.
+/// One page of rows plus "is there another page". `LIMIT n+1` answers the second
+/// question without a COUNT, which is what keeps `/usage` at three statements.
+async fn fetch_page(
+    pool: &SqlitePool,
+    filter: &SqlFilter,
+) -> Result<(Vec<UsageRow>, bool), sqlx::Error> {
     let mut sql = format!("{SELECT_COLUMNS}{}", filter.where_sql);
     let mut binds = filter.binds.clone();
     if let Some((ts, id)) = filter.cursor {
@@ -532,19 +588,103 @@ async fn list(
     binds.push(Bind::I64(filter.limit + 1));
 
     let query = bind_all(sqlx::query_as::<_, UsageRow>(&sql), &binds);
-    let mut rows: Vec<UsageRow> = query.fetch_all(&state.pool).await?;
+    let mut rows: Vec<UsageRow> = query.fetch_all(pool).await?;
     let has_more = rows.len() as i64 > filter.limit;
     if has_more {
         rows.truncate(filter.limit as usize);
     }
+    Ok((rows, has_more))
+}
 
-    let next_cursor = if has_more {
+/// Build the table body. `has_more` decides whether the trailing sentinel asks
+/// for another page or says the list is finished.
+fn rows_template(rows: Vec<UsageRow>, filter: &SqlFilter, has_more: bool) -> RowsTemplate {
+    let cursor = if has_more {
         rows.last()
             .map(|row| format!("{}_{}", row.ts, row.id))
             .unwrap_or_default()
     } else {
         String::new()
     };
+    let (next_href, next_page_href) = if cursor.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            cursor_href("/usage/rows", filter, &cursor),
+            cursor_href("/usage", filter, &cursor),
+        )
+    };
+    RowsTemplate {
+        rows: rows.into_iter().map(UsageRowView::from).collect(),
+        next_href,
+        next_page_href,
+    }
+}
+
+/// `GET /usage/rows` — the next page of the table, for the sentinel row.
+/// Swapped with `outerHTML` over the sentinel, so rows append in `ts DESC` order
+/// and the new sentinel takes the old one's place.
+async fn rows_fragment(
+    State(state): State<AppState>,
+    Extension(_session): Extension<AdminSession>,
+    Query(raw): Query<Filters>,
+) -> Result<Response, AdminError> {
+    let filter = raw.parse()?;
+    let (rows, has_more) = fetch_page(&state.pool, &filter).await?;
+    Ok(Html(rows_template(rows, &filter, has_more).render()?).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "usage/rows.html")]
+struct RowsTemplate {
+    rows: Vec<UsageRowView>,
+    next_href: String,
+    next_page_href: String,
+}
+
+#[derive(Template)]
+#[template(path = "usage/detail.html")]
+struct DetailTemplate {
+    row: UsageRowView,
+}
+
+/// `GET /usage/{request_id}/dialog` — one row, opened as the page's single
+/// dialog. `request_id` is `UNIQUE` (`migrations/0001_init.sql`), so this is one
+/// indexed lookup: no extra statement, no scan of the table.
+async fn row_dialog(
+    State(state): State<AppState>,
+    Extension(_session): Extension<AdminSession>,
+    Path(request_id): Path<String>,
+) -> Result<Response, AdminError> {
+    let row: Option<UsageRow> = sqlx::query_as(&format!("{SELECT_COLUMNS} WHERE request_id = ?"))
+        .bind(&request_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    // htmx does not swap a non-2xx answer, so a row that retention already
+    // deleted leaves the table and its dialog placeholder exactly as they were.
+    let row = row.ok_or_else(|| {
+        AdminError::NotFound(
+            "Request này không còn trong log (có thể đã bị xoá theo hạn lưu).".to_string(),
+        )
+    })?;
+    Ok(Html(DetailTemplate { row: row.into() }.render()?).into_response())
+}
+
+async fn list(
+    State(state): State<AppState>,
+    Extension(session): Extension<AdminSession>,
+    Query(raw): Query<Filters>,
+) -> Result<Response, AdminError> {
+    let filter = raw.parse()?;
+
+    // One statement for the whole layout's site name (the page's query budget is
+    // 3: settings, rows, key list).
+    let settings = settings::load(&state.pool).await?;
+    let base = Base::from_settings(&settings, &session, Nav::Usage, view::Flash::NONE);
+
+    // Page rows, plus the sentinel's next href. `LIMIT n+1` means "is there a
+    // next page" needs no COUNT query.
+    let (rows, has_more) = fetch_page(&state.pool, &filter).await?;
 
     let total_cost: i64 = rows
         .iter()
@@ -563,14 +703,12 @@ async fn list(
         Some(_) => format!("Sau {}", first_ts),
     };
 
-    let rows: Vec<UsageRowView> = rows.into_iter().map(UsageRowView::from).collect();
-
     // Filter dropdown: one statement, never one per row.
     let key_rows: Vec<KeyOptionRow> =
         sqlx::query_as("SELECT id, label FROM client_key ORDER BY label, id")
             .fetch_all(&state.pool)
             .await?;
-    let keys = key_rows
+    let keys: Vec<OptionView> = key_rows
         .into_iter()
         .map(|row| {
             let selected = filter.key == row.id.to_string();
@@ -578,17 +716,15 @@ async fn list(
         })
         .collect();
 
-    let has_filters = !filter.from.is_empty()
-        || !filter.to.is_empty()
-        || !filter.key.is_empty()
-        || !filter.alias.is_empty()
-        || !filter.outcome.is_empty()
-        || !filter.stream.is_empty()
-        || !filter.missing.is_empty();
+    let (filter_count, filter_summary) = filter_summary(&filter, &keys);
+    let has_filters = filter_count > 0;
+    let rows = rows_template(rows, &filter, has_more);
+    let next_href = rows.next_href.clone();
+    let next_page_href = rows.next_page_href.clone();
 
     let body = UsageTemplate {
         base,
-        rows,
+        rows: rows.rows,
         keys,
         outcomes: OUTCOMES
             .iter()
@@ -609,11 +745,13 @@ async fn list(
         from: filter.from.clone(),
         to: filter.to.clone(),
         alias: filter.alias.clone(),
-        base_limit: filter.limit_raw.clone(),
         base_query: base_query(&filter),
-        next_cursor,
+        next_href,
+        next_page_href,
         page_label,
         has_filters,
+        filter_count,
+        filter_summary,
         page_cost: view::micro_usd(total_cost),
         page_requests,
         first_ts,

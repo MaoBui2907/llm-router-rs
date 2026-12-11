@@ -1,0 +1,80 @@
+{#- One usage row as a dialog (HYP-454). Same shell as `models/dialog.html`: a
+    native `<dialog>` swapped into the page's placeholder (`#usage-row-dialog`),
+    opened by `app.js` once its content is in place (`data-open-on-swap`), never
+    via `hx-trigger="load"`.
+
+    Read-only: no form, no CSRF token, nothing to submit — so no secret can reach
+    this fragment and a closed dialog is the only state it has. Every field the
+    table shows is repeated here plus the provider, the request id and the
+    missing-usage note, which the table has no room for. -#}
+{% import "macros.html" as ui %}
+<dialog id="usage-row-dialog" class="provider-dialog modal-shell border-0 p-0"
+        aria-labelledby="usage-row-dialog-title" data-open-on-swap
+        data-close-on-backdrop>
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="usage-row-dialog-title">Chi tiết request</h2>
+        <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
+      </div>
+
+      <div class="modal-body">
+        <dl class="row g-2 mb-0 small">
+          <dt class="col-sm-4 text-body-secondary">Thời điểm</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.ts }} <span class="text-body-secondary">(UTC)</span></dd>
+
+          <dt class="col-sm-4 text-body-secondary">Request ID</dt>
+          <dd class="col-sm-8 font-monospace text-break mb-0">{{ row.request_id }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Key</dt>
+          <dd class="col-sm-8 mb-0">{{ row.key }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Alias</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.alias }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Provider</dt>
+          <dd class="col-sm-8 mb-0">{{ row.provider }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Model upstream</dt>
+          <dd class="col-sm-8 font-monospace text-break mb-0">{{ row.upstream_model }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Kết quả</dt>
+          <dd class="col-sm-8 mb-0">
+            {% call ui::badge(row.badge_variant, row.outcome) %}
+            <span class="font-monospace">HTTP {{ row.status }}</span>
+            {% if row.stream %}<span class="badge text-bg-info">SSE</span>{% endif %}
+            {% if row.missing_usage %}{% call ui::badge("warning", "thiếu usage") %}{% endif %}
+          </dd>
+
+          <dt class="col-sm-4 text-body-secondary">Prompt token</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.prompt }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Completion token</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.completion }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Cached token</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.cached }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Chi phí</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.cost }} USD</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Latency</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.latency }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">TTFT</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.ttft }}</dd>
+        </dl>
+
+        {% if row.missing_usage %}
+          <p class="small text-body-secondary mt-3 mb-0">
+            Upstream không trả <code>usage</code> cho request này: token và chi phí để trống, không phải 0.
+          </p>
+        {% endif %}
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
+      </div>
+    </div>
+  </div>
+</dialog>
