@@ -387,7 +387,6 @@ impl Run<'_> {
                     self.body,
                     self.request_id,
                     self.wants_stream,
-                    self.plane,
                     self.requested_model,
                 )
                 .await;
@@ -843,19 +842,16 @@ fn body_error_code(body: &Bytes) -> Option<String> {
 /// `none` provider, which must not carry an `Authorization` header at all
 /// (`docs/providers.md §4.1`).
 ///
-/// # The two planes differ in exactly two things
+/// # `body.model`, on both planes
 ///
-/// * **the path** — `{base_url}/chat/completions` on the LLM plane,
-///   `{base_url}/systemone` on the decision plane (`Target::endpoint_path`);
-/// * **`body.model`** — a decision body names the *router* alias, and Verathos
-///   needs its own id, so that one string value is spliced to the target's
-///   `upstream_model` ([`crate::proxy::body::with_model`], byte surgery, AC-2).
-///
-/// The LLM plane keeps sending the original bytes: rewriting `model` there would
-/// change the request an upstream sees and break the byte-identity
-/// `tests/proxy.rs` pins (proved by `tests/systemone.rs`'s LLM-plane control case).
-/// Every other byte — `state`, `questions`, `images`, unknown fields, key order —
-/// leaves this function untouched, and retries reuse the same buffer.
+/// The body names the *router* alias; an upstream needs its own id. So that one
+/// string value is spliced to the target's `upstream_model`
+/// ([`crate::proxy::body::with_model`], byte surgery, AC-2) — on the LLM plane
+/// too (HYP-452: without it the UI's alias → upstream mapping was inert and the
+/// upstream saw `"model":"ds-flash"`). An alias whose upstream id equals its own
+/// name is left byte-identical. Every other byte — `state`, `questions`, `images`,
+/// unknown fields, key order — leaves this function untouched, and retries reuse
+/// the same buffer.
 /// The value behind a `{session}` placeholder in a static header.
 ///
 /// An OpenAI-compatible client is stateless, so the only part of a request that
@@ -883,7 +879,6 @@ async fn send_once(
     body: &Bytes,
     request_id: Uuid,
     wants_stream: bool,
-    plane: Plane,
     requested_model: &str,
 ) -> Result<reqwest::Response, UpstreamFault> {
     let url = format!(
@@ -893,23 +888,21 @@ async fn send_once(
     );
 
     // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
-    let payload = match plane {
-        // The upstream model may be the same string the client sent (an alias that
-        // mirrors its upstream id); patching is then a no-op and the bytes are
-        // forwarded as-is, so this branch cannot regress a plain alias.
-        Plane::Decision if target.upstream_model != requested_model => {
-            crate::proxy::body::with_model(body, &target.upstream_model).unwrap_or_else(|| {
-                // Cannot locate a patchable `model`: send the client's bytes rather
-                // than a guessed rewrite. The upstream then answers its own error.
-                tracing::warn!(
-                    request_id = %request_id,
-                    provider = %target.provider_name,
-                    "decision body is not patchable — forwarding the client body unchanged"
-                );
-                body.clone()
-            })
-        }
-        _ => body.clone(),
+    let payload = if target.upstream_model == requested_model {
+        // An alias that mirrors its upstream id: patching would be a no-op, so the
+        // client's bytes go upstream unchanged.
+        body.clone()
+    } else {
+        // Refuse to guess: a body we cannot locate `model` in is forwarded as the
+        // client sent it, and the upstream answers its own error.
+        crate::proxy::body::with_model(body, &target.upstream_model).unwrap_or_else(|| {
+            tracing::warn!(
+                request_id = %request_id,
+                provider = %target.provider_name,
+                "body is not patchable — forwarding the client body unchanged"
+            );
+            body.clone()
+        })
     };
     let mut request = state.http.post(&url).body(payload);
     let listed = connection_listed(client_headers);

@@ -212,7 +212,7 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 4 | Đơn vị quota | **micro-USD**, kỳ `day|month` UTC, warn 80% | Bảo vệ ngân sách thật; token giữ để thống kê |
 | 5 | Giá | snapshot vào `usage_log`, giá theo `model_alias`, micro-USD/1M token | Đối soát lại được, không bị đổi giá quá khứ |
 | 6 | Cost cached | trừ `cached_tokens` khỏi `prompt_tokens` rồi cộng theo giá cached | Không tính đôi |
-| 7 | Body handling | pass-through byte-identical; chỉ **đọc** `model` + tee-parse usage | Ràng buộc cứng của project |
+| 7 | Body handling | pass-through byte-identical **trừ** giá trị `model` khi alias khác upstream id (byte surgery, `with_model`); body không patch được thì forward nguyên văn + warn | UI cho phép đặt upstream model khác alias ⇒ phải áp, nếu không mapping vô hiệu (HYP-452) |
 | 8 | Thiếu usage ở stream | NULL + `usage_source='missing'`, cost 0, có badge | Không bịa số; pass-through vẫn đúng |
 | 9 | Quota enforcement | **Admission đồng bộ**: kiểm tra + giữ `pending_micro_usd` trong 1 transaction `BEGIN IMMEDIATE` **trước** khi gọi upstream; writer batch chỉ hạ `pending` và cộng `used` | Không dựa vào batch 250 ms (nhiều request cùng lọt cửa); overshoot chỉ còn do ước lượng `est` thấp hơn `actual`, không phải hằng số 1 request |
 | 10 | Reset quota | cửa sổ lazy theo UTC, không cron | Ít bộ phận chuyển động |
