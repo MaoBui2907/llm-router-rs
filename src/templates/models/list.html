@@ -1,19 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Model alias{% endblock %}
 {% block content %}
-<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
-  <div>
-    <p class="text-uppercase small text-body-secondary mb-1">Định tuyến model</p>
-    <h1 class="h3 mb-1">Model alias</h1>
-    <p class="text-body-secondary mb-0">
-      Tên client gửi trong <code>model</code> → danh sách target theo thứ tự ưu tiên.
-      Giá và context lấy theo target đang phục vụ (target nhỏ nhất còn sống).
-    </p>
-  </div>
-  <div class="d-flex gap-2 flex-shrink-0">
-    <a class="btn btn-primary btn-sm" href="/models/new">Thêm alias</a>
-  </div>
+<div class="d-flex align-items-center justify-content-between gap-3 mb-3">
+  <h1 class="h3 mb-0">Model alias</h1>
+  {#- HYP-447: "Thêm alias" opens the dialog in place — no navigation, no page
+      load. The fragment replaces the placeholder below (`outerHTML`), and
+      `app.js` opens it once its content is in place (`data-open-on-swap`). -#}
+  <button class="btn btn-primary btn-sm" type="button"
+          hx-get="/models/new/dialog" hx-target="#alias-dialog" hx-swap="outerHTML"
+          hx-push-url="false" data-focus-id="models-add-alias">Thêm alias</button>
 </div>
 
 {% include "models/table.html" %}
+
+<dialog id="alias-dialog" class="provider-dialog modal-shell border-0 p-0"
+        aria-labelledby="alias-dialog-title"></dialog>
 {% endblock %}

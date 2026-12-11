@@ -2,19 +2,9 @@
 {%- import "macros.html" as ui -%}
 {% block title %}{% if is_new %}Thêm alias{% else %}Sửa alias{% endif %}{% endblock %}
 {% block content %}
-<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
-  <div>
-    <p class="text-uppercase small text-body-secondary mb-1">Model alias{% if is_new %} · mới{% else %} · {{ alias }}{% endif %}</p>
-    <h1 class="h3 mb-1">{% if is_new %}Thêm model alias{% else %}Sửa model alias{% endif %}</h1>
-    <p class="text-body-secondary mb-0">
-      Alias là chuỗi client gửi trong <code>model</code>. Nó trỏ tới một <strong>danh sách target
-      theo thứ tự</strong> — mỗi target là một cặp provider + model upstream với giá riêng.
-      Giá theo micro-USD trên 1 triệu token; 1 USD = 1.000.000 micro-USD.
-    </p>
-  </div>
-  <div class="d-flex gap-2 flex-shrink-0">
-    <a class="btn btn-outline-secondary btn-sm" href="/models">Quay lại danh sách</a>
-  </div>
+<div class="d-flex align-items-center justify-content-between gap-3 mb-3">
+  <h1 class="h3 mb-0">{% if is_new %}Model alias mới{% else %}Sửa alias <span class="font-monospace">{{ alias }}</span>{% endif %}</h1>
+  <a class="btn btn-outline-secondary btn-sm" href="/models">Quay lại</a>
 </div>
 
 {% if !error.is_empty() %}
@@ -44,7 +34,6 @@
         <label class="form-label" for="alias">Alias (client gửi) <span class="text-danger" aria-hidden="true">*</span></label>
         <input class="form-control" id="alias" name="alias" type="text" value="{{ alias }}" required maxlength="120"
                placeholder="ds-flash" autocomplete="off">
-        <div class="form-text">Không khoảng trắng. Nhiều alias có thể trỏ cùng một model upstream.</div>
       </div>
 
       <div class="mb-3">
@@ -59,8 +48,6 @@
                  {% if plane == "decision" %}checked{% endif %}>
           <label class="form-check-label" for="plane_decision"><code>decision</code> — <code>POST /v1/systemone</code> (System One)</label>
         </div>
-        <div class="form-text">Provider của target phải phục vụ đúng mặt phẳng này — danh sách provider bên
-          dưới lọc theo mặt phẳng đang chọn, và form vẫn trả lỗi nếu client gửi lệch.</div>
       </div>
 
       <div class="row g-3">
@@ -76,14 +63,12 @@
                    {% if target_strategy == "round_robin" %}checked{% endif %}>
             <label class="form-check-label" for="target_strategy_rr"><code>round_robin</code> — xoay vòng theo thứ tự dưới đây</label>
           </div>
-          <div class="form-text">Thứ tự target là thứ tự thử. <code>round_robin</code> vẫn giữ thứ tự này.</div>
         </div>
         <div class="col-md-6">
           <label class="form-label" for="sticky_limit">Sticky limit</label>
           <input class="form-control" id="sticky_limit" name="sticky_limit" type="number" min="1" max="100"
                  value="{{ sticky_limit }}" autocomplete="off">
-          <div class="form-text">Chỉ dùng cho <code>round_robin</code>: số request liên tiếp một target được
-            phục vụ trước khi nhảy sang target khác. 1–100, mặc định 1.</div>
+          <div class="form-text">Chỉ dùng cho <code>round_robin</code>: 1–100, mặc định 1.</div>
         </div>
       </div>
     </div>
@@ -125,8 +110,8 @@
             {% endfor %}
           </select>
           <div class="form-text">
-            Chỉ chọn được model đã active của provider đang chọn — bật model ở dialog
-            <strong>Models</strong> trong <a href="/providers">cấu hình provider</a> trước.
+            Chỉ model đã active của provider đang chọn — bật ở
+            <a href="/providers">cấu hình provider</a>.
           </div>
         </div>
       </div>
@@ -140,25 +125,24 @@
         <div class="col-md-4">
           <label class="form-label" for="price_in">Input (uncached) <span class="text-danger" aria-hidden="true">*</span></label>
           <input class="form-control" id="price_in" name="price_in" type="number" min="0" step="1" value="{{ price_in }}" required>
-          <div class="form-text">≈ {{ self.price_in_usd() }} · Ví dụ DeepSeek: <code>200000</code> = 0,20 USD / 1M.</div>
+          <div class="form-text">≈ {{ self.price_in_usd() }}</div>
         </div>
         <div class="col-md-4">
           <label class="form-label" for="price_cached_in">Input cached <span class="text-body-secondary">(tuỳ chọn)</span></label>
           <input class="form-control" id="price_cached_in" name="price_cached_in" type="number" min="0" step="1"
                  value="{{ price_cached_in }}">
-          <div class="form-text">≈ {{ self.price_cached_usd() }} · Để trống = theo giá input. <code>0</code> = cached miễn phí.</div>
+          <div class="form-text">≈ {{ self.price_cached_usd() }} · trống = theo giá input</div>
         </div>
         <div class="col-md-4">
           <label class="form-label" for="price_out">Output <span class="text-danger" aria-hidden="true">*</span></label>
           <input class="form-control" id="price_out" name="price_out" type="number" min="0" step="1" value="{{ price_out }}" required>
-          <div class="form-text">≈ {{ self.price_out_usd() }} · Tối đa <code>1.000.000.000</code>.</div>
+          <div class="form-text">≈ {{ self.price_out_usd() }} · tối đa <code>1.000.000.000</code></div>
         </div>
       </div>
       <div>
         <label class="form-label" for="context_window">Context window <span class="text-body-secondary">(tuỳ chọn)</span></label>
         <input class="form-control" id="context_window" name="context_window" type="number" min="0"
                value="{{ context_window }}" placeholder="65536">
-        <div class="form-text">Chỉ để hiển thị và trả trong <code>/v1/models</code>; không dùng để chặn.</div>
       </div>
     </div>
   </div>
@@ -168,50 +152,6 @@
     <a class="btn btn-outline-secondary" href="/models">Huỷ</a>
   </div>
 </form>
-
-{#- HYP-414 D1: the plane radio changes which providers can serve this alias and
-    the browser never submits in between, so the provider select is filtered here
-    from `data-capability`. -#}
-<script>
-  (function () {
-    var form = document.querySelector('form[data-plane-form]');
-    if (!form) { return; }
-
-    function apply(plane) {
-      var selects = form.querySelectorAll('select[name="provider_id"]');
-      for (var i = 0; i < selects.length; i++) {
-        var select = selects[i];
-        var j;
-        for (j = 0; j < select.options.length; j++) {
-          var option = select.options[j];
-          var capability = option.getAttribute('data-capability') || '';
-          var serves = capability === plane || capability === 'llm+decision';
-          option.disabled = !serves;
-          option.textContent = (option.getAttribute('data-label') || '') +
-            (serves ? '' : ' (khác mặt phẳng)');
-        }
-        if (select.selectedIndex < 0 || select.options[select.selectedIndex].disabled) {
-          for (j = 0; j < select.options.length; j++) {
-            if (!select.options[j].disabled) {
-              select.selectedIndex = j;
-              break;
-            }
-          }
-        }
-        // The model dropdown of the same form is filtered by this provider, so the
-        // select has to announce its new value: assigning it fires no event.
-        select.dispatchEvent(new Event('change'));
-      }
-    }
-
-    var radios = form.querySelectorAll('input[name="plane"]');
-    for (var i = 0; i < radios.length; i++) {
-      radios[i].addEventListener('change', function () {
-        if (this.checked) { apply(this.value); }
-      });
-    }
-  })();
-</script>
 
 {% else %}
 {#- Edit: settings card, then the target list. Settings and targets are separate
@@ -458,40 +398,4 @@
   </div>
 </div>
 {% endif %}
-{#- HYP-429/T3: the model dropdown of every target form (create, per row, add) only
-    offers the active models of the provider selected in **that same form**. Options
-    of other providers are disabled and hidden, and a selection that no longer
-    belongs to the chosen provider is cleared rather than guessed — the server
-    refuses a model that is not active, so an empty field is the honest state. -#}
-<script>
-  (function () {
-    function sync(form) {
-      var provider = form.querySelector('select[name="provider_id"]');
-      var model = form.querySelector('select[data-model-select]');
-      if (!provider || !model) { return; }
-      var owner = provider.value;
-      var selected = model.value;
-      var kept = selected === '';
-      for (var i = 0; i < model.options.length; i++) {
-        var option = model.options[i];
-        var provider_id = option.getAttribute('data-provider');
-        var usable = !provider_id || provider_id === owner;
-        option.disabled = !usable;
-        option.hidden = !usable;
-        if (usable && !kept && option.value === selected) { kept = true; }
-      }
-      if (!kept) { model.value = ''; }
-    }
-
-    var forms = document.querySelectorAll('form');
-    for (var i = 0; i < forms.length; i++) {
-      if (!forms[i].querySelector('select[data-model-select]')) { continue; }
-      (function (form) {
-        var provider = form.querySelector('select[name="provider_id"]');
-        if (provider) { provider.addEventListener('change', function () { sync(form); }); }
-        sync(form);
-      })(forms[i]);
-    }
-  })();
-</script>
 {% endblock %}
