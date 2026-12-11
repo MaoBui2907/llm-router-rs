@@ -1359,3 +1359,73 @@ async fn enabling_the_opencode_go_card_creates_a_bearer_row_with_a_sealed_key() 
         "an enabled card no longer says unconfigured: {card}"
     );
 }
+
+/// HYP-458 AC-1: the upstream address is printed in exactly one place — the
+/// provider dialog. The grid card and the dashboard table no longer repeat it.
+#[tokio::test]
+async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
+    const ADDRESS: &str = "https://quiet-upstream.example/v1";
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = harness
+        .create_provider(&mut browser, "quiet-gw", ADDRESS, "sk-quiet-FIXTURE-1a2b")
+        .await;
+
+    let grid = browser.get("/providers").await;
+    assert_eq!(grid.status, 200, "{}", grid.body);
+    assert!(
+        !grid.body.contains(ADDRESS),
+        "the card no longer prints base_url"
+    );
+
+    let dashboard = browser.get("/").await;
+    assert_eq!(dashboard.status, 200, "{}", dashboard.body);
+    assert!(
+        !dashboard.body.contains(ADDRESS),
+        "the dashboard table no longer prints base_url"
+    );
+    assert!(
+        !dashboard.body.contains("Base URL"),
+        "and its column is gone with the cell"
+    );
+
+    let dialog = browser.get(&format!("/providers/dialog?id={id}")).await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains(ADDRESS),
+        "the dialog is where the admin still checks the address: {}",
+        dialog.body
+    );
+}
+
+/// HYP-458 AC-2: the model-panel hint names the catalogue URL, not
+/// `{chat base_url}/models` — for `opencode-go` those differ.
+#[tokio::test]
+async fn the_model_panel_hint_names_the_real_catalogue_url() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/opencode-go/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM provider WHERE name = 'opencode-go'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("https://opencode.ai/inference/go/v1/models"),
+        "the hint names the preset's catalogue URL: {}",
+        page.body
+    );
+    assert!(
+        !page
+            .body
+            .contains("https://opencode.ai/inference/go/openai/v1/models"),
+        "and never the chat base_url with /models glued on"
+    );
+}

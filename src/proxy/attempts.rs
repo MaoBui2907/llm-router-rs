@@ -88,18 +88,6 @@ pub(crate) struct Alias {
     pub(crate) archived: bool,
     pub(crate) target_strategy: String,
     pub(crate) sticky_limit: i64,
-    /// `model_alias.plane` (`0005`). Read back so the attempt loop patches the body
-    /// and picks the upstream path from the stored plane, never from the route.
-    pub(crate) plane: String,
-}
-
-impl Alias {
-    pub(crate) fn plane(&self) -> Plane {
-        match self.plane.as_str() {
-            "decision" => Plane::Decision,
-            _ => Plane::Llm,
-        }
-    }
 }
 
 /// Resolve `body.model` to a live alias row **on the requested plane**.
@@ -125,7 +113,7 @@ pub(crate) async fn resolve_alias(
     sqlx::query_as(
         "SELECT a.id, a.alias, a.enabled AS enabled, \
                 (a.archived_at IS NOT NULL) AS archived, \
-                a.target_strategy, a.sticky_limit, a.plane \
+                a.target_strategy, a.sticky_limit \
            FROM model_alias a \
           WHERE a.alias = ?1 AND a.plane = ?2 AND a.archived_at IS NULL",
     )
@@ -224,11 +212,8 @@ struct Run<'a> {
     request_id: Uuid,
     wants_stream: bool,
     started: Instant,
-    /// The plane the alias belongs to. Decides the upstream path
-    /// (`/chat/completions` vs `/systemone`) and whether `body.model` is patched.
-    plane: Plane,
-    /// The alias name the client asked for — the one value a decision body may
-    /// change, and only to the target's `upstream_model`.
+    /// The alias name the client asked for — the one value a body may change, and
+    /// only to the target's `upstream_model`.
     requested_model: &'a str,
 }
 
@@ -264,7 +249,6 @@ pub(crate) async fn run(
         request_id,
         wants_stream,
         started,
-        plane: alias.plane(),
         requested_model,
     };
     run.execute().await
@@ -390,7 +374,6 @@ impl Run<'_> {
                     self.body,
                     self.request_id,
                     self.wants_stream,
-                    self.plane,
                     self.requested_model,
                 )
                 .await;
@@ -850,19 +833,16 @@ fn body_error_code(body: &Bytes) -> Option<String> {
 /// `none` provider, which must not carry an `Authorization` header at all
 /// (`docs/providers.md §4.1`).
 ///
-/// # The two planes differ in exactly two things
+/// # `body.model`, on both planes
 ///
-/// * **the path** — `{base_url}/chat/completions` on the LLM plane,
-///   `{base_url}/systemone` on the decision plane (`Target::endpoint_path`);
-/// * **`body.model`** — a decision body names the *router* alias, and Verathos
-///   needs its own id, so that one string value is spliced to the target's
-///   `upstream_model` ([`crate::proxy::body::with_model`], byte surgery, AC-2).
-///
-/// The LLM plane keeps sending the original bytes: rewriting `model` there would
-/// change the request an upstream sees and break the byte-identity
-/// `tests/proxy.rs` pins (proved by `tests/systemone.rs`'s LLM-plane control case).
-/// Every other byte — `state`, `questions`, `images`, unknown fields, key order —
-/// leaves this function untouched, and retries reuse the same buffer.
+/// The body names the *router* alias; an upstream needs its own id. So that one
+/// string value is spliced to the target's `upstream_model`
+/// ([`crate::proxy::body::with_model`], byte surgery, AC-2) — on the LLM plane
+/// too (HYP-452: without it the UI's alias → upstream mapping was inert and the
+/// upstream saw `"model":"ds-flash"`). An alias whose upstream id equals its own
+/// name is left byte-identical. Every other byte — `state`, `questions`, `images`,
+/// unknown fields, key order — leaves this function untouched, and retries reuse
+/// the same buffer.
 /// The value behind a `{session}` placeholder in a static header.
 ///
 /// An OpenAI-compatible client is stateless, so the only part of a request that
@@ -890,7 +870,6 @@ async fn send_once(
     body: &Bytes,
     request_id: Uuid,
     wants_stream: bool,
-    plane: Plane,
     requested_model: &str,
 ) -> Result<reqwest::Response, UpstreamFault> {
     let url = format!(
@@ -900,23 +879,21 @@ async fn send_once(
     );
 
     // `Bytes` clones are refcount bumps, so a retry re-sends the same buffer.
-    let payload = match plane {
-        // The upstream model may be the same string the client sent (an alias that
-        // mirrors its upstream id); patching is then a no-op and the bytes are
-        // forwarded as-is, so this branch cannot regress a plain alias.
-        Plane::Decision if target.upstream_model != requested_model => {
-            crate::proxy::body::with_model(body, &target.upstream_model).unwrap_or_else(|| {
-                // Cannot locate a patchable `model`: send the client's bytes rather
-                // than a guessed rewrite. The upstream then answers its own error.
-                tracing::warn!(
-                    request_id = %request_id,
-                    provider = %target.provider_name,
-                    "decision body is not patchable — forwarding the client body unchanged"
-                );
-                body.clone()
-            })
-        }
-        _ => body.clone(),
+    let payload = if target.upstream_model == requested_model {
+        // An alias that mirrors its upstream id: patching would be a no-op, so the
+        // client's bytes go upstream unchanged.
+        body.clone()
+    } else {
+        // Refuse to guess: a body we cannot locate `model` in is forwarded as the
+        // client sent it, and the upstream answers its own error.
+        crate::proxy::body::with_model(body, &target.upstream_model).unwrap_or_else(|| {
+            tracing::warn!(
+                request_id = %request_id,
+                provider = %target.provider_name,
+                "body is not patchable — forwarding the client body unchanged"
+            );
+            body.clone()
+        })
     };
     let mut request = state.http.post(&url).body(payload);
     let listed = connection_listed(client_headers);
