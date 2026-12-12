@@ -95,7 +95,7 @@
           {#- One anchor does both jobs: without JavaScript it is the full
               configuration page, with htmx it fetches the dialog fragment into
               the page's single modal (`#provider-dialog-body`). -#}
-          <a class="btn btn-sm btn-primary" href="{{ card.fallback_url }}"
+          <a class="btn btn-sm btn-dark" href="{{ card.fallback_url }}"
              hx-get="{{ card.dialog_url }}" hx-target="#provider-dialog-body" hx-swap="innerHTML"
              hx-push-url="false" data-open-dialog="{{ card.slug }}"
              data-focus-id="open-{{ card.slug }}">Cấu hình</a>

@@ -7,11 +7,11 @@
    Hard rule (docs/ui-v2.md §3): the only blocks here are `:root` token blocks.
    No layout, no component, no override flag. Every visual rule lives in
    Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
-   instead of a promise. **Một ngoại lệ duy nhất** (`dialog.provider-dialog`,
-   HYP-444) được ghi tên trong `scripts/ci/ui-gate.mjs`: native `<dialog>` có
-   padding/border của UA và không có rule width nào, nên nội dung bên trong
-   không có khoảng cách ngoài và nở theo bảng. Ngoại lệ này mở rộng thêm thì phải
-   sửa gate — không lách bằng selector khác.
+   instead of a promise. Ngoại lệ **có tên** trong `scripts/ci/ui-gate.mjs`: 3
+   block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
+   của UA và không có rule width nào) và 3 block form (HYP-453 — focus ring /
+   checked của Bootstrap là literal `#86b7fe`/`#0d6efd`, không token nào với
+   tới). Thêm selector thứ năm thì phải sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -21,6 +21,17 @@
   --bs-secondary-color: #55606b;    /*  6.2:1 on canvas (was 2.96:1) */
   --bs-tertiary-bg: #eef1f4;        /* table head / inset / hovered row */
   --bs-border-color: #ccd3db;       /* 1px control boundary: 3.1:1 (WCAG 1.4.11) */
+  /* HYP-453: `--bs-border-color-translucent` is the *source* token Bootstrap's
+     card / modal / toast / popover frames read; each of those components also
+     re-declares its own `--bs-*-border-color` on itself, so a `:root` override
+     of `--bs-card-border-color` can never win — the cascade stops at the
+     component. Left at Bootstrap's rgba(0, 0, 0, .175) the dialogs and cards
+     carried a darker second hairline beside the tables' #ccd3db. Same reason
+     `--bs-modal-border-radius`/`-width` below point at `--bs-border-radius`
+     and `--bs-border-width`: dialogs had 8px against every card's 6px, and no
+     frame at all (`--bs-modal-border-width` is published on `.modal`, which
+     our native `<dialog>` shells do not have). */
+  --bs-border-color-translucent: var(--bs-border-color);
   --bs-border-radius: .375rem;
   --bs-border-radius-sm: .25rem;
   --bs-border-radius-lg: .5rem;
@@ -48,14 +59,15 @@
   --bs-info-border-subtle: #b5c6e4;
 
   /* ---- components ----------------------------------------------------- */
-  --bs-card-border-color: var(--bs-border-color);
   --bs-card-cap-bg: transparent;
   --bs-card-spacer-x: 1.25rem;
   --bs-card-spacer-y: 1rem;
   --bs-modal-bg: #fff;
+  --bs-modal-border-color: var(--bs-border-color);
   --bs-modal-header-border-color: var(--bs-border-color);
   --bs-modal-footer-border-color: var(--bs-border-color);
-  --bs-modal-border-radius: .5rem;
+  --bs-modal-border-radius: var(--bs-border-radius);
+  --bs-modal-border-width: var(--bs-border-width);
   --bs-modal-width: 62rem;
   /* Bootstrap publishes the whole --bs-modal-* family on `.modal`. Our two
      dialog shells are native <dialog class="provider-dialog"> with no `.modal`
@@ -68,7 +80,9 @@
   --bs-modal-header-padding-y: 1rem;
   --bs-modal-header-padding: 1rem 1rem;
   --bs-modal-footer-gap: .5rem;
-  --bs-modal-inner-border-radius: .5rem;
+  --bs-modal-inner-border-radius: calc(
+    var(--bs-border-radius) - var(--bs-border-width)
+  );
   --bs-modal-header-border-width: var(--bs-border-width);
   --bs-modal-footer-border-width: var(--bs-border-width);
   --bs-table-border-color: var(--bs-border-color);
@@ -89,7 +103,13 @@
     Menlo, Consolas, "Liberation Mono", monospace;
   --bs-code-color: #43404f;
 
-  /* ---- ours (utilities shipped by Bootstrap that take a var) ----------- */
+  /* ---- ours ------------------------------------------------------------ */
+  /* Bootstrap compiles button colours as literals (`.btn-primary` → #0d6efd) and
+     re-declares badge/table/progress/navbar vars on the component itself, so the
+     `--bs-progress-*`/`--bs-table-striped-bg`/`--bs-navbar-*`/badge tokens
+     below are inert. Actions are monochrome through `btn-dark` markup
+     (docs/ui-v2.md §4). Form-control literals are reached by the three named
+     selectors at the end of this file — HYP-453. */
   --lr-rule: var(--bs-border-color);
   --lr-mask: "••••";
 }
@@ -126,4 +146,30 @@ dialog.provider-dialog.modal-shell {
 dialog.provider-dialog > .modal-dialog {
   max-width: none;
   margin: 0;
+}
+
+/* ==========================================================================
+   Form controls (HYP-453) — four more named selectors the gate allows.
+
+   Bootstrap compiles the focus ring and the checked state as literals
+   (`border-color:#86b7fe`, `box-shadow:…rgba(13,110,253,.25)`,
+   `background-color:#0d6efd`), so no `:root` token reaches them and every
+   focused control kept the blue ring — the last Bootstrap-default leftover the
+   operator could see. Each block reads only `--bs-primary` /
+   `--bs-focus-ring-*`: no literal colour, no override flag, no fifth selector.
+   ========================================================================== */
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
+}
+
+.form-check-input:checked {
+  background-color: var(--bs-primary);
+  border-color: var(--bs-primary);
+}
+
+.form-check-input:focus {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
 }
