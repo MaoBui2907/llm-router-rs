@@ -9,9 +9,10 @@
    Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
    instead of a promise. Ngoại lệ **có tên** trong `scripts/ci/ui-gate.mjs`: 3
    block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
-   của UA và không có rule width nào) và 3 block form (HYP-453 — focus ring /
+   của UA và không có rule width nào), 3 block form (HYP-453 — focus ring /
    checked của Bootstrap là literal `#86b7fe`/`#0d6efd`, không token nào với
-   tới). Thêm selector thứ năm thì phải sửa gate — không lách bằng selector khác.
+   tới) và 1 block `table[data-usage-table]` (HYP-454). Thêm selector nữa thì
+   phải sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -172,4 +173,12 @@ dialog.provider-dialog > .modal-dialog {
 .form-check-input:focus {
   border-color: var(--bs-primary);
   box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
+}
+
+/* `table[data-usage-table]` (HYP-454, named in the gate): the `/usage` log table
+   opts out of scroll anchoring. Its lazy-load sentinel is re-inserted by the
+   swap, so with anchoring on `revealed` re-fires by itself and one scroll loads
+   the whole history (28 requests / 1400 rows, 250 ms latency). */
+table[data-usage-table] {
+  overflow-anchor: none;
 }
