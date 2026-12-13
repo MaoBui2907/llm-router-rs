@@ -51,8 +51,10 @@ export const THEME_CSS_LINE_BUDGET = 185;
  * HYP-453: Bootstrap compiles the form focus ring and the checked state as
  * literals (`#86b7fe`, `rgba(13,110,253,.25)`, `#0d6efd`), so no `:root` token
  * reaches them. These four blocks read tokens only — the fourth is the
- * checkbox/radio focus ring, which `:checked` alone did not cover. A fifth is
- * not allowed.
+ * checkbox/radio focus ring, which `:checked` alone did not cover.
+ * HYP-454: `table[data-usage-table]` opts the `/usage` log table out of scroll
+ * anchoring, without which the lazy-load sentinel re-fires by itself and one
+ * scroll loads the whole history. A new selector needs a new decision.
  */
 export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   'dialog.provider-dialog',
@@ -62,6 +64,7 @@ export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   '.form-select:focus',
   '.form-check-input:checked',
   '.form-check-input:focus',
+  'table[data-usage-table]',
 ]);
 
 /** The four vendored runtime files, relative to the repo root. */
