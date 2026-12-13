@@ -618,7 +618,7 @@ mod tests {
                 billing.cost_micro_usd,
                 None,
                 "body: {:?}",
-                str::from_utf8(body)
+                std::str::from_utf8(body)
             );
         }
     }
