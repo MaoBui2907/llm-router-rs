@@ -37,7 +37,7 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::cost::{Prices, TokenUsage, MAX_TOKENS_PER_FIELD};
+use crate::cost::{Prices, TokenUsage, UpstreamBilling, MAX_TOKENS_PER_FIELD};
 
 /// Channel depth (`docs/schema.md §7.3`): a burst larger than this is written
 /// inline instead of being dropped.
@@ -114,6 +114,11 @@ pub struct UsageRecord {
     /// Prices snapshot: a later price edit must not rewrite this row's cost.
     pub prices: Option<Prices>,
     pub cost_micro_usd: i64,
+    /// What the **upstream itself** reported for this request (HYP-464,
+    /// `migrations/0007_usage_upstream_cost.sql`). All-`None` when it reported
+    /// nothing — never a zero-filled guess, and never added to
+    /// [`UsageRecord::cost_micro_usd`].
+    pub upstream: UpstreamBilling,
     pub latency_ms: i64,
     /// Only a stream can report this; `None` otherwise (`docs/schema.md §7`).
     pub ttft_ms: Option<i64>,
@@ -324,8 +329,10 @@ async fn insert(conn: &mut sqlx::SqliteConnection, row: &UsageRecord) -> Result<
              cost_micro_usd, latency_ms, ttft_ms, usage_source, error_code,
              upstream_request_id, created_at,
              model_alias_target_id, provider_key_id, provider_key_hint,
-             attempt_count, attempt_trail
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             attempt_count, attempt_trail,
+             upstream_cost_micro_usd, upstream_list_cost_micro_usd,
+             upstream_allowance_micro_usd, upstream_billing_source
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&row.request_id)
     .bind(row.ts)
@@ -358,9 +365,19 @@ async fn insert(conn: &mut sqlx::SqliteConnection, row: &UsageRecord) -> Result<
     .bind(row.provider_key_hint.as_deref())
     .bind(row.attempt_count.clamp(1, 20))
     .bind(row.attempt_trail.as_deref())
+    .bind(row.upstream.cost_micro_usd.map(non_negative))
+    .bind(row.upstream.list_cost_micro_usd.map(non_negative))
+    .bind(row.upstream.allowance_micro_usd.map(non_negative))
+    .bind(row.upstream.billing_source.as_deref())
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// The DDL rejects a negative micro-USD charge (U2); the parser already refuses
+/// one, so this is defence in depth against a skipped row.
+fn non_negative(value: i64) -> i64 {
+    value.max(0)
 }
 
 /// The DDL caps every token column at `1e8` (and `total_tokens` at `2e8`); a
@@ -399,6 +416,7 @@ mod tests {
             }),
             prices: Some(Prices::new(200_000, None, 800_000)),
             cost_micro_usd: cost,
+            upstream: UpstreamBilling::default(),
             latency_ms: 42,
             ttft_ms: None,
             error_code: None,

@@ -120,7 +120,9 @@
           <th scope="col" class="text-end">Prompt<span class="d-block small text-body-secondary">token</span></th>
           <th scope="col" class="text-end">Completion<span class="d-block small text-body-secondary">token</span></th>
           <th scope="col" class="text-end">Cached<span class="d-block small text-body-secondary">token</span></th>
-          <th scope="col" class="text-end">Chi phí<span class="d-block small text-body-secondary">USD</span></th>
+          <th scope="col" class="text-end">Chi phí<span class="d-block small text-body-secondary">USD (giá alias)</span></th>
+          <th scope="col" class="text-end">Cost upstream<span class="d-block small text-body-secondary">USD (upstream báo)</span></th>
+          <th scope="col" class="text-end">Hạn mức<span class="d-block small text-body-secondary">USD request này</span></th>
           <th scope="col">Kết quả</th>
           <th scope="col" class="text-end">Latency</th>
           <th scope="col" class="text-end">TTFT</th>
@@ -137,6 +139,20 @@
           <td class="text-end font-monospace">{{ r.completion }}</td>
           <td class="text-end font-monospace">{{ r.cached }}</td>
           <td class="text-end font-monospace">{{ r.cost }}</td>
+          <td class="text-end font-monospace">
+            {% if !r.upstream_cost.is_empty() %}
+              {{ r.upstream_cost }}{% if !r.upstream_note.is_empty() %}<span class="d-block small text-body-secondary">{{ r.upstream_note }}</span>{% endif %}
+            {% else %}
+              <span class="text-body-secondary" title="Upstream không báo cost cho request này — để trống, không phải 0">—</span>
+            {% endif %}
+          </td>
+          <td class="text-end font-monospace">
+            {% if !r.upstream_allowance.is_empty() %}
+              {{ r.upstream_allowance }}
+            {% else %}
+              <span class="text-body-secondary" title="Upstream không báo hạn mức cho request này — để trống, không phải 0">—</span>
+            {% endif %}
+          </td>
           <td>
             <span class="font-monospace">{{ r.status }}</span>
             {% if r.outcome_class == "danger" %}
@@ -172,7 +188,14 @@
   {% endif %}
 </div>
 <p class="small text-body-secondary mt-2 mb-0">
-  Chi phí tính bằng micro-USD đã chốt lúc request (1 USD = 1.000.000 micro-USD), đúng cột <code>cost_micro_usd</code>.
+  <strong>Chi phí</strong> là giá alias × token đã chốt lúc request (1 USD = 1.000.000 micro-USD), đúng cột
+  <code>cost_micro_usd</code> — đây là số quota nội bộ dùng để chặn.
+  <strong>Cost upstream</strong> và <strong>Hạn mức</strong> là số chính upstream báo cho request đó
+  (<code>usage.cost</code>, <code>opencode.allowance</code>): dòng thứ hai của ô cost là giá list
+  (<code>opencode.list_cost</code>) và nguồn billing (<code>opencode.billing_source</code>).
+  Hai cột này để <span class="font-monospace">—</span> khi upstream không báo — không hiện 0 giả.
+  "Hạn mức" là USD request này ăn vào hạn mức tháng của gói; <em>không</em> quy ra % vì router không biết
+  hạn mức tháng của từng model.
   "Thiếu usage" nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.
 </p>
 {% endif %}

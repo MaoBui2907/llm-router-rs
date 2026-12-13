@@ -41,7 +41,7 @@ use axum::http::StatusCode;
 use futures_core::Stream;
 use tokio::sync::oneshot;
 
-use crate::cost::{self, Prices, TokenUsage};
+use crate::cost::{self, Prices, TokenUsage, UpstreamBilling};
 use crate::proxy::usage::{Outcome, UsageRecord};
 use crate::quota::{self, Reservation};
 use crate::state::AppState;
@@ -67,6 +67,10 @@ pub struct SseUsageTee {
     /// Set after an over-long line: skip its remainder up to the next newline.
     skipping: bool,
     usage: Option<TokenUsage>,
+    /// What the upstream said it billed (HYP-464). Last non-empty block wins: a
+    /// `usage` event that carries only token counters is not evidence that an
+    /// earlier event's cost was wrong.
+    billing: UpstreamBilling,
 }
 
 impl SseUsageTee {
@@ -85,6 +89,11 @@ impl SseUsageTee {
     /// The `usage` the upstream reported, if any event carried one.
     pub fn usage(&self) -> Option<TokenUsage> {
         self.usage
+    }
+
+    /// The billing block the upstream reported, empty when it reported none.
+    pub fn billing(&self) -> &UpstreamBilling {
+        &self.billing
     }
 
     fn push_segment(&mut self, segment: &[u8]) {
@@ -107,13 +116,13 @@ impl SseUsageTee {
         }
         // `usage` and `line` are separate fields, so this borrows two disjoint
         // halves of `self` — no clone of the line buffer.
-        parse_line(&mut self.usage, &self.line);
+        parse_line(&mut self.usage, &mut self.billing, &self.line);
         self.line.clear();
     }
 }
 
 /// Interpret one SSE line. Only `data: {json}` can carry usage.
-fn parse_line(usage: &mut Option<TokenUsage>, line: &[u8]) {
+fn parse_line(usage: &mut Option<TokenUsage>, billing: &mut UpstreamBilling, line: &[u8]) {
     let Some(payload) = line.strip_prefix(b"data:") else {
         return;
     };
@@ -128,6 +137,10 @@ fn parse_line(usage: &mut Option<TokenUsage>, line: &[u8]) {
     // the final event, and a provider that repeats it must not be double-charged.
     if let Some(tokens) = cost::tokens_from_usage(&value) {
         *usage = Some(tokens);
+    }
+    let reported = cost::billing_from_usage(&value);
+    if !reported.is_empty() {
+        *billing = reported;
     }
 }
 
@@ -147,14 +160,17 @@ enum StreamEnd {
     Completed {
         ttft_ms: Option<i64>,
         usage: Option<TokenUsage>,
+        billing: UpstreamBilling,
     },
     UpstreamFailed {
         ttft_ms: Option<i64>,
         usage: Option<TokenUsage>,
+        billing: UpstreamBilling,
     },
     ClientClosed {
         ttft_ms: Option<i64>,
         usage: Option<TokenUsage>,
+        billing: UpstreamBilling,
     },
 }
 
@@ -225,8 +241,12 @@ impl SsePassThrough {
         }
     }
 
-    fn snapshot(&self) -> (Option<i64>, Option<TokenUsage>) {
-        (self.ttft_ms, self.tee.usage())
+    fn snapshot(&self) -> (Option<i64>, Option<TokenUsage>, UpstreamBilling) {
+        (
+            self.ttft_ms,
+            self.tee.usage(),
+            self.tee.billing().clone(),
+        )
     }
 }
 
@@ -247,15 +267,23 @@ impl Stream for SsePassThrough {
                 Poll::Ready(Some(Ok(chunk)))
             }
             Poll::Ready(Some(Err(error))) => {
-                let (ttft_ms, usage) = this.snapshot();
-                this.send(StreamEnd::UpstreamFailed { ttft_ms, usage });
+                let (ttft_ms, usage, billing) = this.snapshot();
+                this.send(StreamEnd::UpstreamFailed {
+                    ttft_ms,
+                    usage,
+                    billing,
+                });
                 // Cut the connection rather than ending the body cleanly: a clean
                 // end would tell an SSE client the answer is complete.
                 Poll::Ready(Some(Err(axum::Error::new(error))))
             }
             Poll::Ready(None) => {
-                let (ttft_ms, usage) = this.snapshot();
-                this.send(StreamEnd::Completed { ttft_ms, usage });
+                let (ttft_ms, usage, billing) = this.snapshot();
+                this.send(StreamEnd::Completed {
+                    ttft_ms,
+                    usage,
+                    billing,
+                });
                 Poll::Ready(None)
             }
         }
@@ -267,8 +295,12 @@ impl Drop for SsePassThrough {
         if self.signal.is_none() {
             return;
         }
-        let (ttft_ms, usage) = self.snapshot();
-        self.send(StreamEnd::ClientClosed { ttft_ms, usage });
+        let (ttft_ms, usage, billing) = self.snapshot();
+        self.send(StreamEnd::ClientClosed {
+            ttft_ms,
+            usage,
+            billing,
+        });
         tracing::debug!("client closed the SSE connection before the upstream finished");
     }
 }
@@ -286,18 +318,32 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
         Err(_) => StreamEnd::ClientClosed {
             ttft_ms: None,
             usage: None,
+            billing: UpstreamBilling::default(),
         },
     };
 
-    let (outcome, ttft_ms, tokens, error_code) = match end {
-        StreamEnd::Completed { ttft_ms, usage } => (Outcome::Ok, ttft_ms, usage, None),
-        StreamEnd::UpstreamFailed { ttft_ms, usage } => (
+    let (outcome, ttft_ms, tokens, billing, error_code) = match end {
+        StreamEnd::Completed {
+            ttft_ms,
+            usage,
+            billing,
+        } => (Outcome::Ok, ttft_ms, usage, billing, None),
+        StreamEnd::UpstreamFailed {
+            ttft_ms,
+            usage,
+            billing,
+        } => (
             Outcome::UpstreamError,
             ttft_ms,
             usage,
+            billing,
             Some("upstream_unavailable".to_string()),
         ),
-        StreamEnd::ClientClosed { ttft_ms, usage } => (Outcome::ClientClosed, ttft_ms, usage, None),
+        StreamEnd::ClientClosed {
+            ttft_ms,
+            usage,
+            billing,
+        } => (Outcome::ClientClosed, ttft_ms, usage, billing, None),
     };
 
     let charge = match tokens {
@@ -337,6 +383,8 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
         stream = true,
         outcome = outcome.as_str(),
         cost_micro_usd = charge.micro_usd,
+        upstream_cost_micro_usd = ?billing.cost_micro_usd,
+        billing_source = billing.billing_source.as_deref().unwrap_or("-"),
         total_tokens = usage.total_tokens,
         ttft_ms = ttft_ms.unwrap_or(-1),
         latency_ms,
@@ -366,6 +414,7 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
             tokens,
             prices: Some(ctx.prices),
             cost_micro_usd: charge.micro_usd,
+            upstream: billing.clone(),
             latency_ms,
             ttft_ms,
             error_code,

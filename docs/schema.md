@@ -2,7 +2,7 @@
 
 Nguồn chuẩn: **chuỗi migration tích luỹ** trong `migrations/` (`0001_init.sql`, `0002_provider_auth_kind.sql`,
 `0003_provider_keys.sql`, `0004_provider_preset_merge.sql`, `0005_provider_capability_alias_plane.sql`,
-`0006_provider_active_models.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
+`0006_provider_active_models.sql`, `0007_usage_upstream_cost.sql`) — **không** chỉ `0001`. Tài liệu này giải thích kiểu, index, quan hệ, và cách tính
 cost/chặn quota; khi mâu thuẫn thì migration thắng.
 
 > **Đã migrate ở `0003` (T8/HYP-354).** Provider sở hữu **nhiều** upstream key (`provider_key`) và alias
@@ -336,7 +336,11 @@ Bất biến: `used_micro_usd = Σ usage_log.cost_micro_usd` của key trong k�
 | `stream` | INTEGER 0/1 | |
 | `prompt_tokens`, `completion_tokens`, `cached_tokens`, `total_tokens` | INTEGER NULL, bound ≤ 1e8/2e8 | NULL khi `usage_source='missing'`; CHECK trong DDL chặn tràn |
 | `price_in_snapshot`, `price_cached_in_snapshot`, `price_out_snapshot` | INTEGER | micro-USD/1M token tại thời điểm request |
-| `cost_micro_usd` | INTEGER ≥0 | tính theo §7.1; clamp `i64::MAX` + log `error` nếu tràn (không panic) |
+| `cost_micro_usd` | INTEGER ≥0 | tính theo §7.1; clamp `i64::MAX` + log `error` nếu tràn (không panic). **Đây là giá alias × token**, số quota nội bộ dùng để chặn |
+| `upstream_cost_micro_usd` | INTEGER NULL ≥0 (`0007`) | `usage.cost` do upstream báo (USD đã trừ balance; `0` khi còn trong hạn mức Go). NULL = upstream không báo. Không bao giờ cộng vào `cost_micro_usd` (§7.4) |
+| `upstream_list_cost_micro_usd` | INTEGER NULL ≥0 (`0007`) | `usage.opencode.list_cost` — giá list của request |
+| `upstream_allowance_micro_usd` | INTEGER NULL ≥0 (`0007`) | `usage.opencode.allowance` — USD request này ăn vào hạn mức tháng của gói |
+| `upstream_billing_source` | TEXT NULL (`0007`) | `usage.opencode.billing_source` (`free\|balance\|go\|go-plus\|byok` hôm nay). Lưu **nguyên văn**: không `CHECK` danh sách giá trị, để một nguồn mới của upstream không làm hỏng INSERT |
 | `latency_ms` | INTEGER | tổng thời gian |
 | `ttft_ms` | INTEGER NULL | stream only |
 | `usage_source` | TEXT `upstream\|missing` | minh bạch: số liệu có thật hay không |
@@ -405,6 +409,24 @@ COMMIT;
 - Nếu crash giữa chừng: `pending` chỉ phình ra, **không** chặn oan quá 1 chu kỳ; job khởi động reconcile `pending = Σ est của request còn sống` (đơn giản: reset `pending = 0` khi boot vì request cũ đã chết).
 
 > **Triển khai thực tế (T4, HYP-308) — cần CTO xác nhận.** Batch của `proxy::usage::Writer` chỉ chứa `INSERT INTO usage_log`; `UPDATE quota_window` chạy **đồng bộ** trong `quota::settle` ngay sau khi upstream trả lời, trước khi ghi response. Lý do: response mang `x-quota-used-micro-usd` / `x-quota-warning` và phải phản ánh chi phí của *chính* request này, còn guard 429 của request kế tiếp đọc `used_micro_usd` — hoãn sang batch 250 ms sẽ khiến header báo số cũ và mở cửa sổ vượt hạn mức. Lặp lại `UPDATE` trong batch sẽ tính tiền hai lần. Phần được batch hoá là phần thực sự tăng theo tải: `usage_log` (4 index, 1 hàng/request); `quota_window` chỉ là 1 hàng nhỏ/key/kỳ. Nếu CTO muốn giữ đúng nguyên văn §7.3 thì phải đổi contract header `x-quota-*` sang "số liệu của request trước" và nới AC-7 của T3 (HYP-307).
+
+### 7.4 Cost/allowance do upstream báo (`0007`, HYP-464)
+
+Bốn cột `upstream_*` là **bản ghi lời khai của upstream**, không phải số ta tính. Bất biến:
+
+- **NULL ≠ 0.** `usage.cost = 0` là một lời khai thật ("còn trong hạn mức Go, không trừ balance") và được
+  lưu `0`; upstream **không** báo thì lưu NULL. Không suy ra từ giá alias, không mặc định 0.
+- **Không cộng vào quota.** `quota::settle` và guard 429 vẫn chỉ đọc `cost_micro_usd` (quyết định đã chốt):
+  hai số có thể lệch nhau và đó chính là thứ `/usage` cho đối chiếu.
+- **Không rewrite response.** Router chỉ *đọc thêm* `usage` (non-stream: body đã buffer; stream: event cuối
+  client tự yêu cầu bằng `stream_options.include_usage`). Byte gửi client không đổi.
+- **Chuyển đổi tiền tệ một lần, không float.** JSON number USD → micro-USD bằng parser thập phân
+  (`cost::parse_usd_micro`, `i128`, làm tròn nửa lên ở chữ số thập phân thứ 7). Giá trị âm, chuỗi, `null`,
+  object, hay tràn `i64` → NULL: một khoản âm không phải bằng chứng để ghi.
+- **Stream: khối billing cuối cùng không rỗng thắng.** Một `usage` event chỉ có token không xoá cost mà
+  event trước đã báo.
+- **Rollback:** `ALTER TABLE ADD COLUMN` thuần metadata, không dòng nào bị ghi đè → chạy lại binary cũ là
+  đường lùi, nên `0007` **không** nằm trong `SNAPSHOT_MIGRATIONS` (cùng lý do `0006`).
 
 > **Triển khai thực tế (T5, HYP-309) — cần CTO xác nhận.** Request `stream: true` không thể settle lúc trả header: chi phí chỉ biết khi event cuối tới. Vì vậy đường stream chạy: admission giữ reservation như thường → response header `x-quota-used-micro-usd` / `x-quota-warning` phản ánh cửa sổ **trước** request này (đúng phương án "số liệu của request trước" mà note T4 nêu) → khi stream kết thúc (hoặc client đóng, hoặc upstream lỗi) một task `finalize` **tách rời** gọi `quota::settle` + ghi `usage_log` (`stream=1`, `ttft_ms`). Hệ quả cần biết: (a) `quota_window.used_micro_usd` chỉ nhích sau khi stream đóng, nên hai stream song song cùng key có thể cùng lọt qua guard 429 nếu tổng vượt hạn mức — chấp nhận ở MVP vì `pending_micro_usd` vẫn giữ chỗ và chặn request **mới**; (b) `stream=1` nghĩa là **client yêu cầu stream**, kể cả khi upstream trả JSON lỗi (khi đó `usage_source='missing'`); (c) lỗi transport giữa stream → `outcome='upstream_error'`, client nhận kết nối bị cắt chứ không phải body kết thúc sạch.
 

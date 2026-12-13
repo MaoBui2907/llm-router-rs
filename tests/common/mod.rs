@@ -884,7 +884,9 @@ impl Harness {
                     cost_micro_usd, latency_ms, ttft_ms, usage_source, error_code, \
                     upstream_request_id, \
                     provider_key_id, provider_key_hint, model_alias_target_id, \
-                    attempt_count, attempt_trail \
+                    attempt_count, attempt_trail, upstream_cost_micro_usd, \
+                    upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
+                    upstream_billing_source \
                FROM usage_log ORDER BY id",
         )
         .fetch_all(&self.state.pool)
@@ -953,6 +955,11 @@ pub struct UsageSnapshot {
     pub model_alias_target_id: Option<i64>,
     pub attempt_count: i64,
     pub attempt_trail: Option<String>,
+    /// HYP-464: what the upstream said it billed; all NULL when it said nothing.
+    pub upstream_cost_micro_usd: Option<i64>,
+    pub upstream_list_cost_micro_usd: Option<i64>,
+    pub upstream_allowance_micro_usd: Option<i64>,
+    pub upstream_billing_source: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
