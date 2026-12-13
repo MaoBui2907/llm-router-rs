@@ -424,7 +424,7 @@ Seed: xem cuối `migrations/0001_init.sql`.
 
 ## 9. View `v_usage_daily`
 
-Tổng hợp theo `(ngày UTC, client_key, alias)`: requests, prompt/completion/cached token, cost, `requests_missing_usage`, `requests_failed`, `avg_latency_ms`, `avg_ttft_ms`. Dashboard dùng view này cho bảng 14 ngày; truy vấn chi tiết vẫn đi thẳng `usage_log` với index `(ts DESC)`.
+Tổng hợp theo `(ngày UTC, client_key, alias)`: requests, prompt/completion/cached token, cost, `requests_missing_usage`, `requests_failed`, `avg_latency_ms`, `avg_ttft_ms`. Dashboard dùng view này cho bốn biểu đồ ngày (bảng thô 14 dòng vẫn nằm trong `<details>`); truy vấn chi tiết vẫn đi thẳng `usage_log` với index `(ts DESC)`.
 
 ## 10. Toàn vẹn & vận hành
 

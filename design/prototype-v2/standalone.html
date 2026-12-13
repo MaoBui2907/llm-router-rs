@@ -343,7 +343,7 @@
 
 <!-- ======================================================== 02 DASHBOARD -->
 <section class="border-bottom pb-5" id="s02">
-  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S02</strong> dashboard <code>/</code> — có traffic · 4 số liệu chính · 3 bảng</p>
+  <p class="container-xxl small text-body-secondary pt-3 mb-2"><strong>S02</strong> dashboard <code>/</code> — có traffic · 4 số liệu chính · 4 biểu đồ ngày + 3 biểu đồ phân bố · bảng thô trong <code>&lt;details&gt;</code></p>
   <div data-screen="dashboard" class="bg-body">
     <header class="navbar navbar-expand bg-white border-bottom">
       <div class="container-xxl">
@@ -427,35 +427,280 @@
 
       <div class="card mb-4">
         <div class="card-header d-flex align-items-center justify-content-between">
-          <h2 class="h6 mb-0">Theo ngày</h2>
-          <span class="small text-body-secondary">Múi giờ UTC · 14 dòng</span>
+          <h2 class="h6 mb-0">Usage 14 ngày</h2>
+          <span class="small text-body-secondary">Múi giờ UTC · 14 ngày</span>
         </div>
-        <div class="table-responsive">
-          <table class="table table-sm table-hover align-middle mb-0">
-            <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
-            <thead class="table-group-divider">
-              <tr>
-                <th scope="col">Ngày</th>
-                <th scope="col" class="text-end">Request</th>
-                <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
-                <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
-                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
-                <th scope="col" class="text-end">Thiếu usage</th>
-                <th scope="col" class="text-end">Lỗi</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td class="font-monospace">2026-12-08</td><td class="text-end font-monospace">214</td><td class="text-end font-monospace">612.004</td><td class="text-end font-monospace">98.221</td><td class="text-end font-monospace">0.481203</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">1</td></tr>
-              <tr><td class="font-monospace">2026-12-07</td><td class="text-end font-monospace">402</td><td class="text-end font-monospace">1.104.882</td><td class="text-end font-monospace">201.400</td><td class="text-end font-monospace">0.912880</td><td class="text-end font-monospace"><span class="badge text-bg-warning">2</span></td><td class="text-end font-monospace">4</td></tr>
-              <tr><td class="font-monospace">2026-12-06</td><td class="text-end font-monospace">388</td><td class="text-end font-monospace">998.120</td><td class="text-end font-monospace">184.006</td><td class="text-end font-monospace">0.844011</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">2</span></td></tr>
-              <tr><td class="font-monospace">2026-12-05</td><td class="text-end font-monospace">241</td><td class="text-end font-monospace">701.338</td><td class="text-end font-monospace">120.884</td><td class="text-end font-monospace">0.530770</td><td class="text-end font-monospace">1</td><td class="text-end font-monospace">0</td></tr>
-              <tr><td class="font-monospace">2026-12-04</td><td class="text-end font-monospace">597</td><td class="text-end font-monospace">769.860</td><td class="text-end font-monospace">149.320</td><td class="text-end font-monospace">0.653005</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
-            </tbody>
-          </table>
+        <div class="card-body">
+      <section class="mb-4" data-chart-section="requests">
+        <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+          <h3 class="h6 mb-0">Request theo ngày <span class="small text-body-secondary fw-normal">request</span></h3>
+          <ul class="list-unstyled d-flex flex-wrap gap-2 mb-0 small">
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-success">thành công</span></li>
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-danger">lỗi</span></li>
+          </ul>
+        </div>
+        <div class="d-flex gap-2">
+          <div class="d-flex flex-column justify-content-between flex-shrink-0 small text-body-tertiary" aria-hidden="true">
+            <span>208</span>
+            <span>104</span>
+            <span>0</span>
+          </div>
+          <div class="flex-grow-1">
+            <svg class="w-100 d-block" data-chart="requests" viewBox="0 0 720 152" height="152" preserveAspectRatio="none" role="img" aria-label="Request, 14 ngày gần nhất, cao nhất 208 request">
+              <g class="text-body-tertiary">
+                <line x1="2" x2="718" y1="0" y2="0" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="76" y2="76" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1"></line>
+              </g>
+              <g class="text-success">
+                <rect x="11" y="101" width="33" height="51" fill="currentColor" data-day="2026-11-25" data-series="ok" data-value="70"><title>2026-11-25 · thành công 70 request</title></rect>
+                <rect x="62" y="88" width="33" height="64" fill="currentColor" data-day="2026-11-26" data-series="ok" data-value="87"><title>2026-11-26 · thành công 87 request</title></rect>
+                <rect x="113" y="114" width="33" height="38" fill="currentColor" data-day="2026-11-27" data-series="ok" data-value="52"><title>2026-11-27 · thành công 52 request</title></rect>
+                <rect x="164" y="77" width="33" height="75" fill="currentColor" data-day="2026-11-28" data-series="ok" data-value="103"><title>2026-11-28 · thành công 103 request</title></rect>
+                <rect x="215" y="89" width="33" height="63" fill="currentColor" data-day="2026-11-29" data-series="ok" data-value="86"><title>2026-11-29 · thành công 86 request</title></rect>
+                <rect x="266" y="63" width="33" height="89" fill="currentColor" data-day="2026-11-30" data-series="ok" data-value="122"><title>2026-11-30 · thành công 122 request</title></rect>
+                <rect x="317" y="38" width="33" height="114" fill="currentColor" data-day="2026-12-01" data-series="ok" data-value="156"><title>2026-12-01 · thành công 156 request</title></rect>
+                <rect x="368" y="26" width="33" height="126" fill="currentColor" data-day="2026-12-02" data-series="ok" data-value="173"><title>2026-12-02 · thành công 173 request</title></rect>
+                <rect x="419" y="51" width="33" height="101" fill="currentColor" data-day="2026-12-03" data-series="ok" data-value="138"><title>2026-12-03 · thành công 138 request</title></rect>
+                <rect x="470" y="13" width="33" height="139" fill="currentColor" data-day="2026-12-04" data-series="ok" data-value="190"><title>2026-12-04 · thành công 190 request</title></rect>
+                <rect x="521" y="25" width="33" height="127" fill="currentColor" data-day="2026-12-05" data-series="ok" data-value="174"><title>2026-12-05 · thành công 174 request</title></rect>
+                <rect x="572" y="0" width="33" height="152" fill="currentColor" data-day="2026-12-06" data-series="ok" data-value="208"><title>2026-12-06 · thành công 208 request</title></rect>
+                <rect x="623" y="64" width="33" height="88" fill="currentColor" data-day="2026-12-07" data-series="ok" data-value="121"><title>2026-12-07 · thành công 121 request</title></rect>
+                <rect x="674" y="39" width="33" height="113" fill="currentColor" data-day="2026-12-08" data-series="ok" data-value="155"><title>2026-12-08 · thành công 155 request</title></rect>
+              </g>
+              <g class="text-danger">
+                <rect x="215" y="88" width="33" height="1" fill="currentColor" data-day="2026-11-29" data-series="failed" data-value="1"><title>2026-11-29 · lỗi 1 request</title></rect>
+                <rect x="317" y="37" width="33" height="1" fill="currentColor" data-day="2026-12-01" data-series="failed" data-value="2"><title>2026-12-01 · lỗi 2 request</title></rect>
+                <rect x="470" y="12" width="33" height="1" fill="currentColor" data-day="2026-12-04" data-series="failed" data-value="1"><title>2026-12-04 · lỗi 1 request</title></rect>
+                <rect x="623" y="63" width="33" height="1" fill="currentColor" data-day="2026-12-07" data-series="failed" data-value="1"><title>2026-12-07 · lỗi 1 request</title></rect>
+                <rect x="674" y="38" width="33" height="1" fill="currentColor" data-day="2026-12-08" data-series="failed" data-value="1"><title>2026-12-08 · lỗi 1 request</title></rect>
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="d-flex gap-2 mt-1">
+          <span class="flex-shrink-0 small invisible" aria-hidden="true">208</span>
+          <div class="flex-grow-1 d-flex justify-content-between small text-body-tertiary" data-chart-labels="requests">
+            <span>26/11</span>
+            <span>28/11</span>
+            <span>30/11</span>
+            <span>02/12</span>
+            <span>04/12</span>
+            <span>06/12</span>
+            <span>08/12</span>
+          </div>
+        </div>
+      </section>
+      <section class="mb-4" data-chart-section="cost">
+        <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+          <h3 class="h6 mb-0">Chi phí theo ngày <span class="small text-body-secondary fw-normal">USD</span></h3>
+        </div>
+        <div class="d-flex gap-2">
+          <div class="d-flex flex-column justify-content-between flex-shrink-0 small text-body-tertiary" aria-hidden="true">
+            <span>0.387382</span>
+            <span>0.193691</span>
+            <span>0</span>
+          </div>
+          <div class="flex-grow-1">
+            <svg class="w-100 d-block" data-chart="cost" viewBox="0 0 720 152" height="152" preserveAspectRatio="none" role="img" aria-label="Chi phí, 14 ngày gần nhất, cao nhất 0.387382 USD">
+              <g class="text-body-tertiary">
+                <line x1="2" x2="718" y1="0" y2="0" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="76" y2="76" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1"></line>
+              </g>
+              <g class="text-primary">
+                <rect x="11" y="101" width="33" height="51" fill="currentColor" data-day="2026-11-25" data-series="cost" data-value="129128"><title>2026-11-25 · chi phí 0.129128 USD</title></rect>
+                <rect x="62" y="89" width="33" height="63" fill="currentColor" data-day="2026-11-26" data-series="cost" data-value="161409"><title>2026-11-26 · chi phí 0.161409 USD</title></rect>
+                <rect x="113" y="114" width="33" height="38" fill="currentColor" data-day="2026-11-27" data-series="cost" data-value="96846"><title>2026-11-27 · chi phí 0.096846 USD</title></rect>
+                <rect x="164" y="76" width="33" height="76" fill="currentColor" data-day="2026-11-28" data-series="cost" data-value="193690"><title>2026-11-28 · chi phí 0.19369 USD</title></rect>
+                <rect x="215" y="89" width="33" height="63" fill="currentColor" data-day="2026-11-29" data-series="cost" data-value="161408"><title>2026-11-29 · chi phí 0.161408 USD</title></rect>
+                <rect x="266" y="63" width="33" height="89" fill="currentColor" data-day="2026-11-30" data-series="cost" data-value="225973"><title>2026-11-30 · chi phí 0.225973 USD</title></rect>
+                <rect x="317" y="38" width="33" height="114" fill="currentColor" data-day="2026-12-01" data-series="cost" data-value="290537"><title>2026-12-01 · chi phí 0.290537 USD</title></rect>
+                <rect x="368" y="25" width="33" height="127" fill="currentColor" data-day="2026-12-02" data-series="cost" data-value="322817"><title>2026-12-02 · chi phí 0.322817 USD</title></rect>
+                <rect x="419" y="51" width="33" height="101" fill="currentColor" data-day="2026-12-03" data-series="cost" data-value="258254"><title>2026-12-03 · chi phí 0.258254 USD</title></rect>
+                <rect x="470" y="13" width="33" height="139" fill="currentColor" data-day="2026-12-04" data-series="cost" data-value="355099"><title>2026-12-04 · chi phí 0.355099 USD</title></rect>
+                <rect x="521" y="25" width="33" height="127" fill="currentColor" data-day="2026-12-05" data-series="cost" data-value="322818"><title>2026-12-05 · chi phí 0.322818 USD</title></rect>
+                <rect x="572" y="0" width="33" height="152" fill="currentColor" data-day="2026-12-06" data-series="cost" data-value="387382"><title>2026-12-06 · chi phí 0.387382 USD</title></rect>
+                <rect x="623" y="63" width="33" height="89" fill="currentColor" data-day="2026-12-07" data-series="cost" data-value="225972"><title>2026-12-07 · chi phí 0.225972 USD</title></rect>
+                <rect x="674" y="38" width="33" height="114" fill="currentColor" data-day="2026-12-08" data-series="cost" data-value="290536"><title>2026-12-08 · chi phí 0.290536 USD</title></rect>
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="d-flex gap-2 mt-1">
+          <span class="flex-shrink-0 small invisible" aria-hidden="true">0.387382</span>
+          <div class="flex-grow-1 d-flex justify-content-between small text-body-tertiary" data-chart-labels="cost">
+            <span>26/11</span>
+            <span>28/11</span>
+            <span>30/11</span>
+            <span>02/12</span>
+            <span>04/12</span>
+            <span>06/12</span>
+            <span>08/12</span>
+          </div>
+        </div>
+      </section>
+      <section class="mb-4" data-chart-section="tokens">
+        <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+          <h3 class="h6 mb-0">Token theo ngày <span class="small text-body-secondary fw-normal">token</span></h3>
+          <ul class="list-unstyled d-flex flex-wrap gap-2 mb-0 small">
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-primary">prompt</span></li>
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-secondary">completion</span></li>
+          </ul>
+        </div>
+        <div class="d-flex gap-2">
+          <div class="d-flex flex-column justify-content-between flex-shrink-0 small text-body-tertiary" aria-hidden="true">
+            <span>473 911</span>
+            <span>0</span>
+          </div>
+          <div class="flex-grow-1">
+            <svg class="w-100 d-block" data-chart="tokens" viewBox="0 0 720 152" height="152" preserveAspectRatio="none" role="img" aria-label="Token, 14 ngày gần nhất, cao nhất 473 911 token">
+              <g class="text-body-tertiary">
+                <line x1="2" x2="718" y1="0" y2="0" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1"></line>
+              </g>
+              <g class="text-primary">
+                <rect x="11" y="114" width="33" height="38" fill="currentColor" data-day="2026-11-25" data-series="prompt" data-value="116982"><title>2026-11-25 · prompt 116 982 token</title></rect>
+                <rect x="62" y="105" width="33" height="47" fill="currentColor" data-day="2026-11-26" data-series="prompt" data-value="146227"><title>2026-11-26 · prompt 146 227 token</title></rect>
+                <rect x="113" y="124" width="33" height="28" fill="currentColor" data-day="2026-11-27" data-series="prompt" data-value="87736"><title>2026-11-27 · prompt 87 736 token</title></rect>
+                <rect x="164" y="96" width="33" height="56" fill="currentColor" data-day="2026-11-28" data-series="prompt" data-value="175471"><title>2026-11-28 · prompt 175 471 token</title></rect>
+                <rect x="215" y="105" width="33" height="47" fill="currentColor" data-day="2026-11-29" data-series="prompt" data-value="146226"><title>2026-11-29 · prompt 146 226 token</title></rect>
+                <rect x="266" y="86" width="33" height="66" fill="currentColor" data-day="2026-11-30" data-series="prompt" data-value="204718"><title>2026-11-30 · prompt 204 718 token</title></rect>
+                <rect x="317" y="68" width="33" height="84" fill="currentColor" data-day="2026-12-01" data-series="prompt" data-value="263208"><title>2026-12-01 · prompt 263 208 token</title></rect>
+                <rect x="368" y="58" width="33" height="94" fill="currentColor" data-day="2026-12-02" data-series="prompt" data-value="292454"><title>2026-12-02 · prompt 292 454 token</title></rect>
+                <rect x="419" y="77" width="33" height="75" fill="currentColor" data-day="2026-12-03" data-series="prompt" data-value="233962"><title>2026-12-03 · prompt 233 962 token</title></rect>
+                <rect x="470" y="49" width="33" height="103" fill="currentColor" data-day="2026-12-04" data-series="prompt" data-value="321698"><title>2026-12-04 · prompt 321 698 token</title></rect>
+                <rect x="521" y="58" width="33" height="94" fill="currentColor" data-day="2026-12-05" data-series="prompt" data-value="292454"><title>2026-12-05 · prompt 292 454 token</title></rect>
+                <rect x="572" y="39" width="33" height="113" fill="currentColor" data-day="2026-12-06" data-series="prompt" data-value="350944"><title>2026-12-06 · prompt 350 944 token</title></rect>
+                <rect x="623" y="86" width="33" height="66" fill="currentColor" data-day="2026-12-07" data-series="prompt" data-value="204717"><title>2026-12-07 · prompt 204 717 token</title></rect>
+                <rect x="674" y="68" width="33" height="84" fill="currentColor" data-day="2026-12-08" data-series="prompt" data-value="263207"><title>2026-12-08 · prompt 263 207 token</title></rect>
+              </g>
+              <g class="text-secondary">
+                <rect x="11" y="101" width="33" height="13" fill="currentColor" data-day="2026-11-25" data-series="completion" data-value="40989"><title>2026-11-25 · completion 40 989 token</title></rect>
+                <rect x="62" y="89" width="33" height="16" fill="currentColor" data-day="2026-11-26" data-series="completion" data-value="51236"><title>2026-11-26 · completion 51 236 token</title></rect>
+                <rect x="113" y="114" width="33" height="10" fill="currentColor" data-day="2026-11-27" data-series="completion" data-value="30742"><title>2026-11-27 · completion 30 742 token</title></rect>
+                <rect x="164" y="76" width="33" height="20" fill="currentColor" data-day="2026-11-28" data-series="completion" data-value="61483"><title>2026-11-28 · completion 61 483 token</title></rect>
+                <rect x="215" y="89" width="33" height="16" fill="currentColor" data-day="2026-11-29" data-series="completion" data-value="51235"><title>2026-11-29 · completion 51 235 token</title></rect>
+                <rect x="266" y="63" width="33" height="23" fill="currentColor" data-day="2026-11-30" data-series="completion" data-value="71731"><title>2026-11-30 · completion 71 731 token</title></rect>
+                <rect x="317" y="38" width="33" height="30" fill="currentColor" data-day="2026-12-01" data-series="completion" data-value="92225"><title>2026-12-01 · completion 92 225 token</title></rect>
+                <rect x="368" y="25" width="33" height="33" fill="currentColor" data-day="2026-12-02" data-series="completion" data-value="102471"><title>2026-12-02 · completion 102 471 token</title></rect>
+                <rect x="419" y="51" width="33" height="26" fill="currentColor" data-day="2026-12-03" data-series="completion" data-value="81977"><title>2026-12-03 · completion 81 977 token</title></rect>
+                <rect x="470" y="13" width="33" height="36" fill="currentColor" data-day="2026-12-04" data-series="completion" data-value="112718"><title>2026-12-04 · completion 112 718 token</title></rect>
+                <rect x="521" y="25" width="33" height="33" fill="currentColor" data-day="2026-12-05" data-series="completion" data-value="102472"><title>2026-12-05 · completion 102 472 token</title></rect>
+                <rect x="572" y="0" width="33" height="39" fill="currentColor" data-day="2026-12-06" data-series="completion" data-value="122967"><title>2026-12-06 · completion 122 967 token</title></rect>
+                <rect x="623" y="63" width="33" height="23" fill="currentColor" data-day="2026-12-07" data-series="completion" data-value="71730"><title>2026-12-07 · completion 71 730 token</title></rect>
+                <rect x="674" y="38" width="33" height="30" fill="currentColor" data-day="2026-12-08" data-series="completion" data-value="92224"><title>2026-12-08 · completion 92 224 token</title></rect>
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="d-flex gap-2 mt-1">
+          <span class="flex-shrink-0 small invisible" aria-hidden="true">473 911</span>
+          <div class="flex-grow-1 d-flex justify-content-between small text-body-tertiary" data-chart-labels="tokens">
+            <span>26/11</span>
+            <span>28/11</span>
+            <span>30/11</span>
+            <span>02/12</span>
+            <span>04/12</span>
+            <span>06/12</span>
+            <span>08/12</span>
+          </div>
+        </div>
+      </section>
+      <section class="mb-4" data-chart-section="problems">
+        <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+          <h3 class="h6 mb-0">Lỗi và thiếu usage theo ngày <span class="small text-body-secondary fw-normal">request</span></h3>
+          <ul class="list-unstyled d-flex flex-wrap gap-2 mb-0 small">
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-danger">lỗi</span></li>
+            <li class="d-flex align-items-center gap-1"><span class="badge text-bg-warning">thiếu usage</span></li>
+          </ul>
+        </div>
+        <div class="d-flex gap-2">
+          <div class="d-flex flex-column justify-content-between flex-shrink-0 small text-body-tertiary" aria-hidden="true">
+            <span>2</span>
+            <span>1</span>
+            <span>0</span>
+          </div>
+          <div class="flex-grow-1">
+            <svg class="w-100 d-block" data-chart="problems" viewBox="0 0 720 152" height="152" preserveAspectRatio="none" role="img" aria-label="Lỗi và thiếu usage, 14 ngày gần nhất, cao nhất 2 request">
+              <g class="text-body-tertiary">
+                <line x1="2" x2="718" y1="0" y2="0" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="76" y2="76" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <line x1="2" x2="718" y1="152" y2="152" stroke="currentColor" stroke-width="1"></line>
+              </g>
+              <g class="text-danger">
+                <rect x="62" y="76" width="14" height="76" fill="currentColor" data-day="2026-11-26" data-series="failed" data-value="1"><title>2026-11-26 · lỗi 1 request</title></rect>
+                <rect x="215" y="76" width="14" height="76" fill="currentColor" data-day="2026-11-29" data-series="failed" data-value="1"><title>2026-11-29 · lỗi 1 request</title></rect>
+                <rect x="317" y="0" width="14" height="152" fill="currentColor" data-day="2026-12-01" data-series="failed" data-value="2"><title>2026-12-01 · lỗi 2 request</title></rect>
+                <rect x="470" y="76" width="14" height="76" fill="currentColor" data-day="2026-12-04" data-series="failed" data-value="1"><title>2026-12-04 · lỗi 1 request</title></rect>
+                <rect x="623" y="76" width="14" height="76" fill="currentColor" data-day="2026-12-07" data-series="failed" data-value="1"><title>2026-12-07 · lỗi 1 request</title></rect>
+                <rect x="674" y="76" width="14" height="76" fill="currentColor" data-day="2026-12-08" data-series="failed" data-value="1"><title>2026-12-08 · lỗi 1 request</title></rect>
+              </g>
+              <g class="text-warning">
+                <rect x="180" y="76" width="14" height="76" fill="currentColor" data-day="2026-11-28" data-series="missing" data-value="1"><title>2026-11-28 · thiếu usage 1 request</title></rect>
+                <rect x="435" y="76" width="14" height="76" fill="currentColor" data-day="2026-12-03" data-series="missing" data-value="1"><title>2026-12-03 · thiếu usage 1 request</title></rect>
+                <rect x="690" y="76" width="14" height="76" fill="currentColor" data-day="2026-12-08" data-series="missing" data-value="1"><title>2026-12-08 · thiếu usage 1 request</title></rect>
+              </g>
+            </svg>
+          </div>
+        </div>
+        <div class="d-flex gap-2 mt-1">
+          <span class="flex-shrink-0 small invisible" aria-hidden="true">2</span>
+          <div class="flex-grow-1 d-flex justify-content-between small text-body-tertiary" data-chart-labels="problems">
+            <span>26/11</span>
+            <span>28/11</span>
+            <span>30/11</span>
+            <span>02/12</span>
+            <span>04/12</span>
+            <span>06/12</span>
+            <span>08/12</span>
+          </div>
+        </div>
+      </section>
+        </div>
+        <div class="card-body border-top pt-3">
+          <details>
+            <summary class="small text-body-secondary">Số liệu thô theo ngày — bảng đầy đủ 14 dòng</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+                <thead class="table-group-divider">
+                  <tr>
+                    <th scope="col">Ngày</th>
+                    <th scope="col" class="text-end">Request</th>
+                    <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
+                    <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
+                    <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                    <th scope="col" class="text-end">Thiếu usage</th>
+                    <th scope="col" class="text-end">Lỗi</th>
+                  </tr>
+                </thead>
+                <tbody>
+              <tr><td class="font-monospace">2026-12-08</td><td class="text-end font-monospace">156</td><td class="text-end font-monospace">263 207</td><td class="text-end font-monospace">92 224</td><td class="text-end font-monospace">0.290536</td><td class="text-end font-monospace"><span class="badge text-bg-warning">1</span></td><td class="text-end font-monospace"><span class="badge text-bg-danger">1</span></td></tr>
+              <tr><td class="font-monospace">2026-12-07</td><td class="text-end font-monospace">122</td><td class="text-end font-monospace">204 717</td><td class="text-end font-monospace">71 730</td><td class="text-end font-monospace">0.225972</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">1</span></td></tr>
+              <tr><td class="font-monospace">2026-12-06</td><td class="text-end font-monospace">208</td><td class="text-end font-monospace">350 944</td><td class="text-end font-monospace">122 967</td><td class="text-end font-monospace">0.387382</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-05</td><td class="text-end font-monospace">174</td><td class="text-end font-monospace">292 454</td><td class="text-end font-monospace">102 472</td><td class="text-end font-monospace">0.322818</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-04</td><td class="text-end font-monospace">191</td><td class="text-end font-monospace">321 698</td><td class="text-end font-monospace">112 718</td><td class="text-end font-monospace">0.355099</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">1</span></td></tr>
+              <tr><td class="font-monospace">2026-12-03</td><td class="text-end font-monospace">138</td><td class="text-end font-monospace">233 962</td><td class="text-end font-monospace">81 977</td><td class="text-end font-monospace">0.258254</td><td class="text-end font-monospace"><span class="badge text-bg-warning">1</span></td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-02</td><td class="text-end font-monospace">173</td><td class="text-end font-monospace">292 454</td><td class="text-end font-monospace">102 471</td><td class="text-end font-monospace">0.322817</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-12-01</td><td class="text-end font-monospace">158</td><td class="text-end font-monospace">263 208</td><td class="text-end font-monospace">92 225</td><td class="text-end font-monospace">0.290537</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">2</span></td></tr>
+              <tr><td class="font-monospace">2026-11-30</td><td class="text-end font-monospace">122</td><td class="text-end font-monospace">204 718</td><td class="text-end font-monospace">71 731</td><td class="text-end font-monospace">0.225973</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-11-29</td><td class="text-end font-monospace">87</td><td class="text-end font-monospace">146 226</td><td class="text-end font-monospace">51 235</td><td class="text-end font-monospace">0.161408</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">1</span></td></tr>
+              <tr><td class="font-monospace">2026-11-28</td><td class="text-end font-monospace">103</td><td class="text-end font-monospace">175 471</td><td class="text-end font-monospace">61 483</td><td class="text-end font-monospace">0.193690</td><td class="text-end font-monospace"><span class="badge text-bg-warning">1</span></td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-11-27</td><td class="text-end font-monospace">52</td><td class="text-end font-monospace">87 736</td><td class="text-end font-monospace">30 742</td><td class="text-end font-monospace">0.096846</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+              <tr><td class="font-monospace">2026-11-26</td><td class="text-end font-monospace">88</td><td class="text-end font-monospace">146 227</td><td class="text-end font-monospace">51 236</td><td class="text-end font-monospace">0.161409</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace"><span class="badge text-bg-danger">1</span></td></tr>
+              <tr><td class="font-monospace">2026-11-25</td><td class="text-end font-monospace">70</td><td class="text-end font-monospace">116 982</td><td class="text-end font-monospace">40 989</td><td class="text-end font-monospace">0.129128</td><td class="text-end font-monospace">0</td><td class="text-end font-monospace">0</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
         </div>
         <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</div>
       </div>
-
       <div class="row g-3 mb-4">
         <div class="col-12 col-xl-7">
           <div class="card h-100">
@@ -463,21 +708,61 @@
               <h2 class="h6 mb-0">Top 5 key theo chi phí</h2>
               <a class="small" href="#s09">Xem toàn bộ usage</a>
             </div>
-            <div class="table-responsive">
-              <table class="table table-sm table-hover align-middle mb-0">
-                <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
-                <thead><tr>
-                  <th scope="col">Key</th>
-                  <th scope="col" class="text-end">Request</th>
-                  <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
-                </tr></thead>
-                <tbody>
-                  <tr><td><a href="#s06" class="fw-semibold">laptop</a><span class="d-block small text-body-secondary font-monospace">ck_9f21</span></td><td class="text-end font-monospace">1.102</td><td class="text-end font-monospace">2.041880</td></tr>
-                  <tr><td><a href="#s06" class="fw-semibold">ci-runner</a><span class="d-block small text-body-secondary font-monospace">ck_4b07</span></td><td class="text-end font-monospace">588</td><td class="text-end font-monospace">1.132004</td></tr>
-                  <tr><td><a href="#s06" class="fw-semibold">team-thao</a><span class="d-block small text-body-secondary font-monospace">ck_77ac</span></td><td class="text-end font-monospace">152</td><td class="text-end font-monospace">0.247985</td></tr>
-                </tbody>
-              </table>
-            </div>
+          <div class="card-body">
+          <ul class="list-unstyled mb-0" data-chart="top-keys">
+            <li class="mb-2">
+              <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                <span class="text-truncate">laptop</span>
+                <span class="flex-shrink-0 font-monospace text-body-secondary">2.041880 <span class="text-body-tertiary">USD</span></span>
+              </div>
+              <div class="text-primary">
+                <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <rect x="0" y="0" width="100" height="8" fill="currentColor" data-name="laptop" data-value="2041880"><title>laptop · 2.041880 USD · 1 102 request</title></rect>
+                </svg>
+              </div>
+            </li>
+            <li class="mb-2">
+              <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                <span class="text-truncate">ci-runner</span>
+                <span class="flex-shrink-0 font-monospace text-body-secondary">1.132004 <span class="text-body-tertiary">USD</span></span>
+              </div>
+              <div class="text-primary">
+                <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <rect x="0" y="0" width="55" height="8" fill="currentColor" data-name="ci-runner" data-value="1132004"><title>ci-runner · 1.132004 USD · 588 request</title></rect>
+                </svg>
+              </div>
+            </li>
+            <li class="mb-2">
+              <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                <span class="text-truncate">team-thao</span>
+                <span class="flex-shrink-0 font-monospace text-body-secondary">0.247985 <span class="text-body-tertiary">USD</span></span>
+              </div>
+              <div class="text-primary">
+                <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <rect x="0" y="0" width="12" height="8" fill="currentColor" data-name="team-thao" data-value="247985"><title>team-thao · 0.247985 USD · 152 request</title></rect>
+                </svg>
+              </div>
+            </li>
+          </ul>
+          </div>
+          <div class="card-body border-top pt-3">
+              <details>
+                <summary class="small text-body-secondary">Số liệu thô — 5 key chi phí cao nhất</summary>
+                <div class="table-responsive mt-2">
+                  <table class="table table-sm align-middle mb-0">
+                    <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+                    <thead>
+                      <tr><th scope="col">Key</th><th scope="col" class="text-end">Request</th><th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th></tr>
+                    </thead>
+                    <tbody>
+                      <tr><td class="font-monospace text-break">laptop</td><td class="text-end font-monospace">1 102</td><td class="text-end font-monospace">2.041880</td></tr>
+                      <tr><td class="font-monospace text-break">ci-runner</td><td class="text-end font-monospace">588</td><td class="text-end font-monospace">1.132004</td></tr>
+                      <tr><td class="font-monospace text-break">team-thao</td><td class="text-end font-monospace">152</td><td class="text-end font-monospace">0.247985</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+          </div>
           </div>
         </div>
         <div class="col-12 col-xl-5">
@@ -502,6 +787,134 @@
         </div>
       </div>
 
+      <div class="row g-3 mb-4">
+        <div class="col-12 col-xl-6">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Chi phí theo provider</h2>
+              <a class="small" href="#s03">Quản lý provider</a>
+            </div>
+            <div class="card-body">
+              <ul class="list-unstyled mb-0" data-chart="providers">
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">deepseek</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">2.531204 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-primary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="100" height="8" fill="currentColor" data-name="deepseek" data-value="2531204"><title>deepseek · 2.531204 USD · 1 612 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">openrouter</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">0.890665 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-primary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="35" height="8" fill="currentColor" data-name="openrouter" data-value="890665"><title>openrouter · 0.890665 USD · 230 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+              </ul>
+            </div>
+            <div class="card-body border-top pt-3">
+                  <details>
+                    <summary class="small text-body-secondary">Số liệu thô — mọi provider</summary>
+                    <div class="table-responsive mt-2">
+                      <table class="table table-sm align-middle mb-0">
+                        <caption class="px-3">Chi phí và request theo provider trong 14 ngày</caption>
+                        <thead>
+                          <tr><th scope="col">Provider</th><th scope="col" class="text-end">Request</th><th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th></tr>
+                        </thead>
+                        <tbody>
+                          <tr><td class="font-monospace text-break">deepseek</td><td class="text-end font-monospace">1 612</td><td class="text-end font-monospace">2.531204</td></tr>
+                          <tr><td class="font-monospace text-break">openrouter</td><td class="text-end font-monospace">230</td><td class="text-end font-monospace">0.890665</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-xl-6">
+          <div class="card h-100">
+            <div class="card-header d-flex align-items-center justify-content-between">
+              <h2 class="h6 mb-0">Chi phí theo model alias</h2>
+              <a class="small" href="#s05">Quản lý alias</a>
+            </div>
+            <div class="card-body">
+              <ul class="list-unstyled mb-0" data-chart="aliases">
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">deepseek-pro</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">1.451203 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-secondary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="100" height="8" fill="currentColor" data-name="deepseek-pro" data-value="1451203"><title>deepseek-pro · 1.451203 USD · 806 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">or-llama</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">0.890665 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-secondary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="61" height="8" fill="currentColor" data-name="or-llama" data-value="890665"><title>or-llama · 0.890665 USD · 230 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">deepseek-flash</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">0.890001 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-secondary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="61" height="8" fill="currentColor" data-name="deepseek-flash" data-value="890001"><title>deepseek-flash · 0.890001 USD · 654 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+                <li class="mb-2">
+                  <div class="d-flex align-items-baseline justify-content-between gap-2 small">
+                    <span class="text-truncate">deepseek-chat</span>
+                    <span class="flex-shrink-0 font-monospace text-body-secondary">0.190000 <span class="text-body-tertiary">USD</span></span>
+                  </div>
+                  <div class="text-secondary">
+                    <svg class="w-100 d-block" viewBox="0 0 100 8" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                      <rect x="0" y="0" width="13" height="8" fill="currentColor" data-name="deepseek-chat" data-value="190000"><title>deepseek-chat · 0.190000 USD · 152 request</title></rect>
+                    </svg>
+                  </div>
+                </li>
+              </ul>
+            </div>
+            <div class="card-body border-top pt-3">
+                  <details>
+                    <summary class="small text-body-secondary">Số liệu thô — mọi model alias</summary>
+                    <div class="table-responsive mt-2">
+                      <table class="table table-sm align-middle mb-0">
+                        <caption class="px-3">Chi phí và request theo model alias trong 14 ngày</caption>
+                        <thead>
+                          <tr><th scope="col">Alias</th><th scope="col" class="text-end">Request</th><th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th></tr>
+                        </thead>
+                        <tbody>
+                          <tr><td class="font-monospace text-break">deepseek-pro</td><td class="text-end font-monospace">806</td><td class="text-end font-monospace">1.451203</td></tr>
+                          <tr><td class="font-monospace text-break">or-llama</td><td class="text-end font-monospace">230</td><td class="text-end font-monospace">0.890665</td></tr>
+                          <tr><td class="font-monospace text-break">deepseek-flash</td><td class="text-end font-monospace">654</td><td class="text-end font-monospace">0.890001</td></tr>
+                          <tr><td class="font-monospace text-break">deepseek-chat</td><td class="text-end font-monospace">152</td><td class="text-end font-monospace">0.190000</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header d-flex align-items-center justify-content-between">
           <h2 class="h6 mb-0">Provider</h2>

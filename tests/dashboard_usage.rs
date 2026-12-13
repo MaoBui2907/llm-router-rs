@@ -77,6 +77,10 @@ impl<'a> Row<'a> {
         self.cost = cost;
         self
     }
+    fn provider(mut self, provider: &'a str) -> Self {
+        self.provider = provider;
+        self
+    }
     fn outcome(mut self, outcome: &'a str) -> Self {
         self.outcome = outcome;
         self
@@ -178,7 +182,109 @@ fn top_key_labels(html: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------------------
 // AC-1 — dashboard
-// ---------------------------------------------------------------------------
+// --------------------------------------------------------------------------
+
+/// One drawn bar of a dashboard chart (HYP-460).
+#[derive(Debug)]
+struct Bar {
+    /// `data-day` (`YYYY-MM-DD`) on a daily chart; `data-name` on a
+    /// provider/alias/key chart.
+    day: String,
+    /// `data-series` (`ok`, `failed`, `prompt`, `completion`, `cost`, `missing`),
+    /// or empty for the single-series horizontal charts.
+    series: String,
+    /// `data-value`, in micro-USD / tokens / requests — the number the bar's
+    /// height was scaled from, not the scaled height.
+    value: i64,
+    /// The drawn width in viewBox units, for the horizontal charts.
+    width: i32,
+    /// The `<title>` tooltip text.
+    title: String,
+}
+
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// Every bar of the chart tagged `data-chart="<hook>"`, in document order.
+///
+/// The charts are inline SVG, so this reads the plotted value back out of the
+/// markup: a test compares a bar with the `usage_log` row that produced it
+/// instead of trusting a picture.
+fn chart_bars(html: &str, hook: &str) -> Vec<Bar> {
+    let needle = format!("data-chart=\"{hook}\"");
+    let Some(start) = html.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &html[start..];
+    // Slice to the next chart, not to the first `</svg>`: a bar list renders one
+    // small `<svg>` per row, a daily chart exports one. Either way the bars of
+    // this chart are exactly the `<rect>`s before the next hook.
+    let end = rest[needle.len()..]
+        .find("data-chart=\"")
+        .map(|next| needle.len() + next)
+        .unwrap_or(rest.len());
+    let svg = &rest[..end];
+
+    let mut bars = Vec::new();
+    for chunk in svg.split("<rect ").skip(1) {
+        let tag = &chunk[..chunk.find('>').unwrap_or(chunk.len())];
+        let inner = chunk
+            .find('>')
+            .map(|close| &chunk[close + 1..])
+            .unwrap_or("");
+        let title = inner
+            .find("</title>")
+            .map(|close| inner[..close].to_string())
+            .unwrap_or_default();
+        bars.push(Bar {
+            day: attr(tag, "data-day")
+                .or_else(|| attr(tag, "data-name"))
+                .unwrap_or_default(),
+            series: attr(tag, "data-series").unwrap_or_default(),
+            value: attr(tag, "data-value")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(i64::MIN),
+            width: attr(tag, "width")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+            title,
+        });
+    }
+    bars
+}
+
+/// Every `dd/mm` label under the chart `hook`, in document order. The labels are
+/// HTML text beside the plot, not SVG text, so they stay legible at 360 px.
+fn chart_axis_labels(html: &str, hook: &str) -> Vec<String> {
+    let needle = format!("data-chart-labels=\"{hook}\"");
+    let Some(start) = html.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &html[start..];
+    let end = rest.find("</div>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<span>")
+        .skip(1)
+        .filter_map(|chunk| {
+            chunk
+                .find("</span>")
+                .map(|close| chunk[..close].to_string())
+        })
+        .collect()
+}
+
+/// The `data-value` of one series on one day, or `None` when nothing is drawn.
+fn bar_value(html: &str, hook: &str, series: &str, day: &str) -> Option<i64> {
+    chart_bars(html, hook)
+        .into_iter()
+        .find(|bar| bar.series == series && bar.day == day)
+        .map(|bar| bar.value)
+}
 
 /// AC-1: `/` shows the 14-day cost + token rollup from `v_usage_daily`, always 14
 /// rows (zero-filled), the failure count and the "missing usage" badge.
@@ -270,6 +376,33 @@ async fn dashboard_top_keys_are_capped_at_five_and_sorted_by_cost() {
         vec!["top-1", "top-3", "top-2", "top-4", "top-0"],
         "five keys, highest cost first"
     );
+
+    // The same five keys are drawn, in the same order, and each bar's width is its
+    // cost share of the winner: 900 → the full track, 700 → 7/9 of it, …
+    let bars = chart_bars(&page.body, "top-keys");
+    assert_eq!(
+        bars.iter().map(|bar| bar.value).collect::<Vec<_>>(),
+        vec![900, 700, 500, 300, 100],
+        "the chart plots the same costs the table prints"
+    );
+    assert_eq!(
+        bars.iter().map(|bar| bar.day.as_str()).collect::<Vec<_>>(),
+        labels,
+        "the bar labels and the table labels are the same keys, same order"
+    );
+    assert_eq!(bars[0].width, 100, "the costliest key fills the track");
+    assert_eq!(
+        bars[1].width,
+        (100.0_f64 * 7.0 / 9.0).round() as i32,
+        "the next bar is drawn at its cost share of the track, in percent"
+    );
+    for bar in &bars {
+        assert!(
+            bar.title.contains(&bar.day) && bar.title.contains("request"),
+            "every tooltip names its key and its request count: {}",
+            bar.title
+        );
+    }
 }
 
 /// AC-1: no traffic says so, and the configuration summary is still rendered.
@@ -286,6 +419,351 @@ async fn dashboard_with_no_traffic_shows_the_empty_state() {
     );
     assert!(page.body.contains("Provider"));
     assert!(page.body.contains("Client key còn hiệu lực"));
+}
+
+/// HYP-460: the four daily charts plot exactly the numbers `v_usage_daily` holds
+/// — the same numbers the raw table under them prints.
+#[tokio::test]
+async fn dashboard_charts_plot_the_rollup_numbers() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("charts"))
+        .await;
+
+    // Today: one success worth 2 USD and one failure with no cost.
+    insert(
+        pool,
+        Row::ok("chart-today-ok", NOW, key_id, "deepseek-flash").cost(2_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("chart-today-fail", NOW, key_id, "deepseek-flash")
+            .outcome("upstream_error")
+            .cost(0),
+    )
+    .await;
+    // Three days ago: one success worth 1 USD and one row with no usage at all.
+    insert(
+        pool,
+        Row::ok("chart-3d-ok", NOW - 3 * DAY_MS, key_id, "deepseek-flash").cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok(
+            "chart-3d-missing",
+            NOW - 3 * DAY_MS,
+            key_id,
+            "deepseek-flash",
+        )
+        .missing(),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+    let body = &page.body;
+    let today = llm_router::maintenance::utc_day(NOW);
+    let three_days_ago = llm_router::maintenance::utc_day(NOW - 3 * DAY_MS);
+
+    // Requests: stacked, so the day's total (2) is split into 1 ok + 1 failed.
+    assert_eq!(bar_value(body, "requests", "ok", &today), Some(1));
+    assert_eq!(bar_value(body, "requests", "failed", &today), Some(1));
+    assert_eq!(bar_value(body, "requests", "ok", &three_days_ago), Some(2));
+    assert_eq!(
+        bar_value(body, "requests", "failed", &three_days_ago),
+        None,
+        "a day with no failure draws no failure bar instead of a zero-height one"
+    );
+
+    // Cost: the micro-USD the rollup holds, not a re-derived estimate.
+    assert_eq!(bar_value(body, "cost", "cost", &today), Some(2_000_000));
+    assert_eq!(
+        bar_value(body, "cost", "cost", &three_days_ago),
+        Some(1_000_000)
+    );
+    let plotted_cost: i64 = chart_bars(body, "cost").iter().map(|bar| bar.value).sum();
+    assert_eq!(
+        plotted_cost, 3_000_000,
+        "the cost chart adds up to the 3 USD the KPI card prints"
+    );
+    assert!(
+        body.contains("3.000000"),
+        "the KPI card agrees with the chart"
+    );
+
+    // Tokens: prompt + completion are separate series, and the two days differ.
+    assert_eq!(bar_value(body, "tokens", "prompt", &today), Some(2_000));
+    assert_eq!(bar_value(body, "tokens", "completion", &today), Some(1_000));
+    assert_eq!(
+        bar_value(body, "tokens", "prompt", &three_days_ago),
+        Some(1_000)
+    );
+    assert_eq!(
+        bar_value(body, "tokens", "completion", &three_days_ago),
+        Some(500)
+    );
+
+    // Failures and missing usage are grouped (independent counts), not stacked.
+    assert_eq!(bar_value(body, "problems", "failed", &today), Some(1));
+    assert_eq!(bar_value(body, "problems", "missing", &today), None);
+    assert_eq!(
+        bar_value(body, "problems", "missing", &three_days_ago),
+        Some(1)
+    );
+
+    // Nothing is plotted outside the 14-day window, and the axis is labelled.
+    let oldest = llm_router::maintenance::utc_day(NOW - 13 * DAY_MS);
+    for bar in chart_bars(body, "cost") {
+        assert!(
+            bar.day.as_str() >= oldest.as_str() && bar.day.as_str() <= today.as_str(),
+            "{} is outside the 14-day window",
+            bar.day
+        );
+        assert!(
+            bar.title.contains(&bar.day),
+            "the tooltip names its day: {}",
+            bar.title
+        );
+    }
+    // The axis names today and every second day before it. 14 labels under a
+    // 300 px card are 21 px apart — narrower than `05/20` — so the axis is thinned
+    // instead of being unreadable on a phone.
+    assert!(
+        body.contains(&format!(">{}/{}</span>", &today[8..10], &today[5..7])),
+        "today is labelled on the axis as dd/mm"
+    );
+    assert_eq!(
+        chart_axis_labels(body, "cost").len(),
+        7,
+        "14 days, one label every second day"
+    );
+}
+
+/// HYP-460: rows older than the window never reach a chart, even though the raw
+/// table stays a 14-row window too.
+#[tokio::test]
+async fn dashboard_charts_stay_inside_the_14_day_window() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("window"))
+        .await;
+
+    let stale = llm_router::maintenance::utc_day(NOW - 20 * DAY_MS);
+    insert(
+        pool,
+        Row::ok("window-stale", NOW - 20 * DAY_MS, key_id, "deepseek-flash").cost(9_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("window-fresh", NOW, key_id, "deepseek-flash").cost(500_000),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+
+    let bars = chart_bars(&page.body, "cost");
+    assert_eq!(bars.len(), 1, "one day in the window has cost: {bars:?}");
+    assert_eq!(bars[0].value, 500_000);
+    assert!(
+        !page.body.contains(&stale),
+        "a row 20 days old must not appear on the dashboard at all"
+    );
+}
+
+/// HYP-460 (QA D3): the breakdown charts read the same window as the daily
+/// charts. They used to bound only the lower end, so a row stamped after the end
+/// of today showed up in top-key / provider / alias bars while the daily charts
+/// and the KPI cards excluded it — one page, two answers.
+#[tokio::test]
+async fn breakdown_charts_ignore_rows_after_the_window() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, in_window) = harness
+        .create_key(&mut browser, &KeyFields::default().label("in-window"))
+        .await;
+    let (_, later) = harness
+        .create_key(&mut browser, &KeyFields::default().label("after-window"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("in-window", NOW, in_window, "deepseek-flash").cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("after-window", NOW + 2 * DAY_MS, later, "future-alias")
+            .cost(5_555_555)
+            .provider("future-provider"),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+
+    let cost: i64 = chart_bars(body, "cost").iter().map(|bar| bar.value).sum();
+    assert_eq!(cost, 1_000_000, "the KPI/chart window ends today");
+
+    for hook in ["top-keys", "providers", "aliases"] {
+        let total: i64 = chart_bars(body, hook).iter().map(|bar| bar.value).sum();
+        assert_eq!(
+            total, 1_000_000,
+            "{hook} must not add up a row dated after the window"
+        );
+    }
+    assert!(
+        !body.contains("future-provider") && !body.contains("future-alias"),
+        "a name only seen after the window must not be charted or listed"
+    );
+    assert!(
+        !body.contains("after-window"),
+        "a key that only spent after the window must not appear"
+    );
+}
+
+/// HYP-460: when a metric has no data but the page has traffic, that one chart
+/// says so — instead of drawing an empty axis that reads like a rendering bug.
+#[tokio::test]
+async fn dashboard_chart_empty_state_is_per_chart() {
+    let (harness, mut browser) = signed_in().await;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("sparse"))
+        .await;
+
+    // A single request whose upstream reported no usage: it is a request (so the
+    // page is not in its global empty state) but it carries no cost or token.
+    insert(
+        &harness.state.pool,
+        Row::ok("sparse-missing", NOW, key_id, "deepseek-flash").missing(),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+
+    assert!(
+        !body.contains("Chưa có request nào trong 14 ngày"),
+        "the page itself is not empty"
+    );
+    assert!(
+        body.contains("data-chart=\"requests\""),
+        "requests is drawn"
+    );
+    assert!(
+        body.contains("data-chart=\"problems\""),
+        "problems is drawn"
+    );
+    assert!(chart_bars(body, "requests")
+        .iter()
+        .any(|bar| bar.series == "ok" && bar.value == 1));
+
+    for (hook, copy) in [
+        ("cost", "14 ngày qua chưa phát sinh chi phí nào."),
+        ("tokens", "14 ngày qua chưa có token nào."),
+    ] {
+        assert!(
+            !body.contains(&format!("data-chart=\"{hook}\"")),
+            "{hook} has nothing to plot, so it draws no axis"
+        );
+        assert!(
+            body.contains(&format!("data-chart-empty=\"{hook}\"")),
+            "{hook} renders its own empty state"
+        );
+        assert!(body.contains(copy), "{hook} explains what is missing");
+        assert!(chart_bars(body, hook).is_empty());
+    }
+}
+
+/// HYP-460: the cost split by provider and by alias is one chart each, drawn from
+/// the same `usage_log` window — the chart, the raw table under it and the
+/// numbers all agree.
+#[tokio::test]
+async fn dashboard_distribution_charts_split_cost_by_provider_and_alias() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("split"))
+        .await;
+
+    // deepseek: 1 + 1 USD across two aliases; openai: 3 USD on one alias.
+    insert(
+        pool,
+        Row::ok("split-1", NOW, key_id, "flash")
+            .provider("deepseek")
+            .cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("split-2", NOW, key_id, "pro")
+            .provider("deepseek")
+            .cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("split-3", NOW, key_id, "mini")
+            .provider("openai")
+            .cost(3_000_000),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+
+    let providers = chart_bars(body, "providers");
+    assert_eq!(
+        providers
+            .iter()
+            .map(|bar| (bar.day.as_str(), bar.value))
+            .collect::<Vec<_>>(),
+        vec![("openai", 3_000_000), ("deepseek", 2_000_000)],
+        "both providers, highest cost first, sums per provider"
+    );
+    assert_eq!(
+        providers[0].width, 100,
+        "the costliest provider fills the track"
+    );
+    assert_eq!(providers[1].width, (100.0_f64 * 2.0 / 3.0).round() as i32);
+    assert!(
+        providers[0].title.contains("openai") && providers[0].title.contains("1 request"),
+        "the tooltip names the provider and its request count: {}",
+        providers[0].title
+    );
+
+    let aliases = chart_bars(body, "aliases");
+    assert_eq!(
+        aliases
+            .iter()
+            .map(|bar| (bar.day.as_str(), bar.value))
+            .collect::<Vec<_>>(),
+        vec![
+            ("mini", 3_000_000),
+            ("flash", 1_000_000),
+            ("pro", 1_000_000),
+        ],
+        "each alias is its own bar, with its own cost"
+    );
+
+    // The raw tables under each chart still carry every name (nothing is hidden by
+    // the chart's five-row summary).
+    for name in ["deepseek", "openai", "mini", "flash", "pro"] {
+        assert!(
+            body.contains(&format!(
+                "<td class=\"font-monospace text-break\">{name}</td>"
+            )),
+            "the raw table under the charts lists {name}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
