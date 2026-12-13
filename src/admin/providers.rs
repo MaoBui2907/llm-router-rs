@@ -987,6 +987,9 @@ struct FormTemplate {
     name: String,
     display_name: String,
     base_url: String,
+    /// Where the model panel's catalogue actually lives — a preset may serve
+    /// chat under one path and models under another (`row_models_url`).
+    catalogue_url: String,
     /// Short description of the pool (count + strategy) — the keys themselves are
     /// never rendered on this page, not even their last4 (that is the key table's
     /// job, so grep "last4" in one template only).
@@ -1129,6 +1132,7 @@ impl FormTemplate {
             name: String::new(),
             display_name: String::new(),
             base_url: String::new(),
+            catalogue_url: String::new(),
             key_hint: String::new(),
             extra_header_names: String::new(),
             extra_headers_text: String::new(),
@@ -1427,7 +1431,6 @@ impl KeysTemplate {
 pub struct ProviderCard {
     pub slug: String,
     pub display_name: String,
-    pub base_url: String,
     pub auth_label: &'static str,
     /// Which plane(s) this provider serves (`0005`). For a configured card it is
     /// read from the row; for a preset nobody has configured it is the preset's
@@ -1594,9 +1597,6 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         cards.push(ProviderCard {
             slug: preset.slug.to_string(),
             display_name: preset.display_name.to_string(),
-            base_url: row
-                .map(|row| row.base_url.clone())
-                .unwrap_or_else(|| preset.base_url.to_string()),
             auth_label: if preset.auth_kind == "bearer" {
                 "bearer"
             } else {
@@ -1636,7 +1636,6 @@ pub fn build_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
         cards.push(ProviderCard {
             slug: row.name.clone(),
             display_name: row.display_name.clone(),
-            base_url: row.base_url.clone(),
             auth_label: row.auth_label(),
             capabilities: row.capabilities(),
             configured: true,
@@ -2192,6 +2191,7 @@ async fn form_error(
                 name: form.name,
                 display_name: form.display_name,
                 base_url: form.base_url,
+                catalogue_url: row_models_url(row),
                 key_hint: pool_hint(row),
                 extra_header_names: row.header_names(),
                 extra_headers_text: form.extra_headers,
@@ -2255,6 +2255,7 @@ async fn form_error(
                 name: form.name,
                 display_name: form.display_name,
                 base_url: form.base_url,
+                catalogue_url: String::new(),
                 key_hint: String::new(),
                 extra_header_names: String::new(),
                 extra_headers_text: form.extra_headers,
@@ -2318,6 +2319,7 @@ async fn edit_form(
         name: row.name.clone(),
         display_name: row.display_name.clone(),
         base_url: row.base_url.clone(),
+        catalogue_url: row_models_url(&row),
         key_hint,
         extra_header_names,
         extra_headers_text: String::new(),
@@ -3375,7 +3377,7 @@ struct ActiveModelsTemplate {
     base: Base,
     provider_id: i64,
     display_name: String,
-    base_url: String,
+    catalogue_url: String,
     models: Vec<ActiveModelRow>,
     model_count: usize,
     error: String,
@@ -3461,8 +3463,8 @@ async fn active_model_options(
         return ActiveModelCatalogue {
             usable: false,
             detail: format!(
-                "GET {}/models trả 200 nhưng 0 model chat dùng được",
-                row.base_url
+                "GET {} trả 200 nhưng 0 model chat dùng được",
+                row_models_url(row)
             ),
             notice: "Provider trả về danh sách model rỗng — nhập tay id model upstream bên dưới."
                 .to_string(),
@@ -3558,7 +3560,7 @@ async fn active_models_answer(
         base,
         provider_id: row.id,
         display_name: row.display_name.clone(),
-        base_url: row.base_url.clone(),
+        catalogue_url: row_models_url(row),
         model_count: models.len(),
         models,
         error,
@@ -3785,7 +3787,6 @@ pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter>
 struct QuotaTemplate {
     provider_name: String,
     display_name: String,
-    base_url: String,
     adapter_id: String,
     evidence: String,
     key_count: usize,
@@ -3912,7 +3913,6 @@ async fn quota_fragment(
     let template = QuotaTemplate {
         provider_name: row.name.clone(),
         display_name: row.display_name.clone(),
-        base_url: row.base_url.clone(),
         adapter_id: adapter
             .map(|adapter| adapter.id())
             .unwrap_or("none")
@@ -4643,10 +4643,6 @@ mod tests {
         assert_eq!(openrouter.toggle_action, "/providers/7/toggle");
         assert_eq!(openrouter.dialog_url, "/providers/dialog?preset=openrouter");
         assert_eq!(openrouter.fallback_url, "/providers/7");
-        // The preset's own default base_url is shown only once there is no row.
-        let ollama = cards.iter().find(|c| c.slug == "ollama").unwrap();
-        assert_eq!(ollama.base_url, "http://localhost:11434/v1");
-
         // A hand-written upstream gets its own card at the end, not a preset slot.
         let rows = vec![card_row("openrouter", 7), card_row("my-gateway", 9)];
         let cards = build_cards(&rows);

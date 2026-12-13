@@ -48,7 +48,7 @@
               {% endfor %}
             </select>
             <div class="form-text">
-              Danh sách lấy từ <code>GET {{ base_url }}/models</code> ({{ form_catalogue_detail }}).
+              Danh sách lấy từ <code>GET {{ catalogue_url }}</code> ({{ form_catalogue_detail }}).
               Model đã active bị khoá — không thêm trùng.
             </div>
           </div>
@@ -79,7 +79,7 @@
 
       <div class="modal-footer">
         <button class="btn btn-outline-secondary" type="button" data-close-dialog>Huỷ</button>
-        <button class="btn btn-primary" type="submit" form="provider-model-form">Thêm model</button>
+        <button class="btn btn-dark" type="submit" form="provider-model-form">Thêm model</button>
       </div>
     </div>
   </div>

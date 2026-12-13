@@ -142,6 +142,26 @@ pub fn classify_status(status: u16, retry_after_secs: Option<i64>, backoff_level
     }
 }
 
+/// [`classify_status`] for a real response, where the body can tell a provider
+/// `403` ("this credential is blocked") from an edge `403` (WAF/Cloudflare
+/// interstitial such as `error code: 1010`).
+///
+/// Only the provider's own JSON error makes the key the suspect. An edge block
+/// is infrastructure: the key stays usable, so no 10-minute cooldown — one
+/// client with an unusual `User-Agent` must not park the only key of a provider
+/// and answer `429 all_keys_cooling` to everyone else.
+pub fn classify_response(
+    status: u16,
+    retry_after_secs: Option<i64>,
+    backoff_level: i64,
+    provider_error_body: bool,
+) -> Effects {
+    if status == 403 && !provider_error_body {
+        return Effects::new(Class::UpstreamFault, None);
+    }
+    classify_status(status, retry_after_secs, backoff_level)
+}
+
 /// Cooldown for a `429` (`docs/routing.md §5`).
 pub fn rate_limit_cooldown_ms(backoff_level: i64, retry_after_secs: Option<i64>) -> i64 {
     match retry_after_secs {

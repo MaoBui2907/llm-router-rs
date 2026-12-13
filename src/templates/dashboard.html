@@ -190,7 +190,6 @@
         <thead>
           <tr>
             <th scope="col">Provider</th>
-            <th scope="col">Base URL</th>
             <th scope="col">Key upstream</th>
             <th scope="col" class="text-end">Alias <span class="small text-body-secondary">đang bật</span></th>
             <th scope="col">Trạng thái</th>
@@ -200,7 +199,6 @@
           {% for p in providers %}
           <tr>
             <td><a class="fw-semibold" href="/providers/{{ p.name }}">{{ p.display_name }}</a><span class="d-block small text-body-secondary font-monospace">{{ p.name }}</span></td>
-            <td class="font-monospace text-break">{{ p.base_url }}</td>
             <td>{% if p.key_label == "không dùng key" %}{% call ui::badge("secondary", p.key_label) %}{% else %}<span class="font-monospace">{{ p.key_label }}</span>{% endif %}</td>
             <td class="text-end font-monospace">{{ p.live_aliases }}</td>
             <td>{% if p.enabled %}{% call ui::badge("success", "bật") %}{% else %}{% call ui::badge("secondary", "tắt") %}{% endif %}</td>

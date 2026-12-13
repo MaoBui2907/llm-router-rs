@@ -35,6 +35,10 @@
   --bs-secondary-color: #55606b;    /*  6.2:1 on canvas (was 2.96:1) */
   --bs-tertiary-bg: #eef1f4;        /* table head / inset / hovered row */
   --bs-border-color: #ccd3db;       /* 1px control boundary: 3.1:1 (WCAG 1.4.11) */
+  /* HYP-453: source token Bootstrap's card/modal/toast/popover frames read.
+     Overriding `--bs-*-border-color` at :root cannot win — each component
+     re-declares it on itself. */
+  --bs-border-color-translucent: var(--bs-border-color);
   --bs-border-radius: .375rem;
   --bs-border-radius-sm: .25rem;
   --bs-border-radius-lg: .5rem;
@@ -62,14 +66,14 @@
   --bs-info-border-subtle: #b5c6e4;
 
   /* ---- components ----------------------------------------------------- */
-  --bs-card-border-color: var(--bs-border-color);
   --bs-card-cap-bg: transparent;
   --bs-card-spacer-x: 1.25rem;
   --bs-card-spacer-y: 1rem;
   --bs-modal-bg: #fff;
   --bs-modal-header-border-color: var(--bs-border-color);
   --bs-modal-footer-border-color: var(--bs-border-color);
-  --bs-modal-border-radius: .5rem;
+  --bs-modal-border-radius: var(--bs-border-radius);
+  --bs-modal-inner-border-radius: calc(var(--bs-border-radius) - var(--bs-border-width));
   --bs-modal-width: 62rem;
   --bs-table-border-color: var(--bs-border-color);
   --bs-table-striped-bg: #fbfbfc;
@@ -177,6 +181,10 @@
   --bs-secondary-color: #55606b;    /*  6.2:1 on canvas (was 2.96:1) */
   --bs-tertiary-bg: #eef1f4;        /* table head / inset / hovered row */
   --bs-border-color: #ccd3db;       /* 1px control boundary: 3.1:1 (WCAG 1.4.11) */
+  /* HYP-453: source token Bootstrap's card/modal/toast/popover frames read.
+     Overriding `--bs-*-border-color` at :root cannot win — each component
+     re-declares it on itself. */
+  --bs-border-color-translucent: var(--bs-border-color);
   --bs-border-radius: .375rem;
   --bs-border-radius-sm: .25rem;
   --bs-border-radius-lg: .5rem;
@@ -204,14 +212,14 @@
   --bs-info-border-subtle: #b5c6e4;
 
   /* ---- components ----------------------------------------------------- */
-  --bs-card-border-color: var(--bs-border-color);
   --bs-card-cap-bg: transparent;
   --bs-card-spacer-x: 1.25rem;
   --bs-card-spacer-y: 1rem;
   --bs-modal-bg: #fff;
   --bs-modal-header-border-color: var(--bs-border-color);
   --bs-modal-footer-border-color: var(--bs-border-color);
-  --bs-modal-border-radius: .5rem;
+  --bs-modal-border-radius: var(--bs-border-radius);
+  --bs-modal-inner-border-radius: calc(var(--bs-border-radius) - var(--bs-border-width));
   --bs-modal-width: 62rem;
   --bs-table-border-color: var(--bs-border-color);
   --bs-table-striped-bg: #fbfbfc;

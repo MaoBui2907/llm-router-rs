@@ -180,6 +180,32 @@ test('theme.css: selector mới ngoài danh sách ngoại lệ vẫn bị chặn
   assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
 });
 
+// HYP-453: Bootstrap compiles the focus ring and checked state as literals, so
+// the CTO allowed four form selectors (the fourth is the checkbox/radio focus
+// ring, which `:checked` alone did not cover). They must pass; a fifth must fail.
+test('theme.css: 4 selector form đã ghi tên (HYP-453) không bị chặn', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/static/theme.css',
+    ':root { --bs-body-bg: #fff; }\n' +
+      '.form-control:focus,\n.form-select:focus { border-color: var(--bs-primary); }\n' +
+      '.form-check-input:checked { background-color: var(--bs-primary); }\n' +
+      '.form-check-input:focus { border-color: var(--bs-primary); }\n',
+  );
+  assert.ok(!failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
+test('theme.css: selector form thứ năm vẫn bị chặn', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/static/theme.css',
+    ':root { --bs-body-bg: #fff; }\n.form-check-input:hover { outline: 0; }\n',
+  );
+  assert.ok(failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
 test('theme.css dùng !important → theme-css-is-tokens', () => {
   const root = fixture();
   write(root, 'src/static/theme.css', ':root { --bs-body-bg: #fff !important; }\n');

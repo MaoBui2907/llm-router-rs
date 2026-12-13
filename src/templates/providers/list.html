@@ -49,9 +49,21 @@
     the dialog after the swap (`htmx:afterSwap`), never before. Backdrop click is
     wired in `app.js` behind `data-close-on-backdrop` — the HTML spec only closes
     a modal `<dialog>` on Escape or an explicit `close()`. -#}
-<dialog id="provider-dialog" class="provider-dialog" aria-label="Cấu hình provider"
-        data-close-on-backdrop>
-  <div id="provider-dialog-body" class="p-3"></div>
+{#- HYP-453: same shell as every other dialog on the page — `modal-shell` on the
+    `<dialog>` and one `.modal-content` inside it. That is the vocabulary
+    `design/prototype-v2/_parts/02.html` documents, and it is what gives this
+    dialog the shared frame: one 1px hairline, one radius, a header rule that
+    runs edge to edge and a footer rule. The mount keeps only the id `app.js`
+    and `docs/api.md` name; padding comes from the fragment's
+    `.modal-body`/`.modal-footer`, so the quota fragment carries its own
+    `.modal-body` (it is the other thing swapped in here). -#}
+<dialog id="provider-dialog" class="provider-dialog modal-shell p-0 border-0"
+        aria-label="Cấu hình provider" data-close-on-backdrop>
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div id="provider-dialog-body"></div>
+    </div>
+  </div>
 </dialog>
 
 {#- ONE placeholder for the provider's "Models" dialog (HYP-444). It sits at

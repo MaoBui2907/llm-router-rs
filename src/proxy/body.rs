@@ -8,10 +8,10 @@
 //! (`docs/api.md §1`). A `serde_json::Value` round trip cannot make that promise:
 //! it reorders keys (`serde_json` without `preserve_order` is a `BTreeMap`), it
 //! normalises numbers (`0.70` → `0.7`), it un-escapes `\u00e9`, and it re-escapes
-//! whatever it thinks is non-ASCII. `tests/proxy.rs` already pins the LLM plane to
-//! byte-identity for that reason; the decision body carries `state` — free-form
-//! text or an arbitrary JSON value — so a round trip would also rewrite the payload
-//! Verathos reads.
+//! whatever it thinks is non-ASCII. `tests/proxy.rs` pins both planes to
+//! byte-identity apart from `model` for that reason; the decision body carries
+//! `state` — free-form text or an arbitrary JSON value — so a round trip would also
+//! rewrite the payload Verathos reads.
 //!
 //! So: locate the **top-level** `"model"` member by scanning JSON structure
 //! (string / number / object / array nesting only, no value materialisation), then

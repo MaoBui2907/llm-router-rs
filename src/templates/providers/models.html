@@ -42,7 +42,7 @@
       {% if free_filter %}· <strong>chỉ model free: {{ matched }}/{{ total }}</strong>{% endif %}
       {% if pages > 1 %}· trang {{ page }}/{{ pages }} ({{ page_size }} model mỗi trang){% endif %}
     </span>
-    <a class="btn btn-sm {% if free_filter %}btn-primary{% else %}btn-outline-secondary{% endif %}"
+    <a class="btn btn-sm {% if free_filter %}btn-dark{% else %}btn-outline-secondary{% endif %}"
        href="{{ toggle_href }}" hx-get="{{ toggle_href }}"
        hx-target="closest [data-model-catalogue]" hx-swap="outerHTML"
        role="switch" aria-checked="{% if free_filter %}true{% else %}false{% endif %}">

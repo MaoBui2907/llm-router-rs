@@ -82,7 +82,7 @@ try {
   await page.waitForSelector('#provider-dialog[open]');
   await page.fill('#preset_key_label', 'probe-key-1');
   await page.fill('#preset_api_key', 'sk-probe-FIXTURE-0001');
-  await page.click('#provider-dialog-body button[type=submit].btn-primary');
+  await page.click('#provider-dialog-body button[type=submit].btn-dark');
   await page.waitForSelector('li[data-provider-card="deepseek"][data-state="on"]');
   // See the file header: the enable answer does not close the dialog by itself.
   await page.keyboard.press('Escape');
@@ -92,7 +92,7 @@ try {
   await page.waitForSelector('#provider-dialog[open] #provider-keys-table');
   await page.fill('#key_label', 'probe-key-2');
   await page.fill('#key_api_key', 'sk-probe-FIXTURE-0002');
-  await page.click('#provider-dialog-body form[action$="/keys"] button[type=submit].btn-primary');
+  await page.click('#provider-dialog-body form[action$="/keys"] button[type=submit].btn-dark');
   await page.waitForFunction(
     () => document.querySelectorAll('#provider-dialog-body #provider-keys-table tbody tr').length === 2,
   );

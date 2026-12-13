@@ -63,7 +63,7 @@ migrations/0001_init.sql
 
 | Method | Path | Ghi chú |
 |---|---|---|
-| POST | `/v1/chat/completions` | stream + non-stream, **body pass-through nguyên văn** |
+| POST | `/v1/chat/completions` | stream + non-stream, **body pass-through nguyên văn trừ `model`** (splice sang `upstream_model`, `docs/api.md §1`) |
 | GET | `/v1/models` | trả danh sách alias đang bật, shape `{"object":"list",...}` |
 
 **Admin web (session cookie, HTML)** — `GET/POST` cho: `/login`, `/logout`, `/` (dashboard), `/providers[/new|/:id|/:id/delete]`, `/models[...]`, `/keys[...]`, `/usage`, `/settings`. Secret của key **chỉ** hiện một lần trên trang kết quả của `POST /keys` (và `POST /keys/:id/rotate`); không có route đọc lại secret.
@@ -81,7 +81,7 @@ migrations/0001_init.sql
 1. `Authorization` → parse `sk-lr-<key_id>_<secret>` → tra `client_key` theo `key_id` (index unique) → xác thực argon2 (hoặc cache hit, §6.2) → kiểm tra `revoked_at`, `expires_at`, `rpm_limit`.
 2. Quota guard: tính `period_start` theo `quota_period` (day/month, UTC) → `INSERT … ON CONFLICT DO NOTHING` cửa sổ → đọc `used_micro_usd`; nếu `used >= limit` → **429** `quota_exceeded` (không gọi upstream). Nếu `used >= warn_ratio` → header cảnh báo + banner trên dashboard.
 3. Parse body **chỉ để lấy field `model`** (routing) bằng `serde_json::Value` trên bản copy; body gửi upstream là **đúng byte nhận được** (`Bytes`, không serialize lại). `model` không map alias → **404** `model_not_found`.
-4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length`), thêm header tĩnh từ `provider.extra_headers_json` (đã chặn `Authorization` + 11 header reserved — `docs/providers.md` §4.1). Auth theo `provider.auth_kind`: `'bearer'` → `Authorization: Bearer <key đã giải mã>`; `'none'` (Ollama/LM Studio/vLLM local) → **không** gửi header `Authorization` nào.
+4. Gọi upstream: `POST {base_url}/chat/completions`, header của client được forward (trừ hop-by-hop + `authorization` + `host` + `content-length` + `user-agent`), thêm header tĩnh từ `provider.extra_headers_json` (đã chặn `Authorization` + 11 header reserved — `docs/providers.md` §4.1). `User-Agent` gửi upstream **luôn** là `rs-router/<CARGO_PKG_VERSION>` (`ROUTER_USER_AGENT`, `src/proxy/attempts.rs`), không bao giờ là UA của client — edge provider chặn theo dấu vân tay UA (`docs/routing.md §5`). Auth theo `provider.auth_kind`: `'bearer'` → `Authorization: Bearer <key đã giải mã>`; `'none'` (Ollama/LM Studio/vLLM local) → **không** gửi header `Authorization` nào.
 5. Response: forward status + header (trừ hop-by-hop) + body nguyên văn.
 6. Sau khi nhận đủ body: trích `usage` → tính cost → ghi `usage_log` (bất đồng bộ, §7.3) → cộng `used_micro_usd` nguyên tử.
 7. Trả header: `x-request-id`, các header rate-limit (§8.3).
@@ -212,7 +212,7 @@ Chuẩn OpenAI: `{"error":{"message","type","code","request_id"}}`. Error nội 
 | 4 | Đơn vị quota | **micro-USD**, kỳ `day|month` UTC, warn 80% | Bảo vệ ngân sách thật; token giữ để thống kê |
 | 5 | Giá | snapshot vào `usage_log`, giá theo `model_alias`, micro-USD/1M token | Đối soát lại được, không bị đổi giá quá khứ |
 | 6 | Cost cached | trừ `cached_tokens` khỏi `prompt_tokens` rồi cộng theo giá cached | Không tính đôi |
-| 7 | Body handling | pass-through byte-identical; chỉ **đọc** `model` + tee-parse usage | Ràng buộc cứng của project |
+| 7 | Body handling | pass-through byte-identical **trừ** giá trị `model` khi alias khác upstream id (byte surgery, `with_model`); body không patch được thì forward nguyên văn + warn | UI cho phép đặt upstream model khác alias ⇒ phải áp, nếu không mapping vô hiệu (HYP-452) |
 | 8 | Thiếu usage ở stream | NULL + `usage_source='missing'`, cost 0, có badge | Không bịa số; pass-through vẫn đúng |
 | 9 | Quota enforcement | **Admission đồng bộ**: kiểm tra + giữ `pending_micro_usd` trong 1 transaction `BEGIN IMMEDIATE` **trước** khi gọi upstream; writer batch chỉ hạ `pending` và cộng `used` | Không dựa vào batch 250 ms (nhiều request cùng lọt cửa); overshoot chỉ còn do ước lượng `est` thấp hơn `actual`, không phải hằng số 1 request |
 | 10 | Reset quota | cửa sổ lazy theo UTC, không cron | Ít bộ phận chuyển động |

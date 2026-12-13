@@ -21,18 +21,28 @@
 
     `providers/keys.html` is included rather than nested so it shares this
     fragment's `base`/CSRF context and the `key_*` fields below.
+
+    HYP-453: the fragment carries the **same modal skeleton** as the other four
+    dialogs (`providers/active_models.html`, `active_models_form.html`,
+    `models/dialog.html`, `macros.html::confirm_dialog`) — `.modal-header`,
+    `.modal-body`, `.modal-footer` inside `.modal-content` in `providers/list.html`.
+    Before that it hand-rolled a `border-bottom` header and a footer with no
+    rule, both inset by the mount's `p-3`, so this one dialog had a different
+    header rule, a different padding rhythm and no frame at all.
 -#}
 {% import "macros.html" as ui %}
-<div class="d-flex flex-wrap align-items-center gap-2 border-bottom pb-2 mb-3">
-  <h2 class="h5 mb-0" id="provider-dialog-title">{{ display_name }}</h2>
-  <code class="small text-body-secondary">{{ slug }}</code>
-  {% if provider_id != 0 %}
-    {% if enabled %}{% call ui::badge("success", "bật") %}{% else %}{% call ui::badge("secondary", "tắt") %}{% endif %}
-  {% endif %}
-  <button class="btn-close ms-auto" type="button" data-close-dialog
-          aria-label="Đóng"></button>
+<div class="modal-header">
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <h2 class="modal-title h5 mb-0" id="provider-dialog-title">{{ display_name }}</h2>
+    <code class="small text-body-secondary">{{ slug }}</code>
+    {% if provider_id != 0 %}
+      {% if enabled %}{% call ui::badge("success", "bật") %}{% else %}{% call ui::badge("secondary", "tắt") %}{% endif %}
+    {% endif %}
+  </div>
+  <button class="btn-close" type="button" data-close-dialog aria-label="Đóng"></button>
 </div>
 
+<div class="modal-body">
 {% if provider_id != 0 && !enabled %}
   <div class="alert alert-warning d-flex align-items-center gap-2 mb-3" role="status">
     <span aria-hidden="true">!</span>
@@ -65,7 +75,8 @@
     <p class="small text-body-secondary">{{ note }}</p>
   {% endif %}
 
-  <form class="d-flex flex-column gap-3" method="post" action="/providers/preset/{{ slug }}/enable"
+  <form id="provider-enable-form" class="d-flex flex-column gap-3" method="post"
+        action="/providers/preset/{{ slug }}/enable"
         hx-post="/providers/preset/{{ slug }}/enable" hx-target="#providers-grid" hx-swap="outerHTML"
         hx-push-url="false">
     <input type="hidden" name="_csrf" value="{{ base.csrf }}">
@@ -87,10 +98,6 @@
         </div>
       </fieldset>
     {% endif %}
-    <div class="d-flex gap-2">
-      <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
-      <button class="btn btn-primary" type="submit">Bật provider</button>
-    </div>
   </form>
 {% else %}
   <div class="row g-4">
@@ -127,8 +134,16 @@
     </section>
   </div>
 
-  <div class="d-flex gap-2 mt-3">
-    <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
-  </div>
-
 {% endif %}
+</div>
+
+{#- The submit button lives in the footer and is tied to the form with the
+    plain-HTML `form="…"` attribute — the same pattern
+    `providers/active_models_form.html` already uses, so no button is nested in
+    a body while the rest of the skeleton stays one column. -#}
+<div class="modal-footer">
+  <button class="btn btn-outline-secondary" type="button" data-close-dialog>Đóng</button>
+  {% if provider_id == 0 %}
+    <button class="btn btn-dark" type="submit" form="provider-enable-form">Bật provider</button>
+  {% endif %}
+</div>
