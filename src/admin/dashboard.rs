@@ -838,11 +838,17 @@ fn build_daily_chart(
         });
     }
 
-    // Two gridlines under the bars is enough to read a 152 px plot, and three
-    // numbers always land exactly on 0 %, 50 % and 100 % of the HTML axis column
-    // (`justify-content-between`), which is how they stay aligned with the lines.
+    // The top and the baseline always sit on 0 % and 100 % of the HTML axis
+    // column (`justify-content-between`). A middle number is only honest when the
+    // maximum halves exactly: with max = 3 requests the halfway line is 1.5, so a
+    // "1" printed there would point at a height that is not 1.
     let ticks: Vec<TickView> = if has_data {
-        [max, max / 2, 0]
+        let mut values = vec![max];
+        if max % 2 == 0 {
+            values.push(max / 2);
+        }
+        values.push(0);
+        values
             .into_iter()
             .map(|value| TickView {
                 y: PLOT_BOTTOM - scale(value, max),
@@ -1138,8 +1144,8 @@ mod tests {
                 .iter()
                 .map(|t| t.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["1", "0", "0"],
-            "max/2 rounds down, so the middle tick repeats zero — the top one is real"
+            vec!["1", "0"],
+            "1 does not halve, so the axis has no middle number that could lie"
         );
         assert_eq!(chart.ticks[0].y, PLOT_TOP);
         assert_eq!(chart.ticks[1].y, PLOT_BOTTOM);
@@ -1218,6 +1224,59 @@ mod tests {
             .min()
             .expect("bars are drawn");
         assert_eq!(tallest, PLOT_TOP);
+    }
+
+    #[test]
+    fn an_odd_maximum_never_prints_a_middle_tick_that_lies() {
+        // 3 requests: the halfway line is at 1.5, so a "1" label would point at a
+        // height that is not 1. Only an even maximum gets a middle number.
+        for (max, domain, expected) in [
+            (3_i64, AxisDomain::Requests, vec!["3", "0"]),
+            (4, AxisDomain::Requests, vec!["4", "2", "0"]),
+            (2_000_000, AxisDomain::Usd, vec!["2", "1", "0"]),
+            (11_505, AxisDomain::Tokens, vec!["11\u{202f}505", "0"]),
+        ] {
+            let points = vec![DayPoint {
+                day: "2026-12-08".to_string(),
+                requests: 0,
+                prompt: 0,
+                completion: 0,
+                cost: 0,
+                missing: 0,
+                failed: 0,
+            }];
+            let chart = build_daily_chart(
+                ChartSpec {
+                    hook: "requests",
+                    heading: String::new(),
+                    unit: "request",
+                    domain,
+                    mode: ChartMode::Grouped,
+                    empty: String::new(),
+                },
+                &points,
+                vec![ChartSeries {
+                    key: "ok",
+                    label: "ok",
+                    tone: "success",
+                    unit_word: "request",
+                    values: vec![max],
+                }],
+            );
+            assert_eq!(
+                chart
+                    .ticks
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "max {max}"
+            );
+            assert_eq!(
+                chart.ticks[0].y, PLOT_TOP,
+                "the top tick is still the top of the plot"
+            );
+        }
     }
 
     #[test]
