@@ -301,7 +301,10 @@ async fn page_statement_count_does_not_grow_with_the_number_of_rows() {
     );
 
     // The dashboard is fixed too: 1 settings read, the 14-day rollup, the top-keys
-    // query, the provider list and the counter row = 5, plus the 1 auth statement.
+    // query, the provider/alias distribution, the provider list and the counter row
+    // = 6, plus the 1 auth statement. The distribution query (HYP-460) is one
+    // `UNION ALL` for both charts, not one statement per series — that is why it is
+    // a constant +1 and not a proportional one.
     let dashboard_small = statements_for(&harness, &mut browser, "/").await;
     insert_usage(&harness.state.pool, key_id, 60, 40).await;
     let dashboard_large = statements_for(&harness, &mut browser, "/").await;
@@ -310,8 +313,8 @@ async fn page_statement_count_does_not_grow_with_the_number_of_rows() {
         "the dashboard must not issue one statement per day or per key"
     );
     assert_eq!(
-        dashboard_large, 6,
-        "the dashboard query budget is 6 statements: 1 auth session read + 5 handler reads"
+        dashboard_large, 7,
+        "the dashboard query budget is 7 statements: 1 auth session read + 6 handler reads"
     );
 }
 

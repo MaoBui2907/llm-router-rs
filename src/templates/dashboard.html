@@ -62,50 +62,102 @@
   </div>
 </div>
 
-<div class="card mb-4">
-  <div class="card-header d-flex align-items-center justify-content-between">
-    <h2 class="h6 mb-0">Theo ngày</h2>
-    <span class="small text-body-secondary">Múi giờ UTC · 14 dòng</span>
-  </div>
-  {% if !has_traffic %}
+{% if !has_traffic %}
+  <div class="card mb-4">
+    <div class="card-header d-flex align-items-center justify-content-between">
+      <h2 class="h6 mb-0">Usage 14 ngày</h2>
+      <span class="small text-body-secondary">Múi giờ UTC · 14 ngày</span>
+    </div>
     <div class="card-body text-center py-5">
       <p class="fw-semibold mb-1">Chưa có request nào trong 14 ngày</p>
-      <p class="text-body-secondary mb-2">Phát một client key ở <a href="/keys">Client key</a> rồi gọi <code>POST /v1/chat/completions</code> — bảng này sẽ có số ngay sau khi request kết thúc.</p>
+      <p class="text-body-secondary mb-2">Phát một client key ở <a href="/keys">Client key</a> rồi gọi <code>POST /v1/chat/completions</code> — biểu đồ này sẽ có số ngay sau khi request kết thúc.</p>
       <a class="btn btn-dark btn-sm" href="/keys/new">Tạo client key</a>
     </div>
-  {% else %}
-    <div class="table-responsive">
-      <table class="table table-sm table-hover align-middle mb-0">
-        <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
-        <thead class="table-group-divider">
-          <tr>
-            <th scope="col">Ngày</th>
-            <th scope="col" class="text-end">Request</th>
-            <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
-            <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
-            <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
-            <th scope="col" class="text-end">Thiếu usage</th>
-            <th scope="col" class="text-end">Lỗi</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for d in days %}
-          <tr>
-            <td class="font-monospace">{{ d.day }}</td>
-            <td class="text-end font-monospace">{{ d.requests }}</td>
-            <td class="text-end font-monospace">{{ d.prompt_tokens }}</td>
-            <td class="text-end font-monospace">{{ d.completion_tokens }}</td>
-            <td class="text-end font-monospace">{{ d.cost }}</td>
-            <td class="text-end font-monospace">{% if d.missing != "0" %}{% call ui::badge("warning", d.missing) %}{% else %}{{ d.missing }}{% endif %}</td>
-            <td class="text-end font-monospace">{% if d.failed != "0" %}{% call ui::badge("danger", d.failed) %}{% else %}{{ d.failed }}{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+  </div>
+{% else %}
+  {#- The four daily charts, drawn server-side as inline SVG (HYP-460): no chart
+      library, no CDN, no JavaScript, and every bar carries its raw value in
+      `data-value` so a test can read the plotted number back. `w-100` +
+      `viewBox` is what keeps them intact from 360 px to 1200 px. -#}
+  <div class="card mb-4">
+    <div class="card-header d-flex align-items-center justify-content-between">
+      <h2 class="h6 mb-0">Usage 14 ngày</h2>
+      <span class="small text-body-secondary">Múi giờ UTC · 14 ngày</span>
+    </div>
+    <div class="card-body">
+      {% for chart in charts %}
+        <section class="mb-4" data-chart-section="{{ chart.hook }}">
+          <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+            <h3 class="h6 mb-0">{{ chart.heading }} <span class="small text-body-secondary fw-normal">{{ chart.unit }}</span></h3>
+            {% if chart.series.len() > 1 %}
+              <ul class="list-unstyled d-flex flex-wrap gap-2 mb-0 small">
+                {% for s in chart.series %}
+                  <li class="d-flex align-items-center gap-1">{% call ui::badge(s.tone, s.label) %}</li>
+                {% endfor %}
+              </ul>
+            {% endif %}
+          </div>
+          {% if chart.has_data %}
+            <svg class="w-100" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.aria }}" data-chart="{{ chart.hook }}">
+              {% for t in chart.ticks %}
+                <line class="text-body-tertiary" x1="{{ chart.plot_left }}" x2="{{ chart.plot_right }}" y1="{{ t.y }}" y2="{{ t.y }}" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
+                <text class="text-body-secondary" x="{{ t.label_x }}" y="{{ t.label_y }}" text-anchor="end" font-size="10">{{ t.label }}</text>
+              {% endfor %}
+              <line class="text-body-tertiary" x1="{{ chart.plot_left }}" x2="{{ chart.plot_right }}" y1="{{ chart.plot_bottom }}" y2="{{ chart.plot_bottom }}" stroke="currentColor" stroke-width="1"></line>
+              {% for s in chart.series %}
+                {% if s.tone == "primary" %}<g class="text-primary">{% else if s.tone == "secondary" %}<g class="text-secondary">{% else if s.tone == "success" %}<g class="text-success">{% else if s.tone == "warning" %}<g class="text-warning">{% else %}<g class="text-danger">{% endif %}
+                  {% for bar in s.bars %}
+                    <rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" fill="currentColor" data-day="{{ bar.day }}" data-series="{{ bar.series }}" data-value="{{ bar.value }}"><title>{{ bar.title }}</title></rect>
+                  {% endfor %}
+                </g>
+              {% endfor %}
+              {% for l in chart.labels %}
+                <text class="text-body-secondary" x="{{ l.x }}" y="{{ chart.label_y }}" text-anchor="middle" font-size="10">{{ l.text }}</text>
+              {% endfor %}
+            </svg>
+          {% else %}
+            <p class="text-body-secondary small mb-0" data-chart-empty="{{ chart.hook }}">{{ chart.empty }}</p>
+          {% endif %}
+        </section>
+      {% endfor %}
+    </div>
+    <div class="card-body border-top pt-3">
+      <details>
+        <summary class="small text-body-secondary">Số liệu thô theo ngày — bảng đầy đủ 14 dòng</summary>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <caption class="px-3">Usage tổng hợp theo ngày, 14 ngày gần nhất</caption>
+            <thead class="table-group-divider">
+              <tr>
+                <th scope="col">Ngày</th>
+                <th scope="col" class="text-end">Request</th>
+                <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
+                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">Thiếu usage</th>
+                <th scope="col" class="text-end">Lỗi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for d in days %}
+              <tr>
+                <td class="font-monospace">{{ d.day }}</td>
+                <td class="text-end font-monospace">{{ d.requests }}</td>
+                <td class="text-end font-monospace">{{ d.prompt_tokens }}</td>
+                <td class="text-end font-monospace">{{ d.completion_tokens }}</td>
+                <td class="text-end font-monospace">{{ d.cost }}</td>
+                <td class="text-end font-monospace">{% if d.missing != "0" %}{% call ui::badge("warning", d.missing) %}{% else %}{{ d.missing }}{% endif %}</td>
+                <td class="text-end font-monospace">{% if d.failed != "0" %}{% call ui::badge("danger", d.failed) %}{% else %}{{ d.failed }}{% endif %}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
     <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</div>
-  {% endif %}
-</div>
+  </div>
+{% endif %}
 
 <div class="row g-3 mb-4">
   <div class="col-12 col-xl-7">
@@ -120,31 +172,53 @@
           <p class="text-body-secondary mb-0">Key chỉ xuất hiện ở đây sau request đầu tiên có token và cost.</p>
         </div>
       {% else %}
-        <div class="table-responsive">
-          <table class="table table-sm table-hover align-middle mb-0">
-            <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
-            <thead>
-              <tr>
-                <th scope="col">Key</th>
-                <th scope="col" class="text-end">Request</th>
-                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for k in top_keys %}
-              <tr>
-                <td>
-                  {% match k.key_id %}
-                    {% when Some with (id) %}<a class="fw-semibold" href="/keys/{{ id }}"><strong>{{ k.label }}</strong></a>
-                    {% when None %}<span class="fw-semibold"><strong>{{ k.label }}</strong></span>
-                  {% endmatch %}
-                </td>
-                <td class="text-end font-monospace">{{ k.requests }}</td>
-                <td class="text-end font-monospace">{{ k.cost }}</td>
-              </tr>
+        <div class="card-body">
+          {% if top_keys_chart.has_data %}
+            <svg class="w-100" viewBox="0 0 {{ top_keys_chart.width }} {{ top_keys_chart.height }}" role="img" aria-label="{{ top_keys_chart.title }}" data-chart="{{ top_keys_chart.hook }}">
+              {% if top_keys_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
+                {% for row in top_keys_chart.rows %}
+                  <rect x="{{ top_keys_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ top_keys_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
+                {% endfor %}
+              </g>
+              {% for row in top_keys_chart.rows %}
+                <text class="text-body" x="{{ top_keys_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
+                <text class="text-body-secondary font-monospace" x="{{ top_keys_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
               {% endfor %}
-            </tbody>
-          </table>
+            </svg>
+          {% else %}
+            <p class="text-body-secondary small mb-0">{{ top_keys_chart.empty }}</p>
+          {% endif %}
+        </div>
+        <div class="card-body border-top pt-3">
+          <details>
+            <summary class="small text-body-secondary">Số liệu thô — 5 key chi phí cao nhất</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm table-hover align-middle mb-0">
+                <caption class="px-3">5 client key phát sinh chi phí cao nhất trong 14 ngày</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Key</th>
+                    <th scope="col" class="text-end">Request</th>
+                    <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for k in top_keys %}
+                  <tr>
+                    <td>
+                      {% match k.key_id %}
+                        {% when Some with (id) %}<a class="fw-semibold" href="/keys/{{ id }}"><strong>{{ k.label }}</strong></a>
+                        {% when None %}<span class="fw-semibold"><strong>{{ k.label }}</strong></span>
+                      {% endmatch %}
+                    </td>
+                    <td class="text-end font-monospace">{{ k.requests }}</td>
+                    <td class="text-end font-monospace">{{ k.cost }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </div>
         {% if top_keys_truncated %}<div class="card-footer small text-body-secondary">Chỉ hiện 5 key chi phí cao nhất — xem đủ ở <a href="/usage">Usage</a>.</div>{% endif %}
       {% endif %}
@@ -171,6 +245,113 @@
     </div>
   </div>
 </div>
+
+{% if has_traffic %}
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-xl-6">
+      <div class="card h-100">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Chi phí theo provider</h2>
+          <a class="small" href="/providers">Quản lý provider</a>
+        </div>
+        <div class="card-body">
+          {% if provider_chart.has_data %}
+            <svg class="w-100" viewBox="0 0 {{ provider_chart.width }} {{ provider_chart.height }}" role="img" aria-label="{{ provider_chart.title }}" data-chart="{{ provider_chart.hook }}">
+              {% if provider_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
+                {% for row in provider_chart.rows %}
+                  <rect x="{{ provider_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ provider_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
+                {% endfor %}
+              </g>
+              {% for row in provider_chart.rows %}
+                <text class="text-body" x="{{ provider_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
+                <text class="text-body-secondary font-monospace" x="{{ provider_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
+              {% endfor %}
+            </svg>
+          {% else %}
+            <p class="text-body-secondary small mb-0">{{ provider_chart.empty }}</p>
+          {% endif %}
+        </div>
+        <div class="card-body border-top pt-3">
+          <details>
+            <summary class="small text-body-secondary">Số liệu thô — mọi provider</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm align-middle mb-0">
+                <caption class="px-3">Chi phí và request theo provider trong 14 ngày</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Provider</th>
+                    <th scope="col" class="text-end">Request</th>
+                    <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in providers_by_provider %}
+                  <tr>
+                    <td class="font-monospace text-break">{{ row.name }}</td>
+                    <td class="text-end font-monospace">{{ row.requests }}</td>
+                    <td class="text-end font-monospace">{{ row.cost }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-6">
+      <div class="card h-100">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Chi phí theo model alias</h2>
+          <a class="small" href="/models">Quản lý alias</a>
+        </div>
+        <div class="card-body">
+          {% if alias_chart.has_data %}
+            <svg class="w-100" viewBox="0 0 {{ alias_chart.width }} {{ alias_chart.height }}" role="img" aria-label="{{ alias_chart.title }}" data-chart="{{ alias_chart.hook }}">
+              {% if alias_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
+                {% for row in alias_chart.rows %}
+                  <rect x="{{ alias_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ alias_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
+                {% endfor %}
+              </g>
+              {% for row in alias_chart.rows %}
+                <text class="text-body" x="{{ alias_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
+                <text class="text-body-secondary font-monospace" x="{{ alias_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
+              {% endfor %}
+            </svg>
+          {% else %}
+            <p class="text-body-secondary small mb-0">{{ alias_chart.empty }}</p>
+          {% endif %}
+        </div>
+        <div class="card-body border-top pt-3">
+          <details>
+            <summary class="small text-body-secondary">Số liệu thô — mọi model alias</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm align-middle mb-0">
+                <caption class="px-3">Chi phí và request theo model alias trong 14 ngày</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Alias</th>
+                    <th scope="col" class="text-end">Request</th>
+                    <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in providers_by_alias %}
+                  <tr>
+                    <td class="font-monospace text-break">{{ row.name }}</td>
+                    <td class="text-end font-monospace">{{ row.requests }}</td>
+                    <td class="text-end font-monospace">{{ row.cost }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </div>
+{% endif %}
 
 <div class="card">
   <div class="card-header d-flex align-items-center justify-content-between">

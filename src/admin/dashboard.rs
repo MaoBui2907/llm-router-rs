@@ -1,19 +1,42 @@
 //! `GET /` — the dashboard (`docs/api.md §2`, `docs/tasks.md §T6` AC-1).
 //!
-//! Everything on this page comes from one of three places:
+//! Everything on this page comes from one of four places:
 //!
 //! * the **14-day rollup** — `v_usage_daily` (`docs/schema.md §9`), the view the
 //!   spec names as the dashboard source, aggregated per UTC day;
 //! * **top keys** — `usage_log` over the same window, five rows, ordered by
 //!   settled cost. The label is the snapshot taken at request time, so a renamed
 //!   or deleted key still shows what it spent;
+//! * the **provider / alias split** — the same window grouped two ways in one
+//!   `UNION ALL` statement, so the distributions cost the page a single query;
 //! * **provider status** — `provider` left-joined to its live aliases.
 //!
 //! The window is computed from the injectable clock (`state.now()`), not from
 //! SQLite's `now()`, so a test can own "today" and assert on exact days.
 //!
+//! ## Charts are SVG the server draws (HYP-460)
+//!
+//! `docs/spec.md §2` forbids a build step and a CDN, and `base.html` promises
+//! every page renders without JavaScript, so the dashboard plots its numbers as
+//! **inline SVG built here**: a chart is a list of `<rect>`s whose coordinates
+//! are already in the SVG's own viewBox units. The template only loops — there is
+//! no arithmetic in markup, no `style=`, and no `<script>`.
+//!
+//! Two consequences worth naming:
+//!
+//! * **The numbers stay assertable.** Each `<rect>` carries `data-day`,
+//!   `data-series` and `data-value`, so `tests/dashboard_usage.rs` can read the
+//!   plotted value back and compare it with the seeded `usage_log` instead of
+//!   trusting a picture. `scripts/qa/dashboard-charts-probe.mjs` does the same
+//!   through a real browser and also checks the layout at 360/768/1200 px.
+//! * **Colour is a Bootstrap class, never a literal.** Rectangles are filled with
+//!   `currentColor` inside a `<g class="text-…">`, so `theme.css` and
+//!   `scripts/ci/ui-config.mjs` stay untouched and the static UI gate
+//!   (`scripts/ci/ui-gate.mjs`) resolves every class against Bootstrap dist.
+//!
 //! Secrets: every field rendered here is a count, a price, a name or a badge.
-//! No ciphertext, no `last4`, no client secret (`docs/api.md §2`).
+//! No ciphertext, no `last4`, no client secret, no upstream base URL — the charts
+//! plot provider and alias *names* only (`docs/api.md §2`).
 
 use askama::Template;
 use axum::extract::State;
@@ -27,10 +50,44 @@ use crate::admin::{AdminError, AdminSession};
 use crate::settings;
 use crate::state::AppState;
 
-/// Days shown in the rollup table (`docs/tasks.md §T6` AC-1: 14 days).
+/// Days shown in the rollup (`docs/tasks.md §T6` AC-1: 14 days).
 pub const DASHBOARD_DAYS: i64 = 14;
 /// How many keys the "top spenders" card lists.
 pub const TOP_KEYS: i64 = 5;
+/// How many provider / alias rows a distribution chart lists before the tail is
+/// only visible in the raw table under it.
+pub const TOP_BREAKDOWNS: usize = 5;
+
+// --- chart geometry -------------------------------------------------------
+//
+// The SVG canvas is a fixed 720 × 184 viewBox stretched by `w-100`, so one set of
+// integer coordinates works from 360 px to 1200 px: the browser scales the whole
+// picture and the layout cannot break. Integer units also mean the coordinates
+// in the tests come out exact (no float formatting in markup).
+const CHART_W: i32 = 720;
+/// Left edge of the plot area — room for the y-axis labels.
+const PLOT_LEFT: i32 = 64;
+/// Right edge of the plot area.
+const PLOT_RIGHT: i32 = 708;
+/// Top of the tallest possible bar.
+const PLOT_TOP: i32 = 8;
+/// The baseline: zero.
+const PLOT_BOTTOM: i32 = 152;
+const PLOT_H: i32 = PLOT_BOTTOM - PLOT_TOP;
+const CHART_H: i32 = 184;
+/// One day = one column.
+const SLOT_W: i32 = (PLOT_RIGHT - PLOT_LEFT) / DASHBOARD_DAYS as i32;
+/// The bar inside a column, with breathing room on both sides.
+const BAR_W: i32 = SLOT_W - 14;
+/// Horizontal charts (top keys, distributions): the label column, the bar track
+/// and the right-aligned value column.
+const H_CHART_W: i32 = 720;
+const H_LABEL_RIGHT: i32 = 168;
+const H_BAR_LEFT: i32 = 176;
+const H_BAR_MAX: i32 = 452;
+const H_VALUE_RIGHT: i32 = 712;
+const H_ROW_H: i32 = 26;
+const H_BAR_H: i32 = 12;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/", get(index))
@@ -45,6 +102,19 @@ struct DayRow {
     cost_micro_usd: i64,
     requests_missing_usage: i64,
     requests_failed: i64,
+}
+
+/// One day of the window with its **raw** numbers. The table formats them, the
+/// charts scale them; both read the same values, so a chart cannot disagree with
+/// the numbers printed under it.
+struct DayPoint {
+    day: String,
+    requests: i64,
+    prompt: i64,
+    completion: i64,
+    cost: i64,
+    missing: i64,
+    failed: i64,
 }
 
 pub struct DayView {
@@ -68,6 +138,23 @@ struct TopKeyRow {
 pub struct TopKeyView {
     pub label: String,
     pub key_id: Option<i64>,
+    pub cost: String,
+    pub requests: String,
+}
+
+/// One row of the provider/alias split: the same `UNION ALL` statement returns
+/// both groups, distinguished by `kind`.
+#[derive(FromRow)]
+struct BreakdownRow {
+    kind: String,
+    name: Option<String>,
+    cost_micro_usd: i64,
+    requests: i64,
+}
+
+/// One name in a provider/alias/raw table.
+pub struct BreakdownView {
+    pub name: String,
     pub cost: String,
     pub requests: String,
 }
@@ -102,12 +189,146 @@ struct TotalsRow {
     keys_over_warn: i64,
 }
 
+// --- chart view models ----------------------------------------------------
+
+/// One `<rect>` of a chart, positioned in viewBox units.
+pub struct BarView {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// `YYYY-MM-DD`, or the row name for a horizontal chart.
+    pub day: String,
+    /// The series this bar belongs to (`cost`, `prompt`, `completion`, `ok`,
+    /// `failed`, `missing`, `share`).
+    pub series: &'static str,
+    /// The raw number the height was scaled from, in micro-USD / tokens /
+    /// requests depending on the chart.
+    pub value: i64,
+    /// The `<title>` tooltip: day, series and the number in the chart's unit.
+    pub title: String,
+}
+
+/// Bars that share a colour and a legend entry.
+pub struct SeriesView {
+    pub label: String,
+    /// Bootstrap colour word: `primary`, `secondary`, `success` or `danger`.
+    /// The template maps it to a `text-*` class so the fill follows
+    /// `currentColor`.
+    pub tone: &'static str,
+    pub bars: Vec<BarView>,
+}
+
+pub struct TickView {
+    pub y: i32,
+    pub label: String,
+    /// Where the tick's number is written — pre-computed so the template holds no
+    /// arithmetic.
+    pub label_x: i32,
+    pub label_y: i32,
+}
+
+pub struct AxisLabelView {
+    pub x: i32,
+    pub text: String,
+}
+
+/// A stacked/grouped bar chart over the 14-day window.
+pub struct DailyChartView {
+    /// `data-chart` hook the tests and the QA probe slice on.
+    pub hook: &'static str,
+    pub heading: String,
+    pub unit: &'static str,
+    pub aria: String,
+    pub series: Vec<SeriesView>,
+    pub ticks: Vec<TickView>,
+    pub labels: Vec<AxisLabelView>,
+    /// False when every plotted value is zero: the card then says so instead of
+    /// drawing an empty axis that reads like a crash.
+    pub has_data: bool,
+    pub empty: String,
+    pub width: i32,
+    pub height: i32,
+    pub plot_left: i32,
+    pub plot_right: i32,
+    pub plot_top: i32,
+    pub plot_bottom: i32,
+    pub label_y: i32,
+    pub stacked: bool,
+}
+
+/// One horizontal bar: a name, its bar and the formatted value.
+pub struct RowBarView {
+    pub label: String,
+    pub name: String,
+    pub value: String,
+    pub raw: i64,
+    pub y: i32,
+    pub w: i32,
+    pub text_y: i32,
+    pub title: String,
+}
+
+/// A horizontal bar chart — the shape the top-keys and provider/alias cards use.
+pub struct BreakdownChartView {
+    pub hook: &'static str,
+    pub aria: String,
+    pub tone: &'static str,
+    pub rows: Vec<RowBarView>,
+    pub has_data: bool,
+    pub empty: String,
+    pub title: String,
+    pub width: i32,
+    pub height: i32,
+    pub bar_left: i32,
+    pub bar_h: i32,
+    pub label_right: i32,
+    pub value_right: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AxisDomain {
+    Usd,
+    Tokens,
+    Requests,
+}
+
+/// Stacked (sum to the day's total) or grouped (independent counts).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChartMode {
+    Stacked,
+    Grouped,
+}
+
+struct ChartSeries {
+    key: &'static str,
+    label: &'static str,
+    tone: &'static str,
+    unit_word: &'static str,
+    values: Vec<i64>,
+}
+
+struct ChartSpec {
+    hook: &'static str,
+    heading: String,
+    unit: &'static str,
+    domain: AxisDomain,
+    mode: ChartMode,
+    empty: String,
+}
+
 #[derive(Template)]
 #[template(path = "dashboard.html")]
 struct DashboardTemplate {
     base: Base,
     days: Vec<DayView>,
+    charts: Vec<DailyChartView>,
     top_keys: Vec<TopKeyView>,
+    top_keys_chart: BreakdownChartView,
+    provider_chart: BreakdownChartView,
+    alias_chart: BreakdownChartView,
+    providers_by_provider: Vec<BreakdownView>,
+    providers_by_alias: Vec<BreakdownView>,
     providers: Vec<ProviderStatusView>,
     period_label: String,
     total_cost: String,
@@ -161,7 +382,7 @@ async fn index(
     .fetch_all(&state.pool)
     .await?;
 
-    // Totals come from the same typed rows, so the KPI cards and the table cannot
+    // Totals come from the same typed rows, so the KPI cards and the charts cannot
     // disagree and no extra query is spent on them.
     let total_cost_micro: i64 = rows
         .iter()
@@ -175,41 +396,43 @@ async fn index(
     let total_missing: i64 = rows.iter().map(|row| row.requests_missing_usage).sum();
     let total_failed: i64 = rows.iter().map(|row| row.requests_failed).sum();
 
-    // Zero-fill: the table always shows 14 rows, newest first, so "no traffic on
-    // the 3rd" is visibly a zero rather than a missing line.
+    // Zero-fill: the window always has 14 points, newest first here, so "no
+    // traffic on the 3rd" is a visible zero rather than a missing line.
     let mut by_day = std::collections::HashMap::new();
     for row in rows {
         by_day.insert(row.day.clone(), row);
     }
-    let mut days: Vec<DayView> = Vec::with_capacity(DASHBOARD_DAYS as usize);
+    let mut points: Vec<DayPoint> = Vec::with_capacity(DASHBOARD_DAYS as usize);
     for offset in 0..DASHBOARD_DAYS {
         let day = crate::maintenance::utc_day(now - offset * 86_400_000);
         let row = by_day.remove(&day);
-        days.push(DayView {
+        points.push(DayPoint {
             day,
-            requests: row
-                .as_ref()
-                .map(|r| view::thousands(r.requests))
-                .unwrap_or_else(|| "0".to_string()),
-            prompt_tokens: row
-                .as_ref()
-                .map(|r| view::thousands(r.prompt_tokens))
-                .unwrap_or_else(|| "0".to_string()),
-            completion_tokens: row
-                .as_ref()
-                .map(|r| view::thousands(r.completion_tokens))
-                .unwrap_or_else(|| "0".to_string()),
-            cost: view::micro_usd(row.as_ref().map(|r| r.cost_micro_usd).unwrap_or(0)),
-            missing: row
-                .as_ref()
-                .map(|r| view::thousands(r.requests_missing_usage))
-                .unwrap_or_else(|| "0".to_string()),
-            failed: row
-                .as_ref()
-                .map(|r| view::thousands(r.requests_failed))
-                .unwrap_or_else(|| "0".to_string()),
+            requests: row.as_ref().map(|r| r.requests).unwrap_or(0),
+            prompt: row.as_ref().map(|r| r.prompt_tokens).unwrap_or(0),
+            completion: row.as_ref().map(|r| r.completion_tokens).unwrap_or(0),
+            cost: row.as_ref().map(|r| r.cost_micro_usd).unwrap_or(0),
+            missing: row.as_ref().map(|r| r.requests_missing_usage).unwrap_or(0),
+            failed: row.as_ref().map(|r| r.requests_failed).unwrap_or(0),
         });
     }
+
+    let days: Vec<DayView> = points
+        .iter()
+        .map(|point| DayView {
+            day: point.day.clone(),
+            requests: view::thousands(point.requests),
+            prompt_tokens: view::thousands(point.prompt),
+            completion_tokens: view::thousands(point.completion),
+            cost: view::micro_usd(point.cost),
+            missing: view::thousands(point.missing),
+            failed: view::thousands(point.failed),
+        })
+        .collect();
+
+    // Charts read left-to-right in time: the window is built newest-first above.
+    points.reverse();
+    let charts = daily_charts(&points);
 
     // 2. Top five keys by settled cost over the same window.
     let cutoff_ms = crate::admin::usage::utc_day_start_ms(&since);
@@ -226,24 +449,80 @@ async fn index(
     .fetch_all(&state.pool)
     .await?;
 
+    let top_key_rows: Vec<(String, i64, i64)> = top_rows
+        .iter()
+        .map(|row| {
+            (
+                key_label(row.label.clone(), row.client_key_id),
+                row.cost_micro_usd,
+                row.requests,
+            )
+        })
+        .collect();
     let top_keys: Vec<TopKeyView> = top_rows
         .into_iter()
         .map(|row| TopKeyView {
-            label: row
-                .label
-                .filter(|label| !label.trim().is_empty())
-                .unwrap_or_else(|| {
-                    row.client_key_id
-                        .map(|id| format!("key #{id}"))
-                        .unwrap_or_else(|| "(không xác định)".to_string())
-                }),
+            label: key_label(row.label, row.client_key_id),
             key_id: row.client_key_id,
             cost: view::micro_usd(row.cost_micro_usd),
             requests: view::thousands(row.requests),
         })
         .collect();
 
-    // 3. Provider status (never a key, only whether one is configured).
+    let top_keys_chart = breakdown_chart(
+        "top-keys",
+        "Top 5 key theo chi phí, 14 ngày gần nhất",
+        "primary",
+        top_key_rows,
+        "Chưa có key nào phát sinh chi phí trong 14 ngày.",
+    );
+
+    // 3. Provider / alias split — one statement for both groups (no N+1, and the
+    //    page budget in `tests/usage_query_budget.rs` counts it as exactly one).
+    let breakdown_rows: Vec<BreakdownRow> = sqlx::query_as(
+        "SELECT 'provider' AS kind, provider_name AS name, \
+                CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
+                CAST(COUNT(*) AS INTEGER) AS requests \
+           FROM usage_log WHERE ts >= ?1 GROUP BY provider_name \
+          UNION ALL \
+         SELECT 'alias' AS kind, alias AS name, \
+                CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
+                CAST(COUNT(*) AS INTEGER) AS requests \
+           FROM usage_log WHERE ts >= ?1 GROUP BY alias",
+    )
+    .bind(cutoff_ms)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let (by_provider, by_alias): (Vec<BreakdownRow>, Vec<BreakdownRow>) = breakdown_rows
+        .into_iter()
+        .partition(|row| row.kind == "provider");
+    // The chart draws the five costliest names; the raw table under it keeps every
+    // name, so nothing is hidden — it is only summarised.
+    let providers_by_provider = breakdown_series(by_provider);
+    let providers_by_alias = breakdown_series(by_alias);
+    let provider_chart = breakdown_chart(
+        "providers",
+        "Phân bố chi phí theo provider, 14 ngày gần nhất",
+        "primary",
+        providers_by_provider.clone(),
+        "Chưa có request nào gắn với provider trong 14 ngày.",
+    );
+    let alias_chart = breakdown_chart(
+        "aliases",
+        "Phân bố chi phí theo model alias, 14 ngày gần nhất",
+        "secondary",
+        providers_by_alias.clone(),
+        "Chưa có request nào gắn với model alias trong 14 ngày.",
+    );
+    let providers_by_provider: Vec<BreakdownView> = providers_by_provider
+        .into_iter()
+        .map(breakdown_view)
+        .collect();
+    let providers_by_alias: Vec<BreakdownView> =
+        providers_by_alias.into_iter().map(breakdown_view).collect();
+
+    // 4. Provider status (never a key, only whether one is configured).
     let provider_rows: Vec<ProviderStatusRow> = sqlx::query_as(
         "SELECT p.name, p.display_name, p.enabled, p.auth_kind, \
                 CAST(SUM(CASE WHEN a.archived_at IS NULL AND a.enabled = 1 THEN 1 ELSE 0 END) \
@@ -269,7 +548,7 @@ async fn index(
         })
         .collect();
 
-    // 4. Counters + reservations currently held by in-flight requests
+    // 5. Counters + reservations currently held by in-flight requests
     //    (`docs/spec.md §7.4`: the dashboard shows `pending`), plus the number of
     //    active keys at/over their effective warning threshold. All of it is one
     //    statement: the quota warning must not cost the page another query
@@ -316,7 +595,13 @@ async fn index(
     let body = DashboardTemplate {
         base,
         days,
+        charts,
         top_keys,
+        top_keys_chart,
+        provider_chart,
+        alias_chart,
+        providers_by_provider,
+        providers_by_alias,
         providers,
         period_label: format!("{since} → {today} (UTC)"),
         total_cost,
@@ -337,4 +622,568 @@ async fn index(
         top_keys_truncated,
     };
     Ok(Html(body.render()?).into_response())
+}
+
+/// The key copy for a row: the snapshot label, else `key #<id>`, else a dash.
+fn key_label(label: Option<String>, key_id: Option<i64>) -> String {
+    label
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| {
+            key_id
+                .map(|id| format!("key #{id}"))
+                .unwrap_or_else(|| "(không xác định)".to_string())
+        })
+}
+
+/// The four daily charts of the "Usage 14 ngày" card, in render order.
+fn daily_charts(points: &[DayPoint]) -> Vec<DailyChartView> {
+    let requests_ok = points
+        .iter()
+        .map(|point| (point.requests - point.failed).max(0))
+        .collect();
+
+    vec![
+        build_daily_chart(
+            ChartSpec {
+                hook: "requests",
+                heading: "Request theo ngày".to_string(),
+                unit: "request",
+                domain: AxisDomain::Requests,
+                mode: ChartMode::Stacked,
+                empty: "14 ngày qua không có request nào.".to_string(),
+            },
+            points,
+            vec![
+                ChartSeries {
+                    key: "ok",
+                    label: "thành công",
+                    tone: "success",
+                    unit_word: "request",
+                    values: requests_ok,
+                },
+                ChartSeries {
+                    key: "failed",
+                    label: "lỗi",
+                    tone: "danger",
+                    unit_word: "request",
+                    values: points.iter().map(|point| point.failed).collect(),
+                },
+            ],
+        ),
+        build_daily_chart(
+            ChartSpec {
+                hook: "cost",
+                heading: "Chi phí theo ngày".to_string(),
+                unit: "USD",
+                domain: AxisDomain::Usd,
+                mode: ChartMode::Stacked,
+                empty: "14 ngày qua chưa phát sinh chi phí nào.".to_string(),
+            },
+            points,
+            vec![ChartSeries {
+                key: "cost",
+                label: "chi phí",
+                tone: "primary",
+                unit_word: "USD",
+                values: points.iter().map(|point| point.cost).collect(),
+            }],
+        ),
+        build_daily_chart(
+            ChartSpec {
+                hook: "tokens",
+                heading: "Token theo ngày".to_string(),
+                unit: "token",
+                domain: AxisDomain::Tokens,
+                mode: ChartMode::Stacked,
+                empty: "14 ngày qua chưa có token nào.".to_string(),
+            },
+            points,
+            vec![
+                ChartSeries {
+                    key: "prompt",
+                    label: "prompt",
+                    tone: "primary",
+                    unit_word: "token",
+                    values: points.iter().map(|point| point.prompt).collect(),
+                },
+                ChartSeries {
+                    key: "completion",
+                    label: "completion",
+                    tone: "secondary",
+                    unit_word: "token",
+                    values: points.iter().map(|point| point.completion).collect(),
+                },
+            ],
+        ),
+        build_daily_chart(
+            ChartSpec {
+                hook: "problems",
+                heading: "Lỗi và thiếu usage theo ngày".to_string(),
+                unit: "request",
+                domain: AxisDomain::Requests,
+                mode: ChartMode::Grouped,
+                empty: "14 ngày qua không có request lỗi hay thiếu usage.".to_string(),
+            },
+            points,
+            vec![
+                ChartSeries {
+                    key: "failed",
+                    label: "lỗi",
+                    tone: "danger",
+                    unit_word: "request",
+                    values: points.iter().map(|point| point.failed).collect(),
+                },
+                ChartSeries {
+                    key: "missing",
+                    label: "thiếu usage",
+                    tone: "warning",
+                    unit_word: "request",
+                    values: points.iter().map(|point| point.missing).collect(),
+                },
+            ],
+        ),
+    ]
+}
+
+/// Scale one chart. `points` is chronological (oldest first) so the columns read
+/// like the axis label under them.
+fn build_daily_chart(
+    spec: ChartSpec,
+    points: &[DayPoint],
+    series: Vec<ChartSeries>,
+) -> DailyChartView {
+    // Stacked charts are scaled by the day's total, grouped ones by the tallest
+    // single bar — otherwise a grouped chart would waste most of its height.
+    let max = match spec.mode {
+        ChartMode::Stacked => points
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                series
+                    .iter()
+                    .map(|s| s.values[index].max(0))
+                    .fold(0_i64, i64::saturating_add)
+            })
+            .max()
+            .unwrap_or(0),
+        ChartMode::Grouped => series
+            .iter()
+            .flat_map(|s| s.values.iter().copied())
+            .max()
+            .unwrap_or(0),
+    };
+    let has_data = max > 0;
+
+    let values: Vec<Vec<i64>> = series.iter().map(|s| s.values.clone()).collect();
+    let mut series_views: Vec<SeriesView> = Vec::with_capacity(series.len());
+    let count = series.len().max(1);
+    for (position, s) in series.into_iter().enumerate() {
+        let mut bars = Vec::new();
+        if has_data {
+            for (index, point) in points.iter().enumerate() {
+                let value = s.values.get(index).copied().unwrap_or(0).max(0);
+                let slot = PLOT_LEFT + index as i32 * SLOT_W;
+                let (x, y, h) = match spec.mode {
+                    ChartMode::Stacked => {
+                        // Everything below this segment is the sum of the series
+                        // that came before it, so the column's total height is the
+                        // day's total, exactly.
+                        let below: i64 = (0..position)
+                            .map(|k| values.get(k).and_then(|v| v.get(index)).copied())
+                            .map(|v| v.unwrap_or(0).max(0))
+                            .sum();
+                        let bottom = PLOT_BOTTOM - scale(below + value, max);
+                        let top = PLOT_BOTTOM - scale(below, max);
+                        (slot + (SLOT_W - BAR_W) / 2, top, bottom - top)
+                    }
+                    ChartMode::Grouped => {
+                        let sub = BAR_W / count as i32;
+                        let top = PLOT_BOTTOM - scale(value, max);
+                        (
+                            slot + (SLOT_W - BAR_W) / 2 + position as i32 * sub,
+                            top,
+                            PLOT_BOTTOM - top,
+                        )
+                    }
+                };
+                if h <= 0 {
+                    continue;
+                }
+                let width = match spec.mode {
+                    ChartMode::Stacked => BAR_W,
+                    ChartMode::Grouped => (BAR_W / count as i32 - 2).max(2),
+                };
+                bars.push(BarView {
+                    x,
+                    y,
+                    w: width,
+                    h,
+                    day: point.day.clone(),
+                    series: s.key,
+                    value,
+                    title: format!(
+                        "{} · {} {} {}",
+                        point.day,
+                        s.label,
+                        axis_text(value, spec.domain),
+                        s.unit_word
+                    ),
+                });
+            }
+        }
+        series_views.push(SeriesView {
+            label: s.label.to_string(),
+            tone: s.tone,
+            bars,
+        });
+    }
+
+    let ticks: Vec<TickView> = if has_data {
+        (0..=3)
+            .map(|step| {
+                let value = max / 3 * step;
+                TickView {
+                    y: PLOT_BOTTOM - scale(value, max),
+                    label: axis_text(value, spec.domain),
+                    label_x: PLOT_LEFT - 6,
+                    label_y: PLOT_BOTTOM - scale(value, max) + 4,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let labels: Vec<AxisLabelView> = points
+        .iter()
+        .enumerate()
+        .map(|(index, point)| AxisLabelView {
+            x: PLOT_LEFT + index as i32 * SLOT_W + SLOT_W / 2,
+            text: day_short(&point.day),
+        })
+        .collect();
+
+    DailyChartView {
+        hook: spec.hook,
+        heading: spec.heading,
+        unit: spec.unit,
+        aria: format!(
+            "{}, 14 ngày gần nhất{}",
+            match spec.hook {
+                "requests" => "Số request mỗi ngày",
+                "cost" => "Chi phí mỗi ngày",
+                "tokens" => "Số token mỗi ngày",
+                _ => "Số request lỗi và thiếu usage mỗi ngày",
+            },
+            if has_data {
+                format!(", cao nhất {} {}", axis_text(max, spec.domain), spec.unit)
+            } else {
+                String::new()
+            }
+        ),
+        series: series_views,
+        ticks,
+        labels,
+        has_data,
+        empty: spec.empty,
+        width: CHART_W,
+        height: CHART_H,
+        plot_left: PLOT_LEFT,
+        plot_right: PLOT_RIGHT,
+        plot_top: PLOT_TOP,
+        plot_bottom: PLOT_BOTTOM,
+        label_y: PLOT_BOTTOM + 18,
+        stacked: spec.mode == ChartMode::Stacked,
+    }
+}
+
+/// Height in viewBox units for `value` against `max` — one place, so a bar, its
+/// axis tick and its stacked neighbour are all rounded the same way.
+fn scale(value: i64, max: i64) -> i32 {
+    if max <= 0 {
+        return 0;
+    }
+    let ratio = (value.max(0) as f64) / (max as f64);
+    (ratio * f64::from(PLOT_H)).round() as i32
+}
+
+/// `2026-12-08` → `08/12`.
+fn day_short(day: &str) -> String {
+    match (day.get(5..7), day.get(8..10)) {
+        (Some(month), Some(date)) => format!("{date}/{month}"),
+        _ => day.to_string(),
+    }
+}
+
+/// A tick/tooltip number in the chart's own unit.
+fn axis_text(value: i64, domain: AxisDomain) -> String {
+    match domain {
+        AxisDomain::Usd => usd_axis(value),
+        AxisDomain::Tokens | AxisDomain::Requests => view::thousands(value),
+    }
+}
+
+/// USD on an axis: two decimals at most, no trailing zeros (`2`, `1.33`), because
+/// six decimals on a tick label is noise.
+fn usd_axis(value: i64) -> String {
+    let abs = value.unsigned_abs();
+    let whole = abs / 1_000_000;
+    let cents = (abs % 1_000_000) / 10_000;
+    let sign = if value < 0 { "-" } else { "" };
+    if cents == 0 {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{cents:02}")
+    }
+}
+
+/// Turn the `UNION ALL` rows of one group into `(name, cost, requests)`, highest
+/// cost first. Uncapped: the chart takes the first [`TOP_BREAKDOWNS`], the raw
+/// table keeps the rest.
+fn breakdown_series(rows: Vec<BreakdownRow>) -> Vec<(String, i64, i64)> {
+    let mut out: Vec<(String, i64, i64)> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "(không rõ)".to_string()),
+                row.cost_micro_usd,
+                row.requests,
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    out
+}
+
+/// The raw row printed under a distribution chart.
+fn breakdown_view((name, cost, requests): (String, i64, i64)) -> BreakdownView {
+    BreakdownView {
+        name,
+        cost: view::micro_usd(cost),
+        requests: view::thousands(requests),
+    }
+}
+
+/// A horizontal bar chart: `rows` are `(name, cost_micro_usd, requests)` already
+/// ordered by cost. The bar is the cost share; the value column prints the same
+/// cost the bar encodes, so a reader never has to guess the scale.
+fn breakdown_chart(
+    hook: &'static str,
+    aria: &str,
+    tone: &'static str,
+    rows: Vec<(String, i64, i64)>,
+    empty: &str,
+) -> BreakdownChartView {
+    let max = rows.iter().map(|row| row.1).max().unwrap_or(0);
+    let has_data = max > 0;
+    let rows: Vec<RowBarView> = if has_data {
+        rows.into_iter()
+            .take(TOP_BREAKDOWNS)
+            .enumerate()
+            .map(|(index, (name, cost, requests))| {
+                let width = if cost <= 0 {
+                    0
+                } else {
+                    ((H_BAR_MAX as f64) * (cost as f64) / (max as f64)).round() as i32
+                };
+                RowBarView {
+                    label: shorten(&name, 26),
+                    name: name.clone(),
+                    value: view::micro_usd(cost),
+                    raw: cost,
+                    y: 4 + index as i32 * H_ROW_H,
+                    w: width.max(if cost > 0 { 2 } else { 0 }),
+                    text_y: 4 + index as i32 * H_ROW_H + 10,
+                    title: format!(
+                        "{name} · {} USD · {} request",
+                        view::micro_usd(cost),
+                        view::thousands(requests)
+                    ),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let height = 8 + rows.len() as i32 * H_ROW_H;
+    BreakdownChartView {
+        hook,
+        aria: aria.to_string(),
+        tone,
+        rows,
+        has_data,
+        empty: empty.to_string(),
+        title: format!("{aria}, cao nhất {} USD", view::micro_usd(max)),
+        width: H_CHART_W,
+        height,
+        bar_left: H_BAR_LEFT,
+        bar_h: H_BAR_H,
+        label_right: H_LABEL_RIGHT,
+        value_right: H_VALUE_RIGHT,
+    }
+}
+
+/// Keep an SVG label inside its column: the full value stays in the `<title>`
+/// tooltip and in the raw table under the chart.
+fn shorten(value: &str, max_chars: usize) -> String {
+    let count = value.chars().count();
+    if count <= max_chars {
+        return value.to_string();
+    }
+    let kept: String = value.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usd_axis_keeps_two_decimals_and_drops_noise() {
+        assert_eq!(usd_axis(0), "0");
+        assert_eq!(usd_axis(2_000_000), "2");
+        assert_eq!(usd_axis(1_330_000), "1.33");
+        assert_eq!(usd_axis(12_500), "0.01");
+    }
+
+    #[test]
+    fn day_short_reads_day_then_month() {
+        assert_eq!(day_short("2026-12-08"), "08/12");
+        assert_eq!(day_short("broken"), "broken");
+    }
+
+    #[test]
+    fn scale_maps_the_tallest_bar_to_the_plot_height() {
+        assert_eq!(scale(0, 10), 0);
+        assert_eq!(scale(10, 10), PLOT_H);
+        assert_eq!(scale(5, 10), PLOT_H / 2);
+        assert_eq!(scale(3, 0), 0, "an empty chart has no height at all");
+    }
+
+    #[test]
+    fn a_stacked_chart_fits_the_day_total_and_a_grouped_one_hits_the_max() {
+        let points = vec![
+            DayPoint {
+                day: "2026-12-07".to_string(),
+                requests: 10,
+                prompt: 100,
+                completion: 50,
+                cost: 1_000_000,
+                missing: 2,
+                failed: 4,
+            },
+            DayPoint {
+                day: "2026-12-08".to_string(),
+                requests: 6,
+                prompt: 20,
+                completion: 30,
+                cost: 2_000_000,
+                missing: 1,
+                failed: 1,
+            },
+        ];
+        let charts = daily_charts(&points);
+        assert_eq!(charts.len(), 4);
+        assert_eq!(charts[0].hook, "requests");
+        assert_eq!(charts[1].hook, "cost");
+        assert_eq!(charts[2].hook, "tokens");
+        assert_eq!(charts[3].hook, "problems");
+
+        // Requests: stacked, so the two series add up to the day's total and the
+        // tallest day (10) reaches the top of the plot.
+        let requests = &charts[0];
+        assert!(requests.stacked);
+        let ok_last = requests.series[0]
+            .bars
+            .iter()
+            .find(|bar| bar.day == "2026-12-07")
+            .expect("the busiest day has an ok bar");
+        let failed_last = requests.series[1]
+            .bars
+            .iter()
+            .find(|bar| bar.day == "2026-12-07")
+            .expect("the busiest day has a failed bar");
+        assert_eq!(ok_last.value, 6, "10 requests − 4 failures");
+        assert_eq!(failed_last.value, 4);
+        assert_eq!(
+            ok_last.y + ok_last.h,
+            PLOT_BOTTOM,
+            "the first stacked segment sits on the baseline"
+        );
+        assert_eq!(
+            failed_last.y + failed_last.h,
+            ok_last.y,
+            "the second segment stacks on top of the first"
+        );
+        assert_eq!(
+            failed_last.y, PLOT_TOP,
+            "the busiest day's stack reaches the top of the plot"
+        );
+
+        // Grouped: the tallest single value owns the plot height, not the sum.
+        let problems = &charts[3];
+        assert!(!problems.stacked);
+        let tallest = problems
+            .series
+            .iter()
+            .flat_map(|series| series.bars.iter())
+            .map(|bar| bar.y)
+            .min()
+            .expect("bars are drawn");
+        assert_eq!(tallest, PLOT_TOP);
+    }
+
+    #[test]
+    fn a_chart_with_no_numbers_draws_no_axis() {
+        let points = vec![DayPoint {
+            day: "2026-12-08".to_string(),
+            requests: 0,
+            prompt: 0,
+            completion: 0,
+            cost: 0,
+            missing: 0,
+            failed: 0,
+        }];
+        let charts = daily_charts(&points);
+        for chart in &charts {
+            assert!(!chart.has_data, "{} has nothing to plot", chart.hook);
+            assert!(chart.ticks.is_empty(), "no empty axis for {}", chart.hook);
+            for series in &chart.series {
+                assert!(series.bars.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn breakdown_bars_scale_to_the_largest_cost_and_shrink_long_names() {
+        let rows = vec![
+            (
+                "a-very-long-key-label-that-would-overflow".to_string(),
+                2_000_000_i64,
+                4_i64,
+            ),
+            ("small".to_string(), 500_000, 2),
+        ];
+        let chart = breakdown_chart("providers", "aria", "primary", rows, "empty");
+        assert!(chart.has_data);
+        assert_eq!(chart.rows.len(), 2);
+        assert_eq!(
+            chart.rows[0].w, H_BAR_MAX,
+            "the largest cost fills the track"
+        );
+        assert_eq!(chart.rows[1].w, H_BAR_MAX / 4);
+        assert_eq!(chart.rows[0].value, "2.000000");
+        assert_eq!(chart.rows[0].raw, 2_000_000);
+        assert!(
+            chart.rows[0].label.ends_with('…'),
+            "the SVG label is shortened: {}",
+            chart.rows[0].label
+        );
+        assert_eq!(
+            chart.rows[0].name, "a-very-long-key-label-that-would-overflow",
+            "the untruncated name stays available to the tooltip and the probe"
+        );
+        assert_eq!(chart.height, 8 + 2 * H_ROW_H);
+    }
 }
