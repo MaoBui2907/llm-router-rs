@@ -1732,3 +1732,132 @@ async fn the_session_placeholder_is_replaced_per_conversation_on_the_wire() {
         "one header, the client's value"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-464 (HYP-461B) — the billing block the upstream reports, next to ours
+// ---------------------------------------------------------------------------
+
+/// `upstream_body`, plus the block OpenCode Go puts in the **same** `usage`
+/// object: `cost` at the top (0 when the request stayed inside the Go
+/// allowance) and the `opencode` sub-object. `serde_json` is used only to build
+/// the fixture; the assertion below compares the bytes that actually went over
+/// the wire, because the router must forward them untouched.
+fn upstream_body_with_billing(prompt: i64, completion: i64) -> String {
+    serde_json::json!({
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "pong" },
+            "finish_reason": "stop",
+        }],
+        "usage": {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+            "cost": 0,
+            "opencode": {
+                "list_cost": 0.000123,
+                "allowance": 0.0000456,
+                "billing_source": "go",
+                "tokens": { "prompt": prompt, "completion": completion },
+            },
+        },
+    })
+    .to_string()
+}
+
+/// AC-1/AC-2: the extra numbers are read at settle time and stored beside
+/// `cost_micro_usd`; the response the client gets is still the upstream's bytes,
+/// and our own price/quota stay exactly what they were.
+#[tokio::test]
+async fn upstream_reported_cost_and_allowance_are_logged_beside_our_price() {
+    let body = upstream_body_with_billing(10, 10);
+    let server = upstream(body.clone()).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "go-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("go-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.body, body,
+        "AC-2: the billing block is read, not rewritten — the client gets the upstream bytes"
+    );
+
+    let rows = harness.usage_rows().await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    // Our price, unchanged: 10 in + 10 out at PRICE_IN/PRICE_OUT.
+    assert_eq!(
+        row.cost_micro_usd, COST_PER_REQUEST,
+        "AC-3: the alias price still decides the internal cost"
+    );
+    assert_eq!(row.total_tokens, Some(20), "tokens still come from `usage`");
+    // The upstream's own numbers, converted to micro-USD exactly.
+    assert_eq!(
+        row.upstream_cost_micro_usd,
+        Some(0),
+        "cost 0 is a real report (inside the Go allowance), not 'missing'"
+    );
+    assert_eq!(row.upstream_list_cost_micro_usd, Some(123));
+    assert_eq!(
+        row.upstream_allowance_micro_usd,
+        Some(46),
+        "0.0000456 USD rounds half up to 46 micro-USD"
+    );
+    assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
+
+    // The dashboard shows both halves, so the operator can compare them.
+    let usage = browser.get("/usage").await;
+    assert_eq!(usage.status, 200, "{}", usage.body);
+    assert!(usage.body.contains("0.000010"), "our price: {}", usage.body);
+    assert!(
+        usage.body.contains("0.000046"),
+        "the allowance the upstream reported: {}",
+        usage.body
+    );
+    assert!(
+        usage.body.contains("list 0.000123 · go"),
+        "list price + billing source: {}",
+        usage.body
+    );
+}
+
+/// AC-4: a provider that reports no billing block leaves all four columns NULL —
+/// never a zero-filled guess that would read as "this request was free".
+#[tokio::test]
+async fn a_provider_that_reports_no_billing_block_leaves_them_null() {
+    let body = upstream_body(10, 10);
+    let server = upstream(body.clone()).await;
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    seed_route(&harness, &mut browser, &server, "ds-flash").await;
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let reply = harness
+        .client()
+        .post_json("/v1/chat/completions", &chat_body("ds-flash"), Some(&key))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let rows = harness.usage_rows().await;
+    let row = &rows[0];
+    assert_eq!(
+        row.cost_micro_usd, COST_PER_REQUEST,
+        "our price is unaffected"
+    );
+    assert_eq!(row.upstream_cost_micro_usd, None);
+    assert_eq!(row.upstream_list_cost_micro_usd, None);
+    assert_eq!(row.upstream_allowance_micro_usd, None);
+    assert_eq!(row.upstream_billing_source, None);
+}

@@ -329,7 +329,11 @@ fn parse_usd_micro(raw: &str) -> Option<i64> {
     if whole.is_empty() && fraction.is_empty() {
         return None;
     }
-    if !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let digits: i128 = format!("{whole}{fraction}").parse().ok()?;
@@ -554,7 +558,11 @@ mod tests {
             "opencode":{"list_cost":0.000123,"allowance":0.0000456,
                           "billing_source":"go","tokens":{"prompt":10}}}}"#;
         let billing = billing_from_body(body);
-        assert_eq!(billing.cost_micro_usd, Some(0), "0 USD deducted from balance");
+        assert_eq!(
+            billing.cost_micro_usd,
+            Some(0),
+            "0 USD deducted from balance"
+        );
         assert_eq!(billing.list_cost_micro_usd, Some(123));
         assert_eq!(billing.allowance_micro_usd, Some(46), "rounded half up");
         assert_eq!(billing.billing_source.as_deref(), Some("go"));
@@ -606,7 +614,12 @@ mod tests {
             &br#"{"usage":{"cost":{}}}"#[..],
         ] {
             let billing = billing_from_body(body);
-            assert_eq!(billing.cost_micro_usd, None, "body: {:?}", str::from_utf8(body));
+            assert_eq!(
+                billing.cost_micro_usd,
+                None,
+                "body: {:?}",
+                str::from_utf8(body)
+            );
         }
     }
 

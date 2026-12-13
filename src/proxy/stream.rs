@@ -242,11 +242,7 @@ impl SsePassThrough {
     }
 
     fn snapshot(&self) -> (Option<i64>, Option<TokenUsage>, UpstreamBilling) {
-        (
-            self.ttft_ms,
-            self.tee.usage(),
-            self.tee.billing().clone(),
-        )
+        (self.ttft_ms, self.tee.usage(), self.tee.billing().clone())
     }
 }
 

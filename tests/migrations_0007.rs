@@ -24,6 +24,16 @@ const M0007: &str = include_str!("../migrations/0007_usage_upstream_cost.sql");
 
 const NOW: i64 = 1_700_000_000_000;
 
+/// The four columns `0007` adds. Deliberately listed instead of a `LIKE
+/// 'upstream_%'` filter: `usage_log` already has `upstream_model` and
+/// `upstream_request_id` from `0001`, which are not part of this migration.
+const ADDED: [&str; 4] = [
+    "upstream_cost_micro_usd",
+    "upstream_list_cost_micro_usd",
+    "upstream_allowance_micro_usd",
+    "upstream_billing_source",
+];
+
 /// The real embedded migrator, cut off after `through`.
 fn migrator_through(through: i64) -> sqlx::migrate::Migrator {
     let mut migrator = db::migrator();
@@ -111,12 +121,10 @@ async fn fingerprint(pool: &SqlitePool, columns: &[String]) -> Vec<String> {
         .map(|column| format!("quote(\"{column}\")"))
         .collect::<Vec<_>>()
         .join("||'|'||");
-    sqlx::query_scalar(&format!(
-        "SELECT {expression} FROM usage_log ORDER BY id"
-    ))
-    .fetch_all(pool)
-    .await
-    .expect("reads the pre-existing rows")
+    sqlx::query_scalar(&format!("SELECT {expression} FROM usage_log ORDER BY id"))
+        .fetch_all(pool)
+        .await
+        .expect("reads the pre-existing rows")
 }
 
 #[tokio::test]
@@ -128,10 +136,12 @@ async fn it_applies_in_one_transaction_and_backfills_nothing() {
     insert_usage(&pool, "req-before-2", 0, 0).await;
 
     let old_columns = usage_columns(&pool).await;
-    assert!(
-        !old_columns.iter().any(|column| column.starts_with("upstream_")),
-        "0007 must be the migration that introduces the upstream_* columns"
-    );
+    for column in ADDED {
+        assert!(
+            !old_columns.contains(&column.to_string()),
+            "0007 must be the migration that introduces {column}"
+        );
+    }
     let before = fingerprint(&pool, &old_columns).await;
     assert_eq!(before.len(), 2, "the fixture really has rows to protect");
 
@@ -169,7 +179,9 @@ async fn the_four_columns_are_nullable_and_typed_as_documented() {
 
     let added: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(
         "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('usage_log') \
-         WHERE name LIKE 'upstream_%' ORDER BY cid",
+         WHERE name IN ('upstream_cost_micro_usd', 'upstream_list_cost_micro_usd', \
+                        'upstream_allowance_micro_usd', 'upstream_billing_source') \
+         ORDER BY cid",
     )
     .fetch_all(&pool)
     .await
@@ -189,7 +201,8 @@ async fn the_four_columns_are_nullable_and_typed_as_documented() {
     );
     for (name, _, _, default) in &added {
         assert!(
-            default.as_deref() // `NULL` (explicit DEFAULT NULL) or absent — both fine
+            default
+                .as_deref() // `NULL` (explicit DEFAULT NULL) or absent — both fine
                 .map(|value| value.eq_ignore_ascii_case("null"))
                 .unwrap_or(true),
             "{name} must default to NULL so old rows are 'not reported'"
@@ -236,11 +249,12 @@ async fn zero_from_the_upstream_is_stored_and_stays_distinct_from_null() {
     assert_eq!(go_allowance, Some(45));
     assert_eq!(go_source.as_deref(), Some("go"));
 
-    let plain: Option<i64> =
-        sqlx::query_scalar("SELECT upstream_cost_micro_usd FROM usage_log WHERE request_id = 'req-plain'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let plain: Option<i64> = sqlx::query_scalar(
+        "SELECT upstream_cost_micro_usd FROM usage_log WHERE request_id = 'req-plain'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(plain, None, "not reported stays NULL");
 }
 
@@ -265,12 +279,16 @@ async fn the_money_check_rejects_negatives_but_the_source_accepts_new_values() {
     )
     .execute(&pool)
     .await;
-    assert!(unknown.is_ok(), "an unknown billing_source must not fail the row");
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT upstream_billing_source FROM usage_log WHERE request_id = 'req-check'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    assert!(
+        unknown.is_ok(),
+        "an unknown billing_source must not fail the row"
+    );
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT upstream_billing_source FROM usage_log WHERE request_id = 'req-check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(stored.as_deref(), Some("go-teams"));
 }
 
@@ -290,12 +308,7 @@ async fn dropping_the_new_columns_is_the_documented_way_back() {
     .await
     .unwrap();
 
-    for column in [
-        "upstream_cost_micro_usd",
-        "upstream_list_cost_micro_usd",
-        "upstream_allowance_micro_usd",
-        "upstream_billing_source",
-    ] {
+    for column in ADDED {
         sqlx::query(&format!("ALTER TABLE usage_log DROP COLUMN {column}"))
             .execute(&pool)
             .await
