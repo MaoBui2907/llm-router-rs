@@ -792,8 +792,11 @@ fn build_daily_chart(
                             .map(|k| values.get(k).and_then(|v| v.get(index)).copied())
                             .map(|v| v.unwrap_or(0).max(0))
                             .sum();
-                        let bottom = PLOT_BOTTOM - scale(below + value, max);
-                        let top = PLOT_BOTTOM - scale(below, max);
+                        // `bottom` is the lower edge of the segment (larger y),
+                        // `top` the upper one: subtracting the *smaller* scaled
+                        // value first is what makes the height positive.
+                        let bottom = PLOT_BOTTOM - scale(below, max);
+                        let top = PLOT_BOTTOM - scale(below + value, max);
                         (slot + (SLOT_W - BAR_W) / 2, top, bottom - top)
                     }
                     ChartMode::Grouped => {
@@ -839,15 +842,20 @@ fn build_daily_chart(
     }
 
     let ticks: Vec<TickView> = if has_data {
-        (0..=3)
-            .map(|step| {
-                let value = max / 3 * step;
-                TickView {
-                    y: PLOT_BOTTOM - scale(value, max),
-                    label: axis_text(value, spec.domain),
-                    label_x: PLOT_LEFT - 6,
-                    label_y: PLOT_BOTTOM - scale(value, max) + 4,
-                }
+        // Four gridlines from zero to the top of the plot. The values are rounded
+        // and de-duplicated, so a chart whose maximum is 1 draws `0`/`1` instead
+        // of four zeroes (`max / 3` would round every one of them down).
+        let mut values: Vec<i64> = (0..=3)
+            .map(|step| ((max as f64) * (step as f64) / 3.0).round() as i64)
+            .collect();
+        values.dedup();
+        values
+            .into_iter()
+            .map(|value| TickView {
+                y: PLOT_BOTTOM - scale(value, max),
+                label: axis_text(value, spec.domain),
+                label_x: PLOT_LEFT - 6,
+                label_y: PLOT_BOTTOM - scale(value, max) + 4,
             })
             .collect()
     } else {
