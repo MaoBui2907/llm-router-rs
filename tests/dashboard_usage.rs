@@ -576,6 +576,58 @@ async fn dashboard_charts_stay_inside_the_14_day_window() {
     );
 }
 
+/// HYP-460 (QA D3): the breakdown charts read the same window as the daily
+/// charts. They used to bound only the lower end, so a row stamped after the end
+/// of today showed up in top-key / provider / alias bars while the daily charts
+/// and the KPI cards excluded it — one page, two answers.
+#[tokio::test]
+async fn breakdown_charts_ignore_rows_after_the_window() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, in_window) = harness
+        .create_key(&mut browser, &KeyFields::default().label("in-window"))
+        .await;
+    let (_, later) = harness
+        .create_key(&mut browser, &KeyFields::default().label("after-window"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("in-window", NOW, in_window, "deepseek-flash").cost(1_000_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("after-window", NOW + 2 * DAY_MS, later, "future-alias")
+            .cost(5_555_555)
+            .provider("future-provider"),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+
+    let cost: i64 = chart_bars(body, "cost").iter().map(|bar| bar.value).sum();
+    assert_eq!(cost, 1_000_000, "the KPI/chart window ends today");
+
+    for hook in ["top-keys", "providers", "aliases"] {
+        let total: i64 = chart_bars(body, hook).iter().map(|bar| bar.value).sum();
+        assert_eq!(
+            total, 1_000_000,
+            "{hook} must not add up a row dated after the window"
+        );
+    }
+    assert!(
+        !body.contains("future-provider") && !body.contains("future-alias"),
+        "a name only seen after the window must not be charted or listed"
+    );
+    assert!(
+        !body.contains("after-window"),
+        "a key that only spent after the window must not appear"
+    );
+}
+
 /// HYP-460: when a metric has no data but the page has traffic, that one chart
 /// says so — instead of drawing an empty axis that reads like a rendering bug.
 #[tokio::test]

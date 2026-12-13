@@ -433,15 +433,20 @@ async fn index(
 
     // 2. Top five keys by settled cost over the same window.
     let cutoff_ms = crate::admin::usage::utc_day_start_ms(&since);
+    // The daily rollup reads `day >= since AND day <= today`; these two reads used
+    // to bound only the lower end, so a row stamped later than today landed in the
+    // breakdown charts but not in the daily ones or the KPI cards (QA D3).
+    let window_end_ms = crate::admin::usage::utc_day_start_ms(&today) + 86_400_000;
     let top_rows: Vec<TopKeyRow> = sqlx::query_as(
         "SELECT client_key_id, \
                 MAX(key_label) AS label, \
                 CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
                 CAST(COUNT(*) AS INTEGER) AS requests \
-           FROM usage_log WHERE ts >= ?1 \
-          GROUP BY client_key_id ORDER BY cost_micro_usd DESC, requests DESC LIMIT ?2",
+           FROM usage_log WHERE ts >= ?1 AND ts < ?2 \
+          GROUP BY client_key_id ORDER BY cost_micro_usd DESC, requests DESC LIMIT ?3",
     )
     .bind(cutoff_ms)
+    .bind(window_end_ms)
     .bind(TOP_KEYS)
     .fetch_all(&state.pool)
     .await?;
@@ -480,14 +485,15 @@ async fn index(
         "SELECT 'provider' AS kind, provider_name AS name, \
                 CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
                 CAST(COUNT(*) AS INTEGER) AS requests \
-           FROM usage_log WHERE ts >= ?1 GROUP BY provider_name \
+           FROM usage_log WHERE ts >= ?1 AND ts < ?2 GROUP BY provider_name \
           UNION ALL \
          SELECT 'alias' AS kind, alias AS name, \
                 CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
                 CAST(COUNT(*) AS INTEGER) AS requests \
-           FROM usage_log WHERE ts >= ?1 GROUP BY alias",
+           FROM usage_log WHERE ts >= ?1 AND ts < ?2 GROUP BY alias",
     )
     .bind(cutoff_ms)
+    .bind(window_end_ms)
     .fetch_all(&state.pool)
     .await?;
 
@@ -930,17 +936,27 @@ fn axis_text(value: i64, domain: AxisDomain) -> String {
     }
 }
 
-/// USD on an axis: two decimals at most, no trailing zeros (`2`, `1.33`), because
-/// six decimals on a tick label is noise.
+/// USD on an axis: exact micro-USD, trailing zeros trimmed (`2`, `1.33`, `0.005`).
+///
+/// Truncating to cents used to print `0` for a maximum of 0.005 USD next to a
+/// bar drawn at full height, and printed `0.28` for a grid line that is really at
+/// 0.285. The store's precision is micro-USD, so an axis that keeps it can never
+/// contradict the bar it labels.
 fn usd_axis(value: i64) -> String {
     let abs = value.unsigned_abs();
-    let whole = abs / 1_000_000;
-    let cents = (abs % 1_000_000) / 10_000;
+    if abs == 0 {
+        return "0".to_string();
+    }
     let sign = if value < 0 { "-" } else { "" };
-    if cents == 0 {
+    let whole = abs / 1_000_000;
+    let mut frac = format!("{:06}", abs % 1_000_000);
+    while frac.ends_with('0') {
+        frac.pop();
+    }
+    if frac.is_empty() {
         format!("{sign}{whole}")
     } else {
-        format!("{sign}{whole}.{cents:02}")
+        format!("{sign}{whole}.{frac}")
     }
 }
 
@@ -1048,7 +1064,22 @@ mod tests {
         assert_eq!(usd_axis(0), "0");
         assert_eq!(usd_axis(2_000_000), "2");
         assert_eq!(usd_axis(1_330_000), "1.33");
-        assert_eq!(usd_axis(12_500), "0.01");
+        assert_eq!(usd_axis(570_000), "0.57");
+    }
+
+    #[test]
+    fn a_sub_cent_maximum_never_prints_a_zero_tick() {
+        // D2 from the QA round: 0.005 USD drew a full-height bar against an axis
+        // that said 0, 0, 0. Precision follows the value instead of cents.
+        assert_eq!(usd_axis(5_000), "0.005", "half a cent stays visible");
+        assert_eq!(usd_axis(12_500), "0.0125");
+        assert_eq!(usd_axis(285_000), "0.285", "no truncation to a lying 0.28");
+        assert_eq!(
+            usd_axis(1),
+            "0.000001",
+            "the store's smallest unit stays real"
+        );
+        assert_ne!(usd_axis(1), "0");
     }
 
     #[test]
