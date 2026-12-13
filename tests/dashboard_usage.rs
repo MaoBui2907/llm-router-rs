@@ -221,7 +221,13 @@ fn chart_bars(html: &str, hook: &str) -> Vec<Bar> {
         return Vec::new();
     };
     let rest = &html[start..];
-    let end = rest.find("</svg>").unwrap_or(rest.len());
+    // Slice to the next chart, not to the first `</svg>`: a bar list renders one
+    // small `<svg>` per row, a daily chart exports one. Either way the bars of
+    // this chart are exactly the `<rect>`s before the next hook.
+    let end = rest[needle.len()..]
+        .find("data-chart=\"")
+        .map(|next| needle.len() + next)
+        .unwrap_or(rest.len());
     let svg = &rest[..end];
 
     let mut bars = Vec::new();
@@ -250,6 +256,26 @@ fn chart_bars(html: &str, hook: &str) -> Vec<Bar> {
         });
     }
     bars
+}
+
+/// Every `dd/mm` label under the chart `hook`, in document order. The labels are
+/// HTML text beside the plot, not SVG text, so they stay legible at 360 px.
+fn chart_axis_labels(html: &str, hook: &str) -> Vec<String> {
+    let needle = format!("data-chart-labels=\"{hook}\"");
+    let Some(start) = html.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &html[start..];
+    let end = rest.find("</div>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<span>")
+        .skip(1)
+        .filter_map(|chunk| {
+            chunk
+                .find("</span>")
+                .map(|close| chunk[..close].to_string())
+        })
+        .collect()
 }
 
 /// The `data-value` of one series on one day, or `None` when nothing is drawn.
@@ -364,11 +390,11 @@ async fn dashboard_top_keys_are_capped_at_five_and_sorted_by_cost() {
         labels,
         "the bar labels and the table labels are the same keys, same order"
     );
-    assert_eq!(bars[0].width, 452, "the costliest key fills the track");
+    assert_eq!(bars[0].width, 100, "the costliest key fills the track");
     assert_eq!(
         bars[1].width,
-        (452.0_f64 * 7.0 / 9.0).round() as i32,
-        "the next bar is drawn at its cost share"
+        (100.0_f64 * 7.0 / 9.0).round() as i32,
+        "the next bar is drawn at its cost share of the track, in percent"
     );
     for bar in &bars {
         assert!(
@@ -502,9 +528,17 @@ async fn dashboard_charts_plot_the_rollup_numbers() {
             bar.title
         );
     }
+    // The axis names today and every second day before it. 14 labels under a
+    // 300 px card are 21 px apart — narrower than `05/20` — so the axis is thinned
+    // instead of being unreadable on a phone.
     assert!(
-        body.contains(&format!(">{}/{}", &oldest[8..10], &oldest[5..7])),
-        "the oldest day is labelled on the axis as dd/mm"
+        body.contains(&format!(">{}/{}</span>", &today[8..10], &today[5..7])),
+        "today is labelled on the axis as dd/mm"
+    );
+    assert_eq!(
+        chart_axis_labels(body, "cost").len(),
+        7,
+        "14 days, one label every second day"
     );
 }
 
@@ -644,10 +678,10 @@ async fn dashboard_distribution_charts_split_cost_by_provider_and_alias() {
         "both providers, highest cost first, sums per provider"
     );
     assert_eq!(
-        providers[0].width, 452,
+        providers[0].width, 100,
         "the costliest provider fills the track"
     );
-    assert_eq!(providers[1].width, (452.0_f64 * 2.0 / 3.0).round() as i32);
+    assert_eq!(providers[1].width, (100.0_f64 * 2.0 / 3.0).round() as i32);
     assert!(
         providers[0].title.contains("openai") && providers[0].title.contains("1 request"),
         "the tooltip names the provider and its request count: {}",

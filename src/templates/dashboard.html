@@ -2,8 +2,8 @@
 {%- import "macros.html" as ui -%}
 {% block title %}Tổng quan{% endblock %}
 {% block content %}
-<div class="d-flex align-items-start justify-content-between gap-3 mb-3">
-  <div>
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
+  <div class="flex-grow-1">
     <p class="text-uppercase small text-body-secondary mb-1">14 ngày gần nhất · {{ period_label }}</p>
     <h1 class="h3 mb-1">Tổng quan</h1>
     <p class="text-body-secondary mb-0">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
@@ -97,27 +97,7 @@
               </ul>
             {% endif %}
           </div>
-          {% if chart.has_data %}
-            <svg class="w-100" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.aria }}" data-chart="{{ chart.hook }}">
-              {% for t in chart.ticks %}
-                <line class="text-body-tertiary" x1="{{ chart.plot_left }}" x2="{{ chart.plot_right }}" y1="{{ t.y }}" y2="{{ t.y }}" stroke="currentColor" stroke-width="1" stroke-dasharray="2 4"></line>
-                <text class="text-body-secondary" x="{{ t.label_x }}" y="{{ t.label_y }}" text-anchor="end" font-size="10">{{ t.label }}</text>
-              {% endfor %}
-              <line class="text-body-tertiary" x1="{{ chart.plot_left }}" x2="{{ chart.plot_right }}" y1="{{ chart.plot_bottom }}" y2="{{ chart.plot_bottom }}" stroke="currentColor" stroke-width="1"></line>
-              {% for s in chart.series %}
-                {% if s.tone == "primary" %}<g class="text-primary">{% else if s.tone == "secondary" %}<g class="text-secondary">{% else if s.tone == "success" %}<g class="text-success">{% else if s.tone == "warning" %}<g class="text-warning">{% else %}<g class="text-danger">{% endif %}
-                  {% for bar in s.bars %}
-                    <rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" fill="currentColor" data-day="{{ bar.day }}" data-series="{{ bar.series }}" data-value="{{ bar.value }}"><title>{{ bar.title }}</title></rect>
-                  {% endfor %}
-                </g>
-              {% endfor %}
-              {% for l in chart.labels %}
-                <text class="text-body-secondary" x="{{ l.x }}" y="{{ chart.label_y }}" text-anchor="middle" font-size="10">{{ l.text }}</text>
-              {% endfor %}
-            </svg>
-          {% else %}
-            <p class="text-body-secondary small mb-0" data-chart-empty="{{ chart.hook }}">{{ chart.empty }}</p>
-          {% endif %}
+          {% call ui::daily_chart(chart) %}
         </section>
       {% endfor %}
     </div>
@@ -173,21 +153,7 @@
         </div>
       {% else %}
         <div class="card-body">
-          {% if top_keys_chart.has_data %}
-            <svg class="w-100" viewBox="0 0 {{ top_keys_chart.width }} {{ top_keys_chart.height }}" role="img" aria-label="{{ top_keys_chart.title }}" data-chart="{{ top_keys_chart.hook }}">
-              {% if top_keys_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
-                {% for row in top_keys_chart.rows %}
-                  <rect x="{{ top_keys_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ top_keys_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
-                {% endfor %}
-              </g>
-              {% for row in top_keys_chart.rows %}
-                <text class="text-body" x="{{ top_keys_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
-                <text class="text-body-secondary font-monospace" x="{{ top_keys_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
-              {% endfor %}
-            </svg>
-          {% else %}
-            <p class="text-body-secondary small mb-0">{{ top_keys_chart.empty }}</p>
-          {% endif %}
+          {% call ui::bar_rows(top_keys_chart) %}
         </div>
         <div class="card-body border-top pt-3">
           <details>
@@ -255,21 +221,7 @@
           <a class="small" href="/providers">Quản lý provider</a>
         </div>
         <div class="card-body">
-          {% if provider_chart.has_data %}
-            <svg class="w-100" viewBox="0 0 {{ provider_chart.width }} {{ provider_chart.height }}" role="img" aria-label="{{ provider_chart.title }}" data-chart="{{ provider_chart.hook }}">
-              {% if provider_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
-                {% for row in provider_chart.rows %}
-                  <rect x="{{ provider_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ provider_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
-                {% endfor %}
-              </g>
-              {% for row in provider_chart.rows %}
-                <text class="text-body" x="{{ provider_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
-                <text class="text-body-secondary font-monospace" x="{{ provider_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
-              {% endfor %}
-            </svg>
-          {% else %}
-            <p class="text-body-secondary small mb-0">{{ provider_chart.empty }}</p>
-          {% endif %}
+          {% call ui::bar_rows(provider_chart) %}
         </div>
         <div class="card-body border-top pt-3">
           <details>
@@ -306,21 +258,7 @@
           <a class="small" href="/models">Quản lý alias</a>
         </div>
         <div class="card-body">
-          {% if alias_chart.has_data %}
-            <svg class="w-100" viewBox="0 0 {{ alias_chart.width }} {{ alias_chart.height }}" role="img" aria-label="{{ alias_chart.title }}" data-chart="{{ alias_chart.hook }}">
-              {% if alias_chart.tone == "primary" %}<g class="text-primary">{% else %}<g class="text-secondary">{% endif %}
-                {% for row in alias_chart.rows %}
-                  <rect x="{{ alias_chart.bar_left }}" y="{{ row.y }}" width="{{ row.w }}" height="{{ alias_chart.bar_h }}" fill="currentColor" data-name="{{ row.name }}" data-value="{{ row.raw }}"><title>{{ row.title }}</title></rect>
-                {% endfor %}
-              </g>
-              {% for row in alias_chart.rows %}
-                <text class="text-body" x="{{ alias_chart.label_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.label }}</text>
-                <text class="text-body-secondary font-monospace" x="{{ alias_chart.value_right }}" y="{{ row.text_y }}" text-anchor="end" font-size="11">{{ row.value }}</text>
-              {% endfor %}
-            </svg>
-          {% else %}
-            <p class="text-body-secondary small mb-0">{{ alias_chart.empty }}</p>
-          {% endif %}
+          {% call ui::bar_rows(alias_chart) %}
         </div>
         <div class="card-body border-top pt-3">
           <details>

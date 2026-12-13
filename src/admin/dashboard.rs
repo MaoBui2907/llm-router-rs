@@ -60,34 +60,38 @@ pub const TOP_BREAKDOWNS: usize = 5;
 
 // --- chart geometry -------------------------------------------------------
 //
-// The SVG canvas is a fixed 720 × 184 viewBox stretched by `w-100`, so one set of
-// integer coordinates works from 360 px to 1200 px: the browser scales the whole
-// picture and the layout cannot break. Integer units also mean the coordinates
-// in the tests come out exact (no float formatting in markup).
+// Every chart is drawn **without any text inside the SVG**. A 720-unit canvas
+// squeezed into a 300 px phone card shrinks an 11 px label to 4 px — unreadable
+// — and no media query can fix it here: `theme.css` is token-only and the UI gate
+// forbids inline `style`. So the numbers, the day labels and the row names are
+// real HTML text (legible at any width, selectable, read by screen readers) and
+// the SVG only carries geometry, stretched to its container.
+//
+// Daily charts keep **1 unit = 1 px vertically** (`height` = viewBox height, no
+// vertical scaling) and stretch only horizontally via
+// `preserveAspectRatio="none"`, so a bar's height in the DOM equals its
+// `height` attribute — the invariant the tests assert. Horizontal bars are a
+// 0..100 share of the track, also stretched, so a bar fills its row exactly.
 const CHART_W: i32 = 720;
-/// Left edge of the plot area — room for the y-axis labels.
-const PLOT_LEFT: i32 = 64;
+/// Left edge of the plot area.
+const PLOT_LEFT: i32 = 2;
 /// Right edge of the plot area.
-const PLOT_RIGHT: i32 = 708;
+const PLOT_RIGHT: i32 = 718;
 /// Top of the tallest possible bar.
-const PLOT_TOP: i32 = 8;
-/// The baseline: zero.
+const PLOT_TOP: i32 = 0;
+/// The baseline: zero. Doubles as the SVG's pixel height.
 const PLOT_BOTTOM: i32 = 152;
 const PLOT_H: i32 = PLOT_BOTTOM - PLOT_TOP;
-const CHART_H: i32 = 184;
 /// One day = one column.
 const SLOT_W: i32 = (PLOT_RIGHT - PLOT_LEFT) / DASHBOARD_DAYS as i32;
 /// The bar inside a column, with breathing room on both sides.
-const BAR_W: i32 = SLOT_W - 14;
-/// Horizontal charts (top keys, distributions): the label column, the bar track
-/// and the right-aligned value column.
-const H_CHART_W: i32 = 720;
-const H_LABEL_RIGHT: i32 = 168;
-const H_BAR_LEFT: i32 = 176;
-const H_BAR_MAX: i32 = 452;
-const H_VALUE_RIGHT: i32 = 712;
-const H_ROW_H: i32 = 26;
-const H_BAR_H: i32 = 12;
+const BAR_W: i32 = SLOT_W - 18;
+/// One x-axis label every N days. 14 labels under a 300 px chart is 21 px each —
+/// narrower than `08/12` — so the axis names every second day.
+const DAY_LABEL_STEP: usize = 2;
+/// Horizontal bars: the track is 0..100 and the browser stretches it to the row.
+const H_TRACK: i32 = 100;
+const H_BAR_H: i32 = 8;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/", get(index))
@@ -219,18 +223,11 @@ pub struct SeriesView {
     pub bars: Vec<BarView>,
 }
 
+/// A y-axis step. `y` places its gridline in the SVG; `label` is printed in the
+/// HTML column beside the plot.
 pub struct TickView {
     pub y: i32,
     pub label: String,
-    /// Where the tick's number is written — pre-computed so the template holds no
-    /// arithmetic.
-    pub label_x: i32,
-    pub label_y: i32,
-}
-
-pub struct AxisLabelView {
-    pub x: i32,
-    pub text: String,
 }
 
 /// A stacked/grouped bar chart over the 14-day window.
@@ -241,8 +238,14 @@ pub struct DailyChartView {
     pub unit: &'static str,
     pub aria: String,
     pub series: Vec<SeriesView>,
+    /// Top (the max) first, so a `justify-content-between` column lines the
+    /// numbers up with their gridlines.
     pub ticks: Vec<TickView>,
-    pub labels: Vec<AxisLabelView>,
+    /// The widest tick label — an invisible spacer of exactly that text keeps the
+    /// day labels under the plot area instead of under the axis column.
+    pub axis_spacer: String,
+    /// One label every [`DAY_LABEL_STEP`] days, oldest first.
+    pub labels: Vec<String>,
     /// False when every plotted value is zero: the card then says so instead of
     /// drawing an empty axis that reads like a crash.
     pub has_data: bool,
@@ -251,21 +254,19 @@ pub struct DailyChartView {
     pub height: i32,
     pub plot_left: i32,
     pub plot_right: i32,
-    pub plot_top: i32,
     pub plot_bottom: i32,
-    pub label_y: i32,
     pub stacked: bool,
 }
 
-/// One horizontal bar: a name, its bar and the formatted value.
+/// One horizontal bar: a name, its share of the track and the formatted value.
 pub struct RowBarView {
     pub label: String,
     pub name: String,
     pub value: String,
     pub raw: i64,
-    pub y: i32,
-    pub w: i32,
-    pub text_y: i32,
+    /// 0..100 of the bar track.
+    pub percent: i32,
+    pub requests: String,
     pub title: String,
 }
 
@@ -278,12 +279,8 @@ pub struct BreakdownChartView {
     pub has_data: bool,
     pub empty: String,
     pub title: String,
-    pub width: i32,
-    pub height: i32,
-    pub bar_left: i32,
+    pub track: i32,
     pub bar_h: i32,
-    pub label_right: i32,
-    pub value_right: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -795,13 +792,13 @@ fn build_daily_chart(
                         // `bottom` is the lower edge of the segment (larger y),
                         // `top` the upper one: subtracting the *smaller* scaled
                         // value first is what makes the height positive.
-                        let bottom = PLOT_BOTTOM - scale(below, max);
-                        let top = PLOT_BOTTOM - scale(below + value, max);
+                        let bottom = PLOT_TOP + (PLOT_H - scale(below, max));
+                        let top = PLOT_TOP + (PLOT_H - scale(below + value, max));
                         (slot + (SLOT_W - BAR_W) / 2, top, bottom - top)
                     }
                     ChartMode::Grouped => {
                         let sub = BAR_W / count as i32;
-                        let top = PLOT_BOTTOM - scale(value, max);
+                        let top = PLOT_TOP + (PLOT_H - scale(value, max));
                         (
                             slot + (SLOT_W - BAR_W) / 2 + position as i32 * sub,
                             top,
@@ -841,33 +838,31 @@ fn build_daily_chart(
         });
     }
 
+    // Two gridlines under the bars is enough to read a 152 px plot, and three
+    // numbers always land exactly on 0 %, 50 % and 100 % of the HTML axis column
+    // (`justify-content-between`), which is how they stay aligned with the lines.
     let ticks: Vec<TickView> = if has_data {
-        // Four gridlines from zero to the top of the plot. The values are rounded
-        // and de-duplicated, so a chart whose maximum is 1 draws `0`/`1` instead
-        // of four zeroes (`max / 3` would round every one of them down).
-        let mut values: Vec<i64> = (0..=3)
-            .map(|step| ((max as f64) * (step as f64) / 3.0).round() as i64)
-            .collect();
-        values.dedup();
-        values
+        [max, max / 2, 0]
             .into_iter()
             .map(|value| TickView {
                 y: PLOT_BOTTOM - scale(value, max),
                 label: axis_text(value, spec.domain),
-                label_x: PLOT_LEFT - 6,
-                label_y: PLOT_BOTTOM - scale(value, max) + 4,
             })
             .collect()
     } else {
         Vec::new()
     };
-    let labels: Vec<AxisLabelView> = points
+    let axis_spacer = ticks
+        .iter()
+        .max_by_key(|tick| tick.label.chars().count())
+        .map(|tick| tick.label.clone())
+        .unwrap_or_default();
+    // Label the newest day (the one a reader looks for) and walk backwards.
+    let labels: Vec<String> = points
         .iter()
         .enumerate()
-        .map(|(index, point)| AxisLabelView {
-            x: PLOT_LEFT + index as i32 * SLOT_W + SLOT_W / 2,
-            text: day_short(&point.day),
-        })
+        .filter(|(index, _)| (points.len() - 1 - index) % DAY_LABEL_STEP == 0)
+        .map(|(_, point)| day_short(&point.day))
         .collect();
 
     DailyChartView {
@@ -890,16 +885,15 @@ fn build_daily_chart(
         ),
         series: series_views,
         ticks,
+        axis_spacer,
         labels,
         has_data,
         empty: spec.empty,
         width: CHART_W,
-        height: CHART_H,
+        height: PLOT_BOTTOM,
         plot_left: PLOT_LEFT,
         plot_right: PLOT_RIGHT,
-        plot_top: PLOT_TOP,
         plot_bottom: PLOT_BOTTOM,
-        label_y: PLOT_BOTTOM + 18,
         stacked: spec.mode == ChartMode::Stacked,
     }
 }
@@ -988,21 +982,22 @@ fn breakdown_chart(
     let rows: Vec<RowBarView> = if has_data {
         rows.into_iter()
             .take(TOP_BREAKDOWNS)
-            .enumerate()
-            .map(|(index, (name, cost, requests))| {
-                let width = if cost <= 0 {
+            .map(|(name, cost, requests)| {
+                // A share of the track, not a pixel width: the browser stretches
+                // the rect to the row, so the bar is the same shape on a phone as
+                // on a 1440 px screen. A non-zero cost always keeps a hairline.
+                let percent = if cost <= 0 {
                     0
                 } else {
-                    ((H_BAR_MAX as f64) * (cost as f64) / (max as f64)).round() as i32
+                    ((H_TRACK as f64) * (cost as f64) / (max as f64)).round() as i32
                 };
                 RowBarView {
                     label: shorten(&name, 26),
-                    name: name.clone(),
                     value: view::micro_usd(cost),
+                    requests: view::thousands(requests),
+                    name: name.clone(),
                     raw: cost,
-                    y: 4 + index as i32 * H_ROW_H,
-                    w: width.max(if cost > 0 { 2 } else { 0 }),
-                    text_y: 4 + index as i32 * H_ROW_H + 10,
+                    percent: percent.max(if cost > 0 { 1 } else { 0 }),
                     title: format!(
                         "{name} · {} USD · {} request",
                         view::micro_usd(cost),
@@ -1014,7 +1009,6 @@ fn breakdown_chart(
     } else {
         Vec::new()
     };
-    let height = 8 + rows.len() as i32 * H_ROW_H;
     BreakdownChartView {
         hook,
         aria: aria.to_string(),
@@ -1022,13 +1016,9 @@ fn breakdown_chart(
         rows,
         has_data,
         empty: empty.to_string(),
-        title: format!("{aria}, cao nhất {} USD", view::micro_usd(max)),
-        width: H_CHART_W,
-        height,
-        bar_left: H_BAR_LEFT,
+        title: format!("{}: cao nhất {} USD", aria, view::micro_usd(max)),
+        track: H_TRACK,
         bar_h: H_BAR_H,
-        label_right: H_LABEL_RIGHT,
-        value_right: H_VALUE_RIGHT,
     }
 }
 
@@ -1067,6 +1057,94 @@ mod tests {
         assert_eq!(scale(10, 10), PLOT_H);
         assert_eq!(scale(5, 10), PLOT_H / 2);
         assert_eq!(scale(3, 0), 0, "an empty chart has no height at all");
+    }
+
+    #[test]
+    fn the_daily_axis_names_the_newest_day_and_every_second_one_before_it() {
+        let points: Vec<DayPoint> = (1..=14)
+            .map(|day| DayPoint {
+                day: format!("2026-12-{day:02}"),
+                requests: day,
+                prompt: 0,
+                completion: 0,
+                cost: 0,
+                missing: 0,
+                failed: 0,
+            })
+            .collect();
+        let chart = build_daily_chart(
+            ChartSpec {
+                hook: "requests",
+                heading: "Request".to_string(),
+                unit: "request",
+                domain: AxisDomain::Requests,
+                mode: ChartMode::Stacked,
+                empty: String::new(),
+            },
+            &points,
+            vec![ChartSeries {
+                key: "ok",
+                label: "thành công",
+                tone: "success",
+                unit_word: "request",
+                values: points.iter().map(|point| point.requests).collect(),
+            }],
+        );
+        assert_eq!(
+            chart.labels,
+            vec!["02/12", "04/12", "06/12", "08/12", "10/12", "12/12", "14/12"],
+            "7 labels fit a 300 px card; 14 do not"
+        );
+        assert_eq!(
+            chart.labels.last().unwrap(),
+            "14/12",
+            "the newest day is named — it is the one a reader looks for"
+        );
+        assert_eq!(
+            chart
+                .ticks
+                .iter()
+                .map(|t| t.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["14", "7", "0"],
+            "top tick first, so the HTML column reads downwards"
+        );
+        assert_eq!(
+            chart.ticks.iter().map(|t| t.y).collect::<Vec<_>>(),
+            vec![PLOT_TOP, PLOT_TOP + PLOT_H / 2, PLOT_BOTTOM],
+            "the numbers land on 0 %, 50 % and 100 % of the plot"
+        );
+        assert_eq!(
+            chart.axis_spacer, "14",
+            "the day labels are indented by the widest tick, so they sit under the plot"
+        );
+    }
+
+    #[test]
+    fn a_one_request_chart_draws_a_zero_and_a_one_tick_not_three_zeroes() {
+        let points = vec![DayPoint {
+            day: "2026-12-08".to_string(),
+            requests: 1,
+            prompt: 0,
+            completion: 0,
+            cost: 0,
+            missing: 0,
+            failed: 0,
+        }];
+        let chart = &daily_charts(&points)[0];
+        assert_eq!(
+            chart
+                .ticks
+                .iter()
+                .map(|t| t.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "0", "0"],
+            "max/2 rounds down, so the middle tick repeats zero — the top one is real"
+        );
+        assert_eq!(chart.ticks[0].y, PLOT_TOP);
+        assert_eq!(chart.ticks[1].y, PLOT_BOTTOM);
+        let bar = &chart.series[0].bars[0];
+        assert_eq!(bar.h, PLOT_H, "a lone request still fills the plot height");
     }
 
     #[test]
@@ -1177,21 +1255,34 @@ mod tests {
         assert!(chart.has_data);
         assert_eq!(chart.rows.len(), 2);
         assert_eq!(
-            chart.rows[0].w, H_BAR_MAX,
+            chart.rows[0].percent, H_TRACK,
             "the largest cost fills the track"
         );
-        assert_eq!(chart.rows[1].w, H_BAR_MAX / 4);
+        assert_eq!(chart.rows[1].percent, H_TRACK / 4);
         assert_eq!(chart.rows[0].value, "2.000000");
         assert_eq!(chart.rows[0].raw, 2_000_000);
         assert!(
             chart.rows[0].label.ends_with('…'),
-            "the SVG label is shortened: {}",
+            "the bar label is shortened: {}",
             chart.rows[0].label
         );
         assert_eq!(
             chart.rows[0].name, "a-very-long-key-label-that-would-overflow",
             "the untruncated name stays available to the tooltip and the probe"
         );
-        assert_eq!(chart.height, 8 + 2 * H_ROW_H);
+    }
+
+    #[test]
+    fn a_tiny_share_still_draws_a_hairline() {
+        let rows = vec![
+            ("big".to_string(), 10_000_000_i64, 90_i64),
+            ("dust".to_string(), 1_000, 1),
+        ];
+        let chart = breakdown_chart("providers", "aria", "primary", rows, "empty");
+        assert_eq!(chart.rows[0].percent, H_TRACK);
+        assert_eq!(
+            chart.rows[1].percent, 1,
+            "0.01 % of the track rounds to 0 — the bar must stay visible"
+        );
     }
 }
