@@ -45,7 +45,7 @@ Cái phải sửa lần này không phải màu, mà là **cơ chế**:
 | S01 | `login` | `/login` | đăng nhập, trạng thái lỗi sai mật khẩu, không topbar |
 | S02 | `dashboard` | `/` | 4 số liệu chính + 4 biểu đồ ngày (request, chi phí, token, lỗi/thiếu usage) + 3 biểu đồ phân bố (top 5 key, provider, model alias) + cấu hình hiện tại + provider đang bật; mỗi biểu đồ có bảng thô trong `<details>` |
 | S03 | `providers-list` | `/providers` | grid preset (deepseek/openrouter/commandcode/ollama) + provider đã bật; toggle + archive |
-| S04 | `provider-dialog` | `/providers/dialog` | **1 dialog / provider chứa nhiều key** (HYP-405): cột kết nối + pool key + catalogue model |
+| S04 | `provider-dialog` | `/providers/dialog` | **1 dialog / provider chứa nhiều key** (HYP-405): pool key đầy đủ + strategy + thêm key; không cột kết nối, không base URL, không đếm key/alias (HYP-462) |
 | S05 | `models-list` | `/models` | alias → nhiều target, giá theo upstream, archive |
 | S06 | `keys-list` | `/keys` | quota bằng `progress`, rotate/revoke/thu hồi |
 | S07 | `key-reveal` | `/keys/{id}?created=1` | secret hiện **đúng một lần**, `input-group` + cảnh báo |

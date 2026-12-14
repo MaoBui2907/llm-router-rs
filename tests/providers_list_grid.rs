@@ -361,19 +361,28 @@ async fn a_card_opens_a_dialog_without_navigating() {
         glue.body
     );
 
-    // The fragment carries the connection facts, the header *name*, and the key
-    // pool — all of it inside the dialog, with no navigation.
+    // The fragment carries the provider's key pool — and, since HYP-462, nothing
+    // about the connection: no base URL, no header names, no alias count, no key
+    // count. The dialog is opened to manage keys, not to audit the connection.
     let dialog = browser.get("/providers/dialog?preset=openrouter").await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
-    for expected in [
-        "https://openrouter.ai/api/v1",
-        "HTTP-Referer",
-        "••••1111",
-        "Upstream keys",
-    ] {
+    for expected in ["Upstream keys", "••••1111", "fill_first"] {
         assert!(
             dialog.body.contains(expected),
             "the dialog shows {expected:?}: {}",
+            dialog.body
+        );
+    }
+    for hidden in [
+        "https://openrouter.ai/api/v1", // the upstream address (HYP-462)
+        "Base URL",
+        "HTTP-Referer", // header *name*
+        "Alias đang bật",
+        "key ·", // the pool's own count in the caption
+    ] {
+        assert!(
+            !dialog.body.contains(hidden),
+            "the dialog no longer prints {hidden:?}: {}",
             dialog.body
         );
     }
@@ -391,12 +400,13 @@ async fn a_card_opens_a_dialog_without_navigating() {
         );
     }
 
-    // An unconfigured preset still answers with its dialog (enable form).
+    // An unconfigured preset still answers with its dialog (enable form) — and it
+    // too stays silent about where the preset points (HYP-462).
     let dialog = browser.get("/providers/dialog?preset=ollama").await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        dialog.body.contains("http://localhost:11434/v1"),
-        "an unconfigured dialog shows the preset defaults: {}",
+        !dialog.body.contains("http://localhost:11434/v1"),
+        "an unconfigured dialog no longer prints the preset defaults: {}",
         dialog.body
     );
     assert!(
@@ -1360,10 +1370,12 @@ async fn enabling_the_opencode_go_card_creates_a_bearer_row_with_a_sealed_key() 
     );
 }
 
-/// HYP-458 AC-1: the upstream address is printed in exactly one place — the
-/// provider dialog. The grid card and the dashboard table no longer repeat it.
+/// HYP-458 AC-1, narrowed by HYP-462: the upstream address is printed in no
+/// rendered admin surface — not the grid card, not the dashboard table, and no
+/// longer the provider dialog either. It survives only as a form *input* on the
+/// full provider page (`GET /providers/{id}`), which is where it is edited.
 #[tokio::test]
-async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
+async fn the_upstream_base_url_is_not_printed_on_any_admin_surface() {
     const ADDRESS: &str = "https://quiet-upstream.example/v1";
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
@@ -1375,14 +1387,14 @@ async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
     assert_eq!(grid.status, 200, "{}", grid.body);
     assert!(
         !grid.body.contains(ADDRESS),
-        "the card no longer prints base_url"
+        "the card does not print base_url"
     );
 
     let dashboard = browser.get("/").await;
     assert_eq!(dashboard.status, 200, "{}", dashboard.body);
     assert!(
         !dashboard.body.contains(ADDRESS),
-        "the dashboard table no longer prints base_url"
+        "the dashboard table does not print base_url"
     );
     assert!(
         !dashboard.body.contains("Base URL"),
@@ -1392,9 +1404,23 @@ async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
     let dialog = browser.get(&format!("/providers/dialog?id={id}")).await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        dialog.body.contains(ADDRESS),
-        "the dialog is where the admin still checks the address: {}",
+        !dialog.body.contains(ADDRESS),
+        "HYP-462: the dialog is keys + strategy only — not even a hidden field: {}",
         dialog.body
+    );
+    assert!(
+        dialog.body.contains("Upstream keys") && dialog.body.contains("fill_first"),
+        "but it still carries the pool and the strategy: {}",
+        dialog.body
+    );
+
+    // The address is not lost from the app: the full provider page still edits it.
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains(ADDRESS),
+        "the edit form is where the address lives: {}",
+        page.body
     );
 }
 

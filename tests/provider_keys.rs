@@ -842,9 +842,115 @@ async fn an_unknown_key_strategy_is_refused_with_a_message() {
     assert_eq!(stored, "fill_first");
 }
 
+/// HYP-462: the key card's strategy form posts the strategy **alone**. The dialog
+/// no longer prints the upstream address, so there is no hidden `base_url`/`name`
+/// to echo back; the endpoint therefore writes the two strategy columns and
+/// leaves every other provider column where it was.
+#[tokio::test]
+async fn the_strategy_form_saves_posting_no_provider_field_at_all() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let id = provider_with_one_key(&harness, &mut browser).await;
+
+    let before: (String, String, String) =
+        sqlx::query_as("SELECT name, display_name, base_url FROM provider WHERE id = ?1")
+            .bind(id)
+            .fetch_one(&harness.state.pool)
+            .await
+            .unwrap();
+
+    let csrf = browser.csrf(&format!("/providers/{id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/providers/{id}"),
+            &[
+                ("_csrf", &csrf),
+                ("intent", "key_strategy"),
+                ("key_strategy", "round_robin"),
+                ("key_sticky_limit", "5"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "the answer is the card fragment, not a page: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("data-keys-card"),
+        "the swap target came back: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(r#"value="round_robin""#),
+        "and it re-renders with the saved choice checked: {}",
+        reply.body
+    );
+
+    let after: (String, i64, String, String, String) = sqlx::query_as(
+        "SELECT key_strategy, key_sticky_limit, name, display_name, base_url \
+           FROM provider WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_one(&harness.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (after.0.as_str(), after.1),
+        ("round_robin", 5),
+        "the strategy landed"
+    );
+    assert_eq!(
+        (after.2, after.3, after.4),
+        before,
+        "nothing else moved: no field was posted, so no column may be rewritten"
+    );
+    assert_eq!(
+        key_count(&harness.state, "pooled").await,
+        1,
+        "and the pool is untouched"
+    );
+
+    // A rejected strategy is still the operator's to see: the card comes back at
+    // 200 with the reason on it (htmx drops a 4xx swap), and nothing is written.
+    for (strategy, sticky, needle) in [
+        ("round_robin", "0", "Sticky limit"),
+        ("random", "3", "fill_first"),
+    ] {
+        let csrf = browser.csrf(&format!("/providers/{id}")).await;
+        let reply = browser
+            .post_form(
+                &format!("/providers/{id}"),
+                &[
+                    ("_csrf", &csrf),
+                    ("intent", "key_strategy"),
+                    ("key_strategy", strategy),
+                    ("key_sticky_limit", sticky),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, 200, "{strategy}/{sticky}: {}", reply.body);
+        assert!(
+            reply.body.contains(needle),
+            "the card names the field: {}",
+            reply.body
+        );
+        let stored: (String, i64) =
+            sqlx::query_as("SELECT key_strategy, key_sticky_limit FROM provider WHERE id = ?1")
+                .bind(id)
+                .fetch_one(&harness.state.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            ("round_robin".to_string(), 5),
+            "{strategy}/{sticky} wrote nothing"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // N2 — the pool order is a promise, not an implementation detail
-// ---------------------------------------------------------------------------
 //
 // `select_fill_first` is what the proxy calls to pick the credential
 // (`src/proxy/mod.rs`), so `ORDER BY priority, id` is the behaviour the ↑/↓

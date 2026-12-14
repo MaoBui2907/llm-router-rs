@@ -1010,7 +1010,6 @@ struct FormTemplate {
     /// (`providers/keys.html` is included, not embedded as a nested template, so
     /// the card always shares this page's `base`/CSRF context).
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1140,7 +1139,6 @@ impl FormTemplate {
             live_aliases: 0,
             has_pool: false,
             key_pool: Vec::new(),
-            key_count: 0,
             keyless: false,
             key_error: String::new(),
             key_notice: String::new(),
@@ -1365,16 +1363,15 @@ fn htmx_fragment(html: String) -> Response {
 /// The same markup is `{% include %}`d by the card dialog and by the full provider
 /// page, so a key added inside the dialog and one added on the page cannot render
 /// differently.
+///
+/// HYP-462: the card carries no count and no connection field. Its strategy form
+/// posts the strategy alone, so this context needs none of the provider fields.
 #[derive(Template)]
 #[template(path = "providers/keys.html")]
 struct KeysTemplate {
     base: Base,
     provider_id: i64,
-    name: String,
-    display_name: String,
-    base_url: String,
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1396,11 +1393,7 @@ impl KeysTemplate {
         Ok(Self {
             base,
             provider_id: row.id,
-            name: row.name.clone(),
-            display_name: row.display_name.clone(),
-            base_url: row.base_url.clone(),
             key_pool: load_key_rows(state, row.id).await?,
-            key_count: row.live_keys as usize,
             keyless: row.auth_kind == "none",
             key_error: error,
             key_notice: notice,
@@ -1664,15 +1657,16 @@ pub fn provider_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
 
 /// The dialog fragment (`providers/dialog.html`).
 ///
-/// Carries exactly what the card cannot: the connection settings the preset
-/// supplies, the **names** of the static headers (never their values), and the
-/// whole key pool of this provider. There is no ciphertext and no plaintext key
-/// field on this struct, so no rendering path can leak one (`T8 AC-6`).
+/// Carries the provider's identity and its whole key pool — and, since HYP-462,
+/// nothing about the connection: no base URL, no auth kind, no capability label,
+/// no header names, no live-alias count. The address is on the full provider
+/// page; this dialog exists to manage keys and pick the strategy. There is no
+/// ciphertext and no plaintext key field on this struct, so no rendering path can
+/// leak one (`T8 AC-6`).
 ///
 /// Flattened on purpose: `providers/keys.html` is *included* into this template
 /// (askama resolves an included file against the including template's context),
-/// so a nested struct would make the key card's `key_pool`/`key_count` fields
-/// invisible to it.
+/// so a nested struct would make the key card's `key_pool` fields invisible to it.
 #[derive(Template)]
 #[template(path = "providers/dialog.html")]
 struct DialogTemplate {
@@ -1680,16 +1674,6 @@ struct DialogTemplate {
     /// The card's slug — the preset slug for a preset, the row's name otherwise.
     slug: String,
     display_name: String,
-    base_url: String,
-    auth_kind: String,
-    auth_label: String,
-    /// Capability label (`0005`), shown in the dialog's "Kết nối" block: the
-    /// dialog is where the admin checks what this connection can serve before
-    /// creating an alias for it.
-    capability_label: String,
-    extra_header_names: String,
-    note: String,
-    live_aliases: i64,
     /// Mirrors the card's switch. The dialog is the only place that shows the
     /// pool while the provider is off, so it has to say so — otherwise the key
     /// list looks live when nothing is being served.
@@ -1697,12 +1681,8 @@ struct DialogTemplate {
     /// `0` means "no row yet": the dialog then shows the enable form instead of
     /// the key pool, because there is no pool to manage before the row exists.
     provider_id: i64,
-    /// `?back=` posted by the key forms: the preset slug whose dialog should
-    /// reopen. Empty for a hand-written upstream (its card has no fixed grid
     // --- what the included `providers/keys.html` reads ---
-    name: String,
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1718,23 +1698,10 @@ impl DialogTemplate {
             base,
             slug: preset.slug.to_string(),
             display_name: preset.display_name.to_string(),
-            base_url: preset.base_url.to_string(),
-            auth_kind: preset.auth_kind.to_string(),
-            auth_label: if preset.auth_kind == "bearer" {
-                "bearer".to_string()
-            } else {
-                "không dùng key".to_string()
-            },
-            capability_label: preset.capabilities.label().to_string(),
-            extra_header_names: "—".to_string(),
-            note: preset.note.to_string(),
-            live_aliases: 0,
             // No row means nothing is being served: the enable form is the point.
             enabled: false,
             provider_id: 0,
-            name: preset.slug.to_string(),
             key_pool: Vec::new(),
-            key_count: 0,
             keyless: preset.auth_kind == "none",
             key_error: String::new(),
             key_notice: String::new(),
@@ -1791,23 +1758,12 @@ async fn dialog_for_row(
         base,
         slug: row.name.clone(),
         display_name: row.display_name.clone(),
-        base_url: row.base_url.clone(),
-        auth_kind: row.auth_kind.clone(),
-        auth_label: row.auth_label().to_string(),
-        capability_label: row.capabilities().label().to_string(),
-        extra_header_names: row.header_names(),
-        note: row_preset(row)
-            .map(|slug| preset_by_slug(slug).note.to_string())
-            .unwrap_or_default(),
-        live_aliases: row.live_aliases,
         enabled: row.enabled == 1,
         provider_id: row.id,
-        // The key card is the same markup the detail page uses; it posts with
-        // `back=<slug>` so every action returns to this dialog instead of
-        // navigating to `/providers/{id}`.
-        name: row.name.clone(),
+        // The key card is the same markup the detail page uses, and every key
+        // action answers with that card — so the dialog never navigates away
+        // from the pool it is showing.
         key_pool: load_key_rows(state, row.id).await?,
-        key_count: row.live_keys as usize,
         keyless: row.auth_kind == "none",
         key_error: String::new(),
         key_notice: String::new(),
@@ -2199,7 +2155,6 @@ async fn form_error(
                 live_aliases: row.live_aliases,
                 has_pool: row.total_keys > 0,
                 key_pool: load_key_rows(state, row.id).await?,
-                key_count: row.live_keys as usize,
                 keyless: row.auth_kind == "none",
                 key_error: String::new(),
                 key_notice: String::new(),
@@ -2263,7 +2218,6 @@ async fn form_error(
                 live_aliases: 0,
                 has_pool: false,
                 key_pool: Vec::new(),
-                key_count: 0,
                 keyless: false,
                 key_error: String::new(),
                 key_notice: String::new(),
@@ -2327,7 +2281,6 @@ async fn edit_form(
         live_aliases: row.live_aliases,
         has_pool: row.total_keys > 0,
         key_pool: load_key_rows(&state, row.id).await?,
-        key_count: row.live_keys as usize,
         keyless: row.auth_kind == "none",
         key_error: String::new(),
         key_notice: key_flash(&query),
@@ -2374,6 +2327,49 @@ async fn update(
 ) -> Result<Response, AdminError> {
     session.verify_csrf(&form.csrf)?;
     let existing = load_provider(&state, id).await?;
+
+    // The key card's strategy form (`providers/keys.html`) posts the strategy and
+    // nothing else: since HYP-462 the dialog prints no upstream address, so there
+    // is no hidden `base_url`/`name` to echo back. Writing the two strategy fields
+    // here — before the full-form validation — is what keeps that possible: the
+    // form is not an edit of the provider, and must not be validated as one.
+    if form.intent == "key_strategy" {
+        let key_strategy = match validate_key_strategy(&form.key_strategy) {
+            Ok(value) => value,
+            Err(message) => {
+                return KeysTemplate::answer(&state, &session, &existing, message, String::new())
+                    .await
+            }
+        };
+        let key_sticky_limit = match validate_sticky_limit(&form.key_sticky_limit) {
+            Ok(value) => value,
+            Err(message) => {
+                return KeysTemplate::answer(&state, &session, &existing, message, String::new())
+                    .await
+            }
+        };
+        sqlx::query(
+            "UPDATE provider SET key_strategy = ?2, key_sticky_limit = ?3, updated_at = ?4 \
+              WHERE id = ?1 AND archived_at IS NULL",
+        )
+        .bind(existing.id)
+        .bind(&key_strategy)
+        .bind(key_sticky_limit)
+        .bind(now_ms())
+        .execute(&state.pool)
+        .await?;
+        tracing::info!(
+            provider_id = existing.id,
+            key_strategy = %key_strategy,
+            key_sticky_limit,
+            "provider key strategy updated"
+        );
+        let row = load_provider(&state, existing.id).await?;
+        let notice = view::flash_ok("provider_updated")
+            .unwrap_or_default()
+            .to_string();
+        return KeysTemplate::answer(&state, &session, &row, String::new(), notice).await;
+    }
 
     // An edit keeps the row's stored capability unless the form posts one, so a
     // body written before `0005` can never widen or narrow a live provider.
@@ -2508,14 +2504,7 @@ async fn update(
     // `/providers/{id}` carries two forms: the full provider form (a page, and a
     // page navigation by design) and the key card's strategy form, which is an
     // htmx swap of the card only. `intent=key_strategy` is what tells them apart,
-    // so saving the strategy never navigates away from the dialog.
-    if form.intent == "key_strategy" {
-        let row = load_provider(&state, existing.id).await?;
-        let notice = view::flash_ok("provider_updated")
-            .unwrap_or_default()
-            .to_string();
-        return KeysTemplate::answer(&state, &session, &row, String::new(), notice).await;
-    }
+    // and it was already answered above — this path is the full provider form.
     Ok(form_redirect("/providers?ok=provider_updated"))
 }
 
