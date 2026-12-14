@@ -28,7 +28,15 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { REVIEWERS, QA_AGENT_ID, decide, parseVerdicts } from './lib/issue-gate.mjs';
-import { decideCi, findPrForHead, parseHeadSha, resolveHeadSha, summarizeRollup } from './lib/issue-ci.mjs';
+import {
+  collectPrCandidates,
+  decideCi,
+  findPrForHead,
+  parseHeadSha,
+  parsePrRef,
+  resolveHeadSha,
+  summarizeRollup,
+} from './lib/issue-ci.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'issue-gate.mjs');
@@ -62,21 +70,32 @@ exit 64
 `;
 
 /**
- * A shim `gh`: only `gh pr list` is expected, and it replies from a fixture.
- * `gh` argv is recorded with a `gh ` prefix so assertions about `multica` calls
- * keep reading the same way.
+ * A shim `gh`: only `gh pr view <n>` is expected, and it replies from a fixture.
+ * Fixture của từng PR nằm ở `$GATE_TEST_PR_DIR/<n>.json`; số không có file riêng
+ * thì dùng `$GATE_TEST_PR_FILE`. `gh` argv is recorded with a `gh ` prefix so
+ * assertions about `multica` calls keep reading the same way.
  */
 const GH_SHIM = `#!/usr/bin/env bash
 set -u
 printf 'gh %s\\n' "$*" >> "$GATE_TEST_RECORD"
-if [ "\${1:-} \${2:-}" = "pr list" ]; then
-  if [ -n "\${GATE_TEST_PRS_FILE:-}" ]; then cat "$GATE_TEST_PRS_FILE"; else printf '[]\\n'; fi
+if [ "\${1:-} \${2:-}" = "pr view" ]; then
+  num="\${3:-}"
+  if [ -n "\${GATE_TEST_PR_DIR:-}" ] && [ -f "$GATE_TEST_PR_DIR/$num.json" ]; then
+    cat "$GATE_TEST_PR_DIR/$num.json"
+  elif [ -n "\${GATE_TEST_PR_FILE:-}" ]; then
+    cat "$GATE_TEST_PR_FILE"
+  else
+    printf '[]\\n'
+  fi
   if [ -n "\${GATE_TEST_GH_STDERR:-}" ]; then printf '%s\\n' "$GATE_TEST_GH_STDERR" >&2; fi
   exit "\${GATE_TEST_GH_EXIT:-0}"
 fi
 printf 'unexpected gh command: %s\\n' "$*" >&2
 exit 64
 `;
+
+/** Link PR mà comment bàn giao nêu — nguồn dò PR của cổng. */
+const PR_URL = 'https://github.com/MaoBui2907/llm-router-rs/pull/59';
 
 /** Head mà verdict/PR fixture dùng chung — SHA thật của HYP-464 (PR #59). */
 const HEAD = '0f51ce00a3f8aa09c0211907701f5de49ada5315';
@@ -113,7 +132,7 @@ function greenPr(head = HEAD) {
  *
  * @param {{comments?: unknown[], args: string[], statusExit?: number, statusStderr?: string,
  *          listExit?: number, useEnvCliPath?: boolean, prs?: unknown[]|null,
- *          ghExit?: number, ghStderr?: string}} scenario
+ *          rawPrFixture?: string, ghExit?: number, ghStderr?: string}} scenario
  */
 function runGate(scenario) {
   const dir = mkdtempSync(join(tmpdir(), 'issue-gate-test-'));
@@ -130,8 +149,14 @@ function runGate(scenario) {
   const commentsFile = join(dir, 'comments.json');
   writeFileSync(record, '');
   writeFileSync(commentsFile, JSON.stringify(scenario.comments ?? []));
-  const prsFile = join(dir, 'prs.json');
-  writeFileSync(prsFile, JSON.stringify(scenario.prs ?? greenPr()));
+  const prDir = join(dir, 'prs');
+  mkdirSync(prDir);
+  const prs = scenario.prs ?? greenPr();
+  prs.forEach((pr) => {
+    writeFileSync(join(prDir, `${pr.number}.json`), JSON.stringify(pr));
+  });
+  const defaultPrFile = join(dir, 'pr-default.json');
+  writeFileSync(defaultPrFile, scenario.rawPrFixture ?? JSON.stringify(prs[0] ?? {}));
 
   const env = { ...process.env };
   delete env.MULTICA_CLI_PATH;
@@ -139,7 +164,8 @@ function runGate(scenario) {
   env.PATH = `${bin}:${env.PATH}`;
   env.GATE_TEST_RECORD = record;
   env.GATE_TEST_COMMENTS = commentsFile;
-  env.GATE_TEST_PRS_FILE = prsFile;
+  env.GATE_TEST_PR_DIR = prDir;
+  env.GATE_TEST_PR_FILE = defaultPrFile;
   env.GATE_TEST_STATUS_EXIT = String(scenario.statusExit ?? 0);
   env.GATE_TEST_STATUS_STDERR = scenario.statusStderr ?? '';
   env.GATE_TEST_LIST_EXIT = String(scenario.listExit ?? 0);
@@ -354,7 +380,11 @@ test('requireVerdict=false: chỉ đổi quyết định, giữ nguyên verdict 
 // ------------------------------------------------------------------ process
 
 const PASS_FIXTURE = [
-  comment(`## Bàn giao — head ${HEAD}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
+  comment(
+    `## Bàn giao — head ${HEAD}\n\nPR: ${PR_URL}`,
+    ENGINEER,
+    '2026-12-04T08:00:00+07:00',
+  ),
   comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
 ];
 
@@ -536,7 +566,11 @@ test('MULTICA_CLI_PATH được ưu tiên hơn `multica` trên PATH', () => {
 
 test('--allow-qa cho phép verdict QA PASS, nhưng QA không tự mở cổng khi thiếu cờ', () => {
   const fixture = [
-    comment(`## QA — PASS\n\n**Head SHA: \`${HEAD}\`**`, QA_AGENT_ID, '2026-12-04T09:00:00+07:00'),
+    comment(
+      `## QA — PASS\n\n**Head SHA: \`${HEAD}\`**\n\nPR: ${PR_URL}`,
+      QA_AGENT_ID,
+      '2026-12-04T09:00:00+07:00',
+    ),
   ];
   const without = runGate({ comments: fixture, args: ['done', '--issue', ISSUE] });
   assert.equal(without.code, 1);
@@ -554,7 +588,7 @@ test('CLI: QA FAIL 10:00 + CTO PASS 11:00 ⇒ “bỏ qua” là QA, verdict dù
     comments: [
       comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1'),
       comment(
-        `## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`,
+        `## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**\n\nPR: ${PR_URL}`,
         CTO,
         '2026-12-04T11:00:00+07:00',
         'cto-1',
@@ -660,6 +694,73 @@ test('decideCi: --no-ci là allow có cảnh báo; không tìm thấy PR là blo
   assert.match(noPr.reason, /không tìm thấy PR/);
 });
 
+test('collectPrCandidates: mới nhất trước, khử trùng lặp, bỏ link không phải PR', () => {
+  const comments = [
+    comment('xem https://github.com/o/r/pull/7', ENGINEER, '2026-12-04T08:00:00+07:00', 'old'),
+    comment(
+      'PR: https://github.com/o/r/pull/9 và lần nữa https://github.com/o/r/pull/9\n' +
+        'issue: https://github.com/o/r/issues/9 — không phải PR',
+      ENGINEER,
+      '2026-12-04T09:00:00+07:00',
+      'new',
+    ),
+  ];
+  const candidates = collectPrCandidates(comments);
+  assert.deepEqual(
+    candidates.map((c) => `${c.number}:${c.owner}/${c.repo}:${c.commentId}`),
+    ['9:o/r:new', '7:o/r:old'],
+  );
+  assert.ok(candidates.every((c) => c.from === 'comment'));
+  assert.deepEqual(collectPrCandidates(null), []);
+});
+
+test('collectPrCandidates: --pr thắng và bỏ hẳn bước dò', () => {
+  const comments = [comment('PR: https://github.com/o/r/pull/9', ENGINEER, '2026-12-04T09:00:00+07:00')];
+  const pinned = collectPrCandidates(comments, { prOverride: { number: 4, owner: 'o', repo: 'r', url: null } });
+  assert.equal(pinned.length, 1);
+  assert.equal(pinned[0].number, 4);
+  assert.equal(pinned[0].from, 'flag');
+});
+
+test('parsePrRef: số trần, số có #, và URL; còn lại là lỗi rõ ràng', () => {
+  assert.deepEqual(parsePrRef('59'), { number: 59, owner: null, repo: null, url: null });
+  assert.deepEqual(parsePrRef('#59'), { number: 59, owner: null, repo: null, url: null });
+  assert.deepEqual(parsePrRef('https://github.com/MaoBui2907/llm-router-rs/pull/59'), {
+    number: 59,
+    owner: 'MaoBui2907',
+    repo: 'llm-router-rs',
+    url: 'https://github.com/MaoBui2907/llm-router-rs/pull/59',
+  });
+  assert.throws(() => parsePrRef('abc'), /--pr không hợp lệ/);
+  assert.throws(() => parsePrRef(''), /--pr cần/);
+});
+
+test('decideCi: không có link PR nào là NO_PR_LINK, không phải NO_PR', () => {
+  const decision = decideCi({ headSha: HEAD, prs: [], noPrLink: true });
+  assert.equal(decision.outcome, 'block');
+  assert.equal(decision.code, 'NO_PR_LINK');
+  assert.match(decision.reason, /--pr <n\|url>/);
+});
+
+test('decideCi: NO_PR nêu các PR đã kiểm và head của chúng', () => {
+  const decision = decideCi({
+    headSha: HEAD,
+    prs: greenPr('a'.repeat(40)),
+    checkedPrs: greenPr('a'.repeat(40)),
+  });
+  assert.equal(decision.code, 'NO_PR');
+  assert.match(decision.reason, /đã kiểm 1 PR: #59 head a{40}/);
+  assert.match(decision.reason, new RegExp(HEAD));
+});
+
+test('decideCi: DIRTY không chặn, chỉ được báo trong note', () => {
+  const [pr] = greenPr();
+  const decision = decideCi({ headSha: HEAD, prs: [{ ...pr, mergeStateStatus: 'DIRTY' }] });
+  assert.equal(decision.outcome, 'allow');
+  assert.equal(decision.code, 'GREEN');
+  assert.match(decision.note, /mergeStateStatus: DIRTY — chỉ báo, không chặn/);
+});
+
 test('resolveHeadSha: verdict ghi head thì dùng verdict, không thì rơi về comment mới nhất', () => {
   const comments = [
     comment(`## Bàn giao\n\n**Head SHA: \`${HEAD}\`**`, ENGINEER, '2026-12-04T08:00:00+07:00', 'handoff'),
@@ -725,27 +826,28 @@ test('CI chưa có kết quả: rollup rỗng ⇒ exit 1, không ghi', () => {
   assert.match(run.stderr, /chưa có check nào/);
 });
 
-test('PR head lệch `Head SHA:` của verdict ⇒ exit 1, không ghi', () => {
+test('PR head lệch `Head SHA:` của verdict ⇒ exit 1, stderr in cả hai SHA, không ghi', () => {
   const movedHead = 'af2a8873e29e340b2188bb73e6f27311cdce5a6a';
   const run = runGate({ comments: PASS_FIXTURE, prs: greenPr(movedHead), args: ['done', '--issue', ISSUE] });
   assert.equal(run.code, 1);
   assert.equal(run.statusCalls.length, 0);
   assert.match(run.stdout, /CI→NO_PR/);
   assert.match(run.stderr, new RegExp(HEAD));
+  assert.match(run.stderr, new RegExp(movedHead), 'stderr phải in cả head PR đã kiểm');
 });
 
-test('PR conflict (mergeStateStatus: DIRTY) ⇒ exit 1, không ghi', () => {
+test('`mergeStateStatus: DIRTY` chỉ được báo, không chặn done (quyết định plan HYP-465)', () => {
   const run = runGate({
     comments: PASS_FIXTURE,
     prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'SUCCESS' }], {
       mergeStateStatus: 'DIRTY',
     }),
-    args: ['done', '--issue', ISSUE],
+    args: ['done', '--issue', ISSUE, '--dry-run'],
   });
-  assert.equal(run.code, 1);
-  assert.equal(run.statusCalls.length, 0);
-  assert.match(run.stdout, /CI→CONFLICT/);
-  assert.match(run.stderr, /conflict/);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 0, '--dry-run không ghi');
+  assert.match(run.stdout, /CI→GREEN/);
+  assert.match(run.stdout, /mergeStateStatus: DIRTY — chỉ báo, không chặn/);
 });
 
 test('head khớp + mọi check xanh ⇒ exit 0, ghi done đúng một lần', () => {
@@ -756,7 +858,8 @@ test('head khớp + mọi check xanh ⇒ exit 0, ghi done đúng một lần', (
   assert.match(run.stdout, /CI→GREEN/);
   assert.match(run.stdout, /3 xanh, 0 đỏ, 0 chưa xong/);
   assert.equal(run.ghCalls.length, 1, run.ghCalls.join(' | '));
-  assert.match(run.ghCalls[0], /^gh pr list --state all --json /);
+  assert.match(run.ghCalls[0], /^gh pr view 59 --json /);
+  assert.match(run.ghCalls[0], /--repo MaoBui2907\/llm-router-rs/, 'repo phải lấy từ URL PR, không từ cwd');
 });
 
 test('`--no-ci` bỏ qua CI (repo không có CI/PR), in cảnh báo, không gọi gh', () => {
@@ -798,7 +901,7 @@ test('`--require-verdict` áp luật CI cho cả status khác done', () => {
 test('`Head SHA` ngắn trong verdict vẫn khớp headRefOid đầy đủ', () => {
   const run = runGate({
     comments: [
-      comment('## Bàn giao', ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment(`## Bàn giao\n\nPR: ${PR_URL}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
       comment('## Duyệt CTO — PASS\n\nHead SHA: `0f51ce0`', CTO, '2026-12-04T09:00:00+07:00'),
     ],
     args: ['done', '--issue', ISSUE],
@@ -810,13 +913,19 @@ test('`Head SHA` ngắn trong verdict vẫn khớp headRefOid đầy đủ', () 
 test('verdict cũ không ghi Head SHA ⇒ rơi về comment bàn giao, in rõ nguồn', () => {
   const run = runGate({
     comments: [
-      comment(`## Bàn giao\n\n**Head SHA: \`${HEAD}\`**`, ENGINEER, '2026-12-04T08:00:00+07:00', 'handoff'),
+      comment(
+        `## Bàn giao\n\n**Head SHA: \`${HEAD}\`**\n\nPR: ${PR_URL}`,
+        ENGINEER,
+        '2026-12-04T08:00:00+07:00',
+        'handoff',
+      ),
       comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00', 'cto-1'),
     ],
     args: ['done', '--issue', ISSUE],
   });
   assert.equal(run.code, 0, run.stderr);
   assert.match(run.stdout, /Head SHA lấy từ comment handoff/);
+  assert.match(run.stderr, /cảnh báo: verdict không ghi/);
 });
 
 test('không có Head SHA ở đâu ⇒ exit 1, chỉ đúng cách sửa', () => {
@@ -834,46 +943,104 @@ test('không có Head SHA ở đâu ⇒ exit 1, chỉ đúng cách sửa', () =>
   assert.match(run.stderr, /--no-ci/);
 });
 
-test('`gh` lỗi ⇒ exit 2 (không kết luận được), không ghi trạng thái', () => {
+test('`gh` lỗi (chưa đăng nhập/không có mạng) ⇒ exit 1, không ghi trạng thái, chỉ --no-ci', () => {
   const run = runGate({
     comments: PASS_FIXTURE,
     args: ['done', '--issue', ISSUE],
     ghExit: 1,
     ghStderr: 'gh: not logged in',
   });
-  assert.equal(run.code, 2);
+  assert.equal(run.code, 1, run.stderr);
   assert.equal(run.statusCalls.length, 0);
   assert.match(run.stderr, /gh: not logged in/);
   assert.match(run.stderr, /--no-ci/);
 });
 
-test('`gh pr list` trả JSON hỏng ⇒ exit 2, không ghi', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'issue-gate-badgh-'));
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'multica'), SHIM);
-  writeFileSync(join(bin, 'gh'), GH_SHIM);
-  chmodSync(join(bin, 'multica'), 0o755);
-  chmodSync(join(bin, 'gh'), 0o755);
-  const record = join(dir, 'argv.log');
-  writeFileSync(record, '');
-  const commentsFile = join(dir, 'comments.json');
-  writeFileSync(commentsFile, JSON.stringify(PASS_FIXTURE));
-  const prsFile = join(dir, 'prs.json');
-  writeFileSync(prsFile, 'not json');
-  const env = {
-    ...process.env,
-    PATH: `${bin}:${process.env.PATH}`,
-    GATE_TEST_RECORD: record,
-    GATE_TEST_COMMENTS: commentsFile,
-    GATE_TEST_PRS_FILE: prsFile,
+test('`gh pr view` trả JSON hỏng ⇒ exit 2, không ghi', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    args: ['done', '--issue', ISSUE],
+    prs: [],
+    rawPrFixture: 'not json',
+  });
+  assert.equal(run.code, 2, run.stderr);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stderr, /không phải JSON/);
+});
+
+test('comment không nêu PR nào ⇒ exit 1 (NO_PR_LINK), không gọi gh', () => {
+  const run = runGate({
+    comments: [
+      comment(`## Bàn giao — head ${HEAD}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.equal(run.ghCalls.length, 0, 'chưa có PR để đọc thì không gọi gh');
+  assert.match(run.stdout, /CI→NO_PR_LINK/);
+  assert.match(run.stderr, /--pr <n\|url>/);
+});
+
+test('`--pr <n>` chỉ đúng PR cần kiểm, bỏ qua các link khác trong comment', () => {
+  const otherPr = {
+    number: 42,
+    headRefOid: 'f'.repeat(40),
+    state: 'CLOSED',
+    mergeStateStatus: 'UNKNOWN',
+    url: 'https://github.com/MaoBui2907/llm-router-rs/pull/42',
+    statusCheckRollup: [{ name: 'cũ', status: 'COMPLETED', conclusion: 'FAILURE' }],
   };
-  delete env.MULTICA_CLI_PATH;
-  delete env.ISSUE_GATE_GH;
-  const result = spawnSync(process.execPath, [SCRIPT, 'done', '--issue', ISSUE], { encoding: 'utf8', env });
-  const argv = readFileSync(record, 'utf8').split('\n').filter(Boolean);
-  rmSync(dir, { recursive: true, force: true });
-  assert.equal(result.status, 2);
-  assert.equal(argv.filter((line) => line.startsWith('issue status')).length, 0);
-  assert.match(result.stderr, /không phải JSON/);
+  const run = runGate({
+    comments: [
+      comment(
+        `## Bàn giao — head ${HEAD}\n\nPR: ${otherPr.url}\nPR chính: ${PR_URL}`,
+        ENGINEER,
+        '2026-12-04T08:00:00+07:00',
+      ),
+      comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    prs: [...greenPr(), otherPr],
+    args: ['done', '--issue', ISSUE, '--pr', '59'],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 1);
+  assert.deepEqual(run.ghCalls.map((line) => line.split(' ')[3]), ['59'], run.ghCalls.join(' | '));
+});
+
+test('`--pr <url>` lấy đúng repo từ URL, kể cả khi comment không nêu PR', () => {
+  const run = runGate({
+    comments: [
+      comment(`## Bàn giao — head ${HEAD}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    args: ['done', '--issue', ISSUE, '--pr', PR_URL, '--dry-run'],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.ghCalls.length, 1);
+  assert.match(run.ghCalls[0], /--repo MaoBui2907\/llm-router-rs/);
+});
+
+test('nhiều PR trong comment: kiểm tối đa 5 PR, PR khớp head vẫn thắng', () => {
+  const decoys = Array.from({ length: 7 }, (_, index) => ({
+    number: 100 + index,
+    headRefOid: String(index + 1).repeat(40).slice(0, 40),
+    state: 'OPEN',
+    mergeStateStatus: 'CLEAN',
+    url: `https://github.com/MaoBui2907/llm-router-rs/pull/${100 + index}`,
+    statusCheckRollup: [{ name: 'x', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+  }));
+  const links = [PR_URL, ...decoys.map((pr) => pr.url)].join('\n');
+  const run = runGate({
+    comments: [
+      comment(`## Bàn giao — head ${HEAD}\n\n${links}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    prs: [...greenPr(), ...decoys],
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.ghCalls.length, 5, `đọc quá 5 PR: ${run.ghCalls.join(' | ')}`);
+  assert.match(run.stdout, /chỉ đọc 5\/8 PR/);
 });
