@@ -850,6 +850,38 @@ test('`mergeStateStatus: DIRTY` chỉ được báo, không chặn done (quyết
   assert.match(run.stdout, /mergeStateStatus: DIRTY — chỉ báo, không chặn/);
 });
 
+test('AC-8: QA PASS + --allow-qa nhưng CI đỏ ⇒ exit 1, không ghi done', () => {
+  const run = runGate({
+    comments: [
+      comment(
+        `## QA — PASS\n\n**Head SHA: \`${HEAD}\`**\n\nPR: ${PR_URL}`,
+        QA_AGENT_ID,
+        '2026-12-04T09:00:00+07:00',
+      ),
+    ],
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['done', '--issue', ISSUE, '--allow-qa'],
+  });
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→RED/);
+});
+
+test('AC-8: StatusContext `state: ERROR` trong rollup ⇒ exit 1, không ghi', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([
+      { name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { context: 'ci/legacy', state: 'ERROR' },
+    ]),
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→RED/);
+  assert.match(run.stderr, /ci\/legacy/);
+});
+
 test('head khớp + mọi check xanh ⇒ exit 0, ghi done đúng một lần', () => {
   const run = runGate({ comments: PASS_FIXTURE, args: ['done', '--issue', ISSUE] });
   assert.equal(run.code, 0, run.stderr);

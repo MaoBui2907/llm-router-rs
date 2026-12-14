@@ -139,7 +139,7 @@ sau, nên lấy "verdict cuối của danh sách" sẽ trỏ nhầm vào chính 
 node --test scripts/issue-gate.test.mjs
 ```
 
-65 case, không cần mạng và không gọi `multica`/`gh` thật: cả hai CLI được thay
+67 case, không cần mạng và không gọi `multica`/`gh` thật: cả hai CLI được thay
 bằng shim bash trên `PATH` ghi lại argv + trả fixture JSON (shim `gh` trả fixture
 theo từng số PR). Bất biến quan trọng nhất mà test khoá: **khi bị chặn thì
 `issue status` không được gọi một lần nào**, và khi platform từ chối thì chỉ có
