@@ -371,9 +371,10 @@ async fn rows_are_counted_per_billing_source_and_unknown_sources_still_count() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(cost, Some(0 + 0 + 900 + 5 + 70 + 7 + 9));
+    // Số cộng tay đã rút gọn (clippy `identity_op` không cho `0 + …` trong test).
+    assert_eq!(cost, Some(900 + 5 + 70 + 7 + 9));
     assert_eq!(list, Some(10 + 20 + 950 + 6 + 80 + 8 + 9));
-    assert_eq!(allowance, Some(0 + 0 + 900 + 5 + 70 + 7 + 9));
+    assert_eq!(allowance, Some(900 + 5 + 70 + 7 + 9));
 }
 
 #[tokio::test]
