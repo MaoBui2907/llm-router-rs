@@ -88,7 +88,14 @@ impl QuotaAdapter for Adapter {
             metrics.push(QuotaMetric::new("Hạn mức", format_amount(limit)));
         }
         if let Some(usage) = usage {
-            metrics.push(QuotaMetric::new("Đã dùng", format_amount(usage)));
+            // `Đã dùng` is the only metric in this block with both parts of the
+            // ratio (usage / limit), so it is the one that carries the bar. A
+            // key without `limit` keeps its plain number, no invented 0 %.
+            let mut used = QuotaMetric::new("Đã dùng", format_amount(usage));
+            if let Some(limit) = limit {
+                used = used.with_ratio(usage, limit);
+            }
+            metrics.push(used);
         }
         if !reset.is_empty() {
             // Kỳ reset là thông tin của cả khối, nên gắn vào metric cuối cùng.

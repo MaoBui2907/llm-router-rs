@@ -91,7 +91,7 @@ impl QuotaAdapter for Adapter {
                 }
             }
 
-            let metric = QuotaMetric::new(label, value);
+            let metric = QuotaMetric::new(label, value).with_percent(percent);
             metrics.push(match text_of(meter.get("resetsAt")) {
                 Some(reset) => metric.with_reset(reset),
                 None => metric,
