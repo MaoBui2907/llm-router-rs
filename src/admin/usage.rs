@@ -338,19 +338,31 @@ struct UsageRow {
     upstream_list_cost_micro_usd: Option<i64>,
     upstream_allowance_micro_usd: Option<i64>,
     upstream_billing_source: Option<String>,
-    /// HYP-471: how many upstream attempts the request took (≥1, `migrations/0003`).
-    attempt_count: i64,
-    /// HYP-471: JSON trail of the **failed** attempts, `NULL` when the request
-    /// needed only one (`docs/routing.md §7.1`). Written by the proxy, read here.
-    attempt_trail: Option<String>,
 }
 
+/// The `/usage` list and pages keep this statement exactly as it was before
+/// HYP-471: the retry columns are a **detail** concern, so fetching them for
+/// every row of a 50-row page would be cost the list never reads.
 const SELECT_COLUMNS: &str = "SELECT id, request_id, ts, client_key_id, key_label, alias, \
      provider_name, upstream_model, outcome, stream, status_code, prompt_tokens, \
      completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, \
      upstream_cost_micro_usd, upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
-     upstream_billing_source, attempt_count, attempt_trail \
+     upstream_billing_source \
      FROM usage_log";
+
+/// The detail dialog's statement: [`SELECT_COLUMNS`] plus the two retry columns
+/// HYP-471 displays (`attempt_count`, `attempt_trail` — `migrations/0003:108-110`).
+///
+/// Still **one** statement on the same `request_id` unique index: the dialog adds
+/// no round trip, only two columns from the row it was already reading. The
+/// `the_detail_select_covers_every_list_column` test keeps the two column lists
+/// from drifting apart.
+const DETAIL_SELECT: &str = "SELECT id, request_id, ts, client_key_id, key_label, alias, \
+     provider_name, upstream_model, outcome, stream, status_code, prompt_tokens, \
+     completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, \
+     upstream_cost_micro_usd, upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
+     upstream_billing_source, attempt_count, attempt_trail \
+     FROM usage_log WHERE request_id = ?";
 
 fn bind_all<'q, O>(
     mut query: sqlx::query::QueryAs<'q, Sqlite, O, SqliteArguments<'q>>,
@@ -557,14 +569,21 @@ fn upstream_note(list_cost_micro_usd: Option<i64>, billing_source: Option<&str>)
     parts.join(" · ")
 }
 
-impl From<UsageRow> for UsageRowView {
-    fn from(row: UsageRow) -> Self {
+impl UsageRowView {
+    /// Shared conversion for both read paths. `attempt` is `Some` only on the
+    /// detail path — the one statement that selects `attempt_count` and
+    /// `attempt_trail`, so the list rows carry an empty retry block instead of a
+    /// fabricated "1 lần thử" (`rows.html` renders none of it).
+    fn build(row: UsageRow, attempt: Option<(i64, Option<String>)>) -> Self {
         let badge_variant = match row.outcome.as_str() {
             "ok" => "success",
             "client_closed" => "warning",
             _ => "danger",
         };
-        let detail = attempt_detail(row.attempt_count, row.attempt_trail.as_deref());
+        let (attempt_summary, attempts, trail_unreadable) = match attempt {
+            Some((count, trail)) => attempt_detail(count, trail.as_deref()),
+            None => (String::new(), Vec::new(), false),
+        };
         Self {
             request_id: row.request_id,
             ts: view::format_ms(row.ts),
@@ -597,12 +616,43 @@ impl From<UsageRow> for UsageRowView {
             badge_variant,
             latency: opt_ms(row.latency_ms),
             ttft: opt_ms(row.ttft_ms),
-            attempt_summary: detail.0,
-            attempts: detail.1,
-            trail_unreadable: detail.2,
+            attempt_summary,
+            attempts,
+            trail_unreadable,
             stream: row.stream == 1,
             missing_usage: row.usage_source == "missing",
         }
+    }
+}
+
+/// A `/usage` list row: [`SELECT_COLUMNS`], which does not include the retry
+/// diagnostics (HYP-471).
+impl From<UsageRow> for UsageRowView {
+    fn from(row: UsageRow) -> Self {
+        Self::build(row, None)
+    }
+}
+
+/// A row of the detail dialog: [`SELECT_COLUMNS`] **plus** `attempt_count` and
+/// `attempt_trail` ([`DETAIL_SELECT`]). Flattened so one `FromRow` derive covers
+/// the whole row without a second struct repeating 22 fields.
+#[derive(FromRow)]
+struct UsageDetailRow {
+    #[sqlx(flatten)]
+    row: UsageRow,
+    /// HYP-471: upstream attempts the request took (≥1, `migrations/0003:108`).
+    attempt_count: i64,
+    /// HYP-471: JSON trail of the **failed** attempts, `NULL` when the request
+    /// needed only one (`docs/routing.md §7.1`).
+    attempt_trail: Option<String>,
+}
+
+impl From<UsageDetailRow> for UsageRowView {
+    fn from(detail: UsageDetailRow) -> Self {
+        Self::build(
+            detail.row,
+            Some((detail.attempt_count, detail.attempt_trail)),
+        )
     }
 }
 
@@ -835,13 +885,14 @@ struct DetailTemplate {
 
 /// `GET /usage/{request_id}/dialog` — one row, opened as the page's single
 /// dialog. `request_id` is `UNIQUE` (`migrations/0001_init.sql`), so this is one
-/// indexed lookup: no extra statement, no scan of the table.
+/// indexed lookup: no extra statement, no scan of the table. HYP-471 added the two
+/// retry columns ([`DETAIL_SELECT`]) to the same lookup, not a second query.
 async fn row_dialog(
     State(state): State<AppState>,
     Extension(_session): Extension<AdminSession>,
     Path(request_id): Path<String>,
 ) -> Result<Response, AdminError> {
-    let row: Option<UsageRow> = sqlx::query_as(&format!("{SELECT_COLUMNS} WHERE request_id = ?"))
+    let row: Option<UsageDetailRow> = sqlx::query_as(DETAIL_SELECT)
         .bind(&request_id)
         .fetch_optional(&state.pool)
         .await?;
@@ -1131,4 +1182,104 @@ async fn stream_batches(
 /// Expose the day boundary helper for the dashboard's 14-day window.
 pub fn utc_day_start_ms(day: &str) -> i64 {
     day_start_ms(day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The columns a `SELECT` names, in order, between `SELECT` and `FROM`.
+    fn columns(sql: &str) -> Vec<String> {
+        let select = sql
+            .trim_start()
+            .strip_prefix("SELECT")
+            .expect("a SELECT statement");
+        let fields = select
+            .split("FROM")
+            .next()
+            .expect("a SELECT always has fields");
+        fields
+            .split(',')
+            .map(|column| column.trim().replace(' ', ""))
+            .filter(|column| !column.is_empty())
+            .collect()
+    }
+
+    /// HYP-471: [`DETAIL_SELECT`] is [`SELECT_COLUMNS`] plus the two retry
+    /// columns. It is a separate const on purpose (the list must not pay for
+    /// columns it never renders), so this test is what keeps the copy honest:
+    /// a column added to the list and forgotten here would silently answer the
+    /// dialog with a stale `—`.
+    #[test]
+    fn the_detail_select_covers_every_list_column() {
+        let list = columns(SELECT_COLUMNS);
+        let detail = columns(DETAIL_SELECT);
+        for column in &list {
+            assert!(
+                detail.contains(column),
+                "DETAIL_SELECT dropped {column}: detail={detail:?}"
+            );
+        }
+        let extra: Vec<&String> = detail.iter().filter(|c| !list.contains(c)).collect();
+        assert_eq!(
+            extra,
+            vec!["attempt_count", "attempt_trail"],
+            "the detail query adds exactly the HYP-471 retry columns"
+        );
+    }
+
+    /// AC-1 wording, and the two branches the dialog switches on.
+    #[test]
+    fn one_attempt_is_stated_in_words_and_shows_no_table() {
+        let (summary, attempts, unreadable) = attempt_detail(1, None);
+        assert_eq!(summary, "1 lần thử — không retry");
+        assert!(attempts.is_empty(), "no retry => no rows");
+        assert!(!unreadable);
+    }
+
+    /// AC-2: every trail field reaches the view model, and `cooldown_ms = 0`
+    /// reads as "nothing cooled down" rather than a literal `0 ms`.
+    #[test]
+    fn the_trail_is_decoded_field_by_field() {
+        let trail = r#"[{"n":1,"target_id":7,"provider":"deepseek","key_hint":"9f3c",
+            "model":"deepseek-chat","status":429,"class":"key_rate_limited",
+            "latency_ms":120,"cooldown_ms":4000},
+            {"n":2,"target_id":8,"provider":"openrouter","key_hint":null,
+            "model":"deepseek/deepseek-chat","class":"upstream_unavailable",
+            "latency_ms":250,"cooldown_ms":0}]"#;
+        let (summary, attempts, unreadable) = attempt_detail(3, Some(trail));
+        assert_eq!(summary, "3 lần thử");
+        assert!(!unreadable);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].n, "#1");
+        assert_eq!(attempts[0].provider, "deepseek");
+        assert_eq!(attempts[0].key_hint, "9f3c");
+        assert_eq!(attempts[0].class, "key_rate_limited");
+        assert_eq!(attempts[0].status, "429");
+        assert_eq!(attempts[0].latency, "120 ms");
+        assert_eq!(attempts[0].cooldown, "4\u{202f}000 ms");
+        // A trail written by a build that recorded less must not blank the cell.
+        assert_eq!(attempts[1].key_hint, "—", "null hint degrades to a dash");
+        assert_eq!(attempts[1].status, "—", "missing status degrades too");
+        assert_eq!(attempts[1].cooldown, "—", "0 ms of cooldown is not a wait");
+    }
+
+    /// AC-3: unreadable JSON is a note, never an error and never a silent gap.
+    #[test]
+    fn an_unreadable_trail_is_reported_not_fatal() {
+        for broken in ["", "   ", "{not json", r#"{"n":1}"#, "[1,2,3]"] {
+            let (summary, attempts, unreadable) = attempt_detail(2, Some(broken));
+            assert_eq!(
+                summary, "2 lần thử",
+                "the count still comes from the column"
+            );
+            assert!(attempts.is_empty(), "{broken:?} yields no rows");
+            // An empty column is "no retry recorded", not "unreadable".
+            assert_eq!(
+                unreadable,
+                !broken.trim().is_empty(),
+                "{broken:?}: only real content that fails to parse is flagged"
+            );
+        }
+    }
 }
