@@ -5,28 +5,72 @@ review gần nhất, và chỉ ghi trạng thái khi verdict đó là PASS của
 đích là bỏ hẳn đường "ghi tay `done` sau khi CTO PASS", vốn đã hai lần đóng issue
 khi verdict gần nhất là FAIL (HYP-139, HYP-145).
 
+## `done` = PR xanh + head khớp verdict
+
+Đây là luật của cổng, không phải điều cần nhớ (HYP-465):
+
+> Muốn ghi `done`, **cả hai** phải đúng: (1) verdict gần nhất là PASS của
+> reviewer, và (2) PR có head đúng `Head SHA:` mà verdict ghi đang **xanh** và
+> **merge được**.
+
+Lý do có điều kiện thứ hai: HYP-464 / PR #59 được gate ghi `done` lúc 00:34:55
+trong khi job `fmt + clippy + test` còn đang chạy, và job đó chết lúc 00:35:56
+với `error[E0599]` (`src/cost.rs:621`, `str::from_utf8` không hợp lệ trên Rust
+1.83 mà CI pin). Verdict QA và verdict CTO đều PASS trên đúng head đó — cả hai
+chỉ kiểm bằng toolchain local (1.100.1), không ai đọc kết quả CI trên GitHub.
+Kết quả: issue `done` nhưng PR đỏ, chưa merge; CEO phải trả issue về
+`in_progress`.
+
+Cổng đọc CI bằng `gh pr list --state all --json number,headRefOid,statusCheckRollup,mergeStateStatus,state,url`
+rồi tự so head (không dùng `--search`: đó là tìm kiếm mờ, còn `headRefOid` là so
+khớp chính xác thứ cổng cần). Chặn khi:
+
+| Trạng thái | `CI→` | Vì sao chặn |
+|---|---|---|
+| Một check `FAILURE` / `TIMED_OUT` / `CANCELLED` / `ACTION_REQUIRED` / `ERROR` | `RED` | head này đỏ, `done` là sai |
+| Còn check chưa `COMPLETED`, hoặc `state` là `PENDING`/`EXPECTED` | `PENDING` | CI chưa có kết quả — đúng lúc HYP-464 bị ghi `done` |
+| PR không có check nào trên head đó | `NO_CHECKS` | chưa ai kiểm head này, không phải "xanh" |
+| Không tìm thấy PR nào có head đúng `Head SHA:` | `NO_PR` | verdict duyệt một head không có bằng chứng CI |
+| PR conflict với base (`mergeStateStatus: DIRTY`) | `CONFLICT` | head này không land được (vòng FAIL thứ hai của HYP-464) |
+| Không xác định được head (không có `Head SHA:` ở đâu) | `NO_HEAD` | không có gì để đối chiếu |
+
+`Head SHA:` lấy từ **chính comment verdict** (head được duyệt); verdict cũ không
+ghi head thì rơi về `Head SHA:` của comment mới nhất có ghi (bàn giao), và cổng
+in rõ `Head SHA lấy từ comment <id>` để chỗ đó siết lại được. Head so theo tiền
+tố, nên `Head SHA: 0f51ce0` khớp `headRefOid` đầy đủ.
+
+Cổng CI **chỉ áp cho status cần verdict**: `done`, và mọi status khi có
+`--require-verdict`. `in_review` (bàn giao, chưa ai review) và `in_progress`
+(gửi trả để sửa) phải ghi được kể cả khi CI đỏ — đó chính là hai đường dùng để
+*đi tới* một head xanh.
+
+`--no-ci` bỏ qua bước này **một cách tường minh** (repo không có CI/PR), in cảnh
+báo ra cả stdout và stderr, và không gọi `gh`. Nó không phải mặc định, và lý do
+bỏ qua không được ghi vào output của lần chạy sau.
+
 ## Dùng
 
 ```bash
-node scripts/issue-gate.mjs <status> --issue <issue-id> [--dry-run] [--allow-qa] [--require-verdict]
+node scripts/issue-gate.mjs <status> --issue <issue-id> [--dry-run] [--allow-qa] [--no-ci] [--require-verdict]
 ```
 
 `status` ∈ `done | in_progress | in_review | blocked | cancelled`. Script gọi
 `$MULTICA_CLI_PATH` (không rơi về `multica` trên PATH khi biến này có giá trị),
-và chỉ dùng `--output json`.
+và chỉ dùng `--output json`. Lệnh `gh` lấy từ `$ISSUE_GATE_GH` khi biến này có
+giá trị (test dùng để không bao giờ chạm `gh` thật).
 
 **Verdict là điều kiện bắt buộc cho `done`.** Với status khác, verdict vẫn được
 đọc và in ra (dòng đầu vẫn là `PASS→allow` / `FAIL→allow`), nhưng cổng cho qua —
 vì workflow cần ghi `in_review` **trước khi** có verdict nào (bàn giao) và
 `in_progress` **sau** một FAIL (gửi trả để sửa). Chặn hai đường đó sẽ làm cổng
-tự khoá workflow. `--require-verdict` áp luật verdict cho mọi status khi cần
-chặt hơn.
+tự khoá workflow. `--require-verdict` áp luật verdict (và luật CI đi kèm) cho mọi
+status khi cần chặt hơn.
 
 | Exit | Nghĩa | Có ghi trạng thái? |
 |---|---|---|
-| `0` | Qua cổng: verdict gần nhất là PASS của reviewer, hoặc status không bắt buộc verdict; đã ghi — hoặc `--dry-run` | có, đúng **một** lần (trừ `--dry-run`) |
-| `1` | Bị chặn: chưa có verdict / verdict gần nhất là FAIL / người viết không phải reviewer | **không** — lý do in ra stderr |
-| `2` | Không kết luận được: sai tham số, đọc comment lỗi/JSON hỏng, hoặc platform từ chối lệnh ghi (`Request conflict`, `workflow_step_moved`) | không retry |
+| `0` | Qua cổng: verdict gần nhất là PASS của reviewer **và** PR xanh/khớp head (hoặc `--no-ci`), hoặc status không bắt buộc verdict; đã ghi — hoặc `--dry-run` | có, đúng **một** lần (trừ `--dry-run`) |
+| `1` | Bị chặn: chưa có verdict / verdict gần nhất là FAIL / người viết không phải reviewer / CI đỏ, chưa xong, không có PR, hoặc PR conflict | **không** — lý do in ra stderr |
+| `2` | Không kết luận được: sai tham số, đọc comment lỗi/JSON hỏng, `gh` lỗi/không đăng nhập, hoặc platform từ chối lệnh ghi (`Request conflict`, `workflow_step_moved`) | không retry |
 
 ## Ai là reviewer hợp lệ
 
@@ -85,8 +129,14 @@ sau, nên lấy "verdict cuối của danh sách" sẽ trỏ nhầm vào chính 
 node --test scripts/issue-gate.test.mjs
 ```
 
-36 case, không cần mạng và không gọi `multica` thật: CLI được thay bằng shim
-bash trên `PATH` ghi lại argv + trả fixture JSON. Bất biến quan trọng nhất mà
-test khoá: **khi bị chặn thì `issue status` không được gọi một lần nào**, và khi
-platform từ chối thì chỉ có đúng một lần thử. CI chạy job `issue-gate` trong
-`.github/workflows/ci.yml`.
+55 case, không cần mạng và không gọi `multica`/`gh` thật: cả hai CLI được thay
+bằng shim bash trên `PATH` ghi lại argv + trả fixture JSON. Bất biến quan trọng
+nhất mà test khoá: **khi bị chặn thì `issue status` không được gọi một lần nào**,
+và khi platform từ chối thì chỉ có đúng một lần thử.
+
+Ca hồi quy của HYP-465 dựng lại đúng sự cố HYP-464: verdict PASS của CTO trên
+đúng `Head SHA:` của PR, `statusCheckRollup` có một check `FAILURE` ⇒ cổng phải
+`exit 1` và không ghi `done`. Các ca cạnh đó: check `IN_PROGRESS`, rollup rỗng,
+PR head lệch verdict, `mergeStateStatus: DIRTY`, `--no-ci`, `in_review` khi CI
+đỏ (phải qua), `--require-verdict` áp CI cho status khác, `Head SHA` ngắn, và
+`gh` lỗi. CI chạy job `issue-gate` trong `.github/workflows/ci.yml`.

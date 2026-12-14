@@ -100,7 +100,8 @@ Ollama Cloud dùng `https://ollama.com/v1` (cần key). Preset `ollama` trong dr
 ### Quy trình: cổng ghi trạng thái issue
 
 `scripts/issue-gate.mjs` là đường **duy nhất** được phép ghi trạng thái kết thúc sau review: chạy khi định đóng issue bằng verdict PASS, đọc comment gốc + reply của issue để tìm verdict gần nhất, và với `done` thì từ chối nếu verdict đó là FAIL hoặc không do reviewer viết (status khác không bắt buộc verdict — workflow cần ghi `in_review` khi bàn giao và `in_progress` sau FAIL; `--require-verdict` để áp luật cho mọi status).
-Ba mã exit: `0` = qua cổng (đã ghi, hoặc `--dry-run` không ghi), `1` = bị chặn (in lý do ra stderr, **không** ghi), `2` = lỗi gọi CLI/platform (đọc comment hỏng, hoặc platform từ chối lệnh ghi — không retry).
+**`done` = PR xanh + head khớp verdict** (HYP-465): với status cần verdict, cổng còn đọc `gh pr list` và từ chối khi head của verdict không có PR, PR còn check đỏ/chưa xong/không có check nào, hoặc PR đang conflict. Repo không có CI thì phải nói rõ bằng `--no-ci` (in cảnh báo) — không có đường mặc định bỏ qua.
+Ba mã exit: `0` = qua cổng (đã ghi, hoặc `--dry-run` không ghi), `1` = bị chặn (in lý do ra stderr, **không** ghi), `2` = lỗi gọi CLI/platform (đọc comment hỏng, `gh` lỗi, hoặc platform từ chối lệnh ghi — không retry).
 Reviewer hợp lệ: CTO `b66756f8-9fea-4c67-8c5a-b63fa0de101b`, CEO `40648c92-8a5b-4b0d-b29e-5689ce73bed7`; verdict `## QA — PASS/FAIL` của agent QA chỉ tính khi thêm `--allow-qa`. Chi tiết: [`docs/issue-gate.md`](docs/issue-gate.md).
 
 ```bash
