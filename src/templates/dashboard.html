@@ -6,7 +6,7 @@
   <div class="flex-grow-1">
     <p class="text-uppercase small text-body-secondary mb-1">14 ngày gần nhất · {{ period_label }}</p>
     <h1 class="h3 mb-1">Tổng quan</h1>
-    <p class="text-body-secondary mb-0">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache.</p>
+    <p class="text-body-secondary mb-0">Chi phí và token tính từ <code>v_usage_daily</code>. Số token là số upstream báo về, đã gồm cache. Ba số tiền được tách riêng: <strong>{{ label_upstream_cost }}</strong> (upstream báo đã trừ), <strong>{{ label_upstream_list }}</strong> (giá pay-per-token tham chiếu) và <strong>{{ label_internal_cost }}</strong> (giá alias × token, số quota dùng để chặn).</p>
   </div>
   <div class="d-flex gap-2 flex-shrink-0">
     <a class="btn btn-outline-secondary btn-sm" href="/usage">Usage chi tiết</a>
@@ -25,12 +25,37 @@
   </div>
 {% endif %}
 
-<div class="row row-cols-1 row-cols-md-2 row-cols-xl-4 g-3 mb-4">
+<div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 mb-4">
+  {#- HYP-470: three money numbers, never one. "0" alone was ambiguous — inside an
+      OpenCode Go allowance the upstream really charges 0 while the same request
+      has a non-zero list price. Each card names which question it answers, and a
+      provider that never reported a billing block prints an em dash (the view
+      keeps NULL) instead of a fake 0. -#}
   <div class="col">
-    <div class="card h-100"><div class="card-body">
-      <p class="text-uppercase small text-body-secondary mb-1">Chi phí 14 ngày</p>
+    <div class="card h-100" data-kpi="upstream-cost"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">{{ label_upstream_cost }} <span class="text-lowercase">(upstream)</span></p>
+      <p class="display-6 lh-1 mb-1 font-monospace">{{ total_upstream_cost }} <span class="fs-6 text-body-secondary">USD</span></p>
+      <p class="small text-body-secondary mb-0">
+        {% if total_upstream_reported > 0 %}
+          {{ total_upstream_reported }} request upstream báo số · billing: <span class="font-monospace">{{ upstream_billing }}</span>
+        {% else %}
+          Upstream chưa báo số tiền nào trong 14 ngày — <span class="font-monospace">—</span> nghĩa là không biết, không phải 0.
+        {% endif %}
+      </p>
+    </div></div>
+  </div>
+  <div class="col">
+    <div class="card h-100" data-kpi="upstream-list"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">{{ label_upstream_list }} <span class="text-lowercase">(upstream)</span></p>
+      <p class="display-6 lh-1 mb-1 font-monospace">{{ total_upstream_list }} <span class="fs-6 text-body-secondary">USD</span></p>
+      <p class="small text-body-secondary mb-0">Giá pay-per-token của cùng các request đó — để đối chiếu, <em>không</em> trừ vào balance hay hạn mức nội bộ.</p>
+    </div></div>
+  </div>
+  <div class="col">
+    <div class="card h-100" data-kpi="internal-cost"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">{{ label_internal_cost }} <span class="text-lowercase">14 ngày (giá alias × token)</span></p>
       <p class="display-6 lh-1 mb-1 font-monospace">{{ total_cost }} <span class="fs-6 text-body-secondary">USD</span></p>
-      <p class="small text-body-secondary mb-0">{{ total_requests }} request · {{ total_failed }} lỗi</p>
+      <p class="small text-body-secondary mb-0">{{ total_requests }} request · {{ total_failed }} lỗi · số quota nội bộ dùng để chặn 429 (alias không cấu hình giá thì cột này là 0).</p>
     </div></div>
   </div>
   <div class="col">
@@ -113,19 +138,25 @@
                 <th scope="col" class="text-end">Request</th>
                 <th scope="col" class="text-end">Prompt <span class="small text-body-secondary">token</span></th>
                 <th scope="col" class="text-end">Completion <span class="small text-body-secondary">token</span></th>
-                <th scope="col" class="text-end">Chi phí <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">{{ label_upstream_cost }} <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">{{ label_upstream_list }} <span class="small text-body-secondary">USD</span></th>
+                <th scope="col" class="text-end">{{ label_internal_cost }} <span class="small text-body-secondary">USD</span></th>
+                <th scope="col">Billing upstream</th>
                 <th scope="col" class="text-end">Thiếu usage</th>
                 <th scope="col" class="text-end">Lỗi</th>
               </tr>
             </thead>
             <tbody>
               {% for d in days %}
-              <tr>
+              <tr data-day="{{ d.day }}">
                 <td class="font-monospace">{{ d.day }}</td>
                 <td class="text-end font-monospace">{{ d.requests }}</td>
                 <td class="text-end font-monospace">{{ d.prompt_tokens }}</td>
                 <td class="text-end font-monospace">{{ d.completion_tokens }}</td>
+                <td class="text-end font-monospace">{% if d.upstream_cost == "—" %}<span class="text-body-secondary" title="Upstream không báo cost cho ngày này — không biết, không phải 0">—</span>{% else %}{{ d.upstream_cost }}{% endif %}</td>
+                <td class="text-end font-monospace">{% if d.upstream_list == "—" %}<span class="text-body-secondary" title="Upstream không báo giá list cho ngày này — không biết, không phải 0">—</span>{% else %}{{ d.upstream_list }}{% endif %}</td>
                 <td class="text-end font-monospace">{{ d.cost }}</td>
+                <td class="font-monospace small">{% if d.billing.is_empty() %}<span class="text-body-secondary">—</span>{% else %}{{ d.billing }}{% endif %}</td>
                 <td class="text-end font-monospace">{% if d.missing != "0" %}{% call ui::badge("warning", d.missing) %}{% else %}{{ d.missing }}{% endif %}</td>
                 <td class="text-end font-monospace">{% if d.failed != "0" %}{% call ui::badge("danger", d.failed) %}{% else %}{{ d.failed }}{% endif %}</td>
               </tr>
@@ -135,7 +166,7 @@
         </div>
       </details>
     </div>
-    <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng.</div>
+    <div class="card-footer small text-body-secondary">Token hiển thị theo số upstream báo về (đã gồm cache), không phải ước lượng. Ba cột tiền là ba con số khác nhau: <strong>{{ label_upstream_cost }}</strong> là số upstream báo đã trừ (0 khi request còn trong hạn mức gói — <em>không phải</em> request miễn phí), <strong>{{ label_upstream_list }}</strong> là giá pay-per-token của cùng request, <strong>{{ label_internal_cost }}</strong> là giá alias × token router tự tính. <span class="font-monospace">—</span> = upstream không báo, khác 0.</div>
   </div>
 {% endif %}
 

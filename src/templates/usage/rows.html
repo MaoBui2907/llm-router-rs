@@ -30,9 +30,9 @@
   <td class="text-end font-monospace">{{ r.cost }}</td>
   <td class="text-end font-monospace">
     {% if !r.upstream_cost.is_empty() %}
-      {{ r.upstream_cost }}{% if !r.upstream_note.is_empty() %}<span class="d-block small text-body-secondary">{{ r.upstream_note }}</span>{% endif %}
+      {{ r.upstream_cost }}<span class="d-block small text-body-secondary">{% if r.upstream_note.is_empty() %}{{ r.upstream_cost_label }}{% else %}{{ r.upstream_cost_label }} · {{ r.upstream_note }}{% endif %}</span>
     {% else %}
-      <span class="text-body-secondary" title="Upstream không báo cost cho request này — để trống, không phải 0">—</span>
+      <span class="text-body-secondary" title="Upstream không báo cost cho request này — để trống, không phải 0">—</span>{% if !r.upstream_note.is_empty() %}<span class="d-block small text-body-secondary">{{ r.upstream_note }}</span>{% endif %}
     {% endif %}
   </td>
   <td class="text-end font-monospace">

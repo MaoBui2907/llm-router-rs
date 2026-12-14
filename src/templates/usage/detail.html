@@ -55,16 +55,17 @@
           <dt class="col-sm-4 text-body-secondary">Cached token</dt>
           <dd class="col-sm-8 font-monospace mb-0">{{ row.cached }}</dd>
 
-          <dt class="col-sm-4 text-body-secondary">Chi phí</dt>
-          <dd class="col-sm-8 font-monospace mb-0">{{ row.cost }} USD</dd>
+          <dt class="col-sm-4 text-body-secondary">{{ row.internal_cost_label }}</dt>
+          <dd class="col-sm-8 font-monospace mb-0">{{ row.cost }} USD <span class="text-body-secondary">(giá alias × token, số quota nội bộ)</span></dd>
 
-          <dt class="col-sm-4 text-body-secondary">Cost upstream</dt>
+          <dt class="col-sm-4 text-body-secondary">{{ row.upstream_cost_label }}</dt>
           <dd class="col-sm-8 font-monospace mb-0">
             {% if !row.upstream_cost.is_empty() %}
               {{ row.upstream_cost }} USD{% if !row.upstream_note.is_empty() %} <span class="text-body-secondary">{{ row.upstream_note }}</span>{% endif %}
             {% else %}
               <span class="text-body-secondary">— upstream không báo</span>
             {% endif %}
+            <span class="d-block small text-body-secondary">Số upstream báo đã trừ balance; 0 là câu trả lời thật (còn trong hạn mức gói), khác hẳn “không báo”.</span>
           </dd>
 
           <dt class="col-sm-4 text-body-secondary">Hạn mức (request này)</dt>

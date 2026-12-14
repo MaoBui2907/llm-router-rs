@@ -104,19 +104,79 @@ struct DayRow {
     prompt_tokens: i64,
     completion_tokens: i64,
     cost_micro_usd: i64,
+    /// `SUM` over the view's nullable columns: `None` means **every** request of
+    /// that day carried no upstream report (`docs/schema.md §7.4`, U1) — never
+    /// folded into `0` here, because `0` is a real answer (Go allowance).
+    upstream_cost_micro_usd: Option<i64>,
+    upstream_list_cost_micro_usd: Option<i64>,
+    requests_upstream_reported: i64,
+    requests_billing_free: i64,
+    requests_billing_balance: i64,
+    requests_billing_go: i64,
+    requests_billing_go_plus: i64,
+    requests_billing_byok: i64,
+    requests_billing_other: i64,
     requests_missing_usage: i64,
     requests_failed: i64,
+}
+
+/// How many requests of a period the upstream billed under each source
+/// (`usage.opencode.billing_source`), counted by `v_usage_daily`.
+///
+/// The names are the ones upstream documents today; `0007` deliberately does not
+/// restrict the column, so an unseen source lands in `other` instead of
+/// vanishing from the count (`0008`, V4).
+#[derive(Default, Clone, Copy)]
+struct BillingCounts {
+    free: i64,
+    balance: i64,
+    go: i64,
+    go_plus: i64,
+    byok: i64,
+    other: i64,
+}
+
+impl BillingCounts {
+    /// The slide text for the KPI card and the day table; empty when the upstream
+    /// reported no source at all.
+    fn summary(&self) -> String {
+        crate::admin::usage::billing_summary(&[
+            (self.free, "free"),
+            (self.balance, "balance"),
+            (self.go, "go"),
+            (self.go_plus, "go-plus"),
+            (self.byok, "byok"),
+            (self.other, "nguồn khác"),
+        ])
+    }
+
+    fn add(&mut self, other: &BillingCounts) {
+        self.free = self.free.saturating_add(other.free);
+        self.balance = self.balance.saturating_add(other.balance);
+        self.go = self.go.saturating_add(other.go);
+        self.go_plus = self.go_plus.saturating_add(other.go_plus);
+        self.byok = self.byok.saturating_add(other.byok);
+        self.other = self.other.saturating_add(other.other);
+    }
 }
 
 /// One day of the window with its **raw** numbers. The table formats them, the
 /// charts scale them; both read the same values, so a chart cannot disagree with
 /// the numbers printed under it.
+///
+/// `Default` exists so a test can name only the day it cares about — `requests:
+/// 0, cost: 0` would otherwise have to be repeated (and can lie about a day
+/// being silent).
+#[derive(Default)]
 struct DayPoint {
     day: String,
     requests: i64,
     prompt: i64,
     completion: i64,
     cost: i64,
+    upstream_cost: Option<i64>,
+    upstream_list: Option<i64>,
+    billing: BillingCounts,
     missing: i64,
     failed: i64,
 }
@@ -126,7 +186,15 @@ pub struct DayView {
     pub requests: String,
     pub prompt_tokens: String,
     pub completion_tokens: String,
+    /// `cost_micro_usd` — internal, alias price × tokens.
     pub cost: String,
+    /// `upstream_cost_micro_usd` — what the upstream really charged, `—` when it
+    /// reported nothing that day.
+    pub upstream_cost: String,
+    /// `upstream_list_cost_micro_usd` — the list price, `—` when not reported.
+    pub upstream_list: String,
+    /// `go 3 · go-plus 1`, empty when the upstream named no source.
+    pub billing: String,
     pub missing: String,
     pub failed: String,
 }
@@ -328,7 +396,23 @@ struct DashboardTemplate {
     providers_by_alias: Vec<BreakdownView>,
     providers: Vec<ProviderStatusView>,
     period_label: String,
+    /// `cost_micro_usd` total — alias price × tokens, the number quota settles on.
     total_cost: String,
+    /// `upstream_cost_micro_usd` total — what the upstream really took off the
+    /// balance, `—` when no day in the window reported.
+    total_upstream_cost: String,
+    /// `upstream_list_cost_micro_usd` total, `—` when not reported.
+    total_upstream_list: String,
+    /// `go 12 · go-plus 3`, empty when the upstream named no source.
+    upstream_billing: String,
+    /// Requests whose upstream sent a billing block — the denominator behind the
+    /// `—` above, so "no data" reads as "0 reported", not as "cost 0".
+    total_upstream_reported: i64,
+    /// The three names from `admin::usage`, so a card here and a column on
+    /// `/usage` cannot call the same number two different things.
+    label_upstream_cost: &'static str,
+    label_upstream_list: &'static str,
+    label_internal_cost: &'static str,
     total_requests: String,
     total_tokens: String,
     total_missing: i64,
@@ -362,13 +446,24 @@ async fn index(
     let today = crate::maintenance::utc_day(now);
     let since = crate::maintenance::utc_day(now - (DASHBOARD_DAYS - 1) * 86_400_000);
 
-    // 1. The 14-day rollup, straight from the view the spec designates.
+    // 1. The 14-day rollup, straight from the view the spec designates. The three
+    //    money columns are summed side by side and never into each other; the
+    //    upstream ones stay nullable so "not reported" survives the fold.
     let rows: Vec<DayRow> = sqlx::query_as(
         "SELECT day, \
                 CAST(SUM(requests) AS INTEGER) AS requests, \
                 CAST(SUM(prompt_tokens) AS INTEGER) AS prompt_tokens, \
                 CAST(SUM(completion_tokens) AS INTEGER) AS completion_tokens, \
                 CAST(SUM(cost_micro_usd) AS INTEGER) AS cost_micro_usd, \
+                CAST(SUM(upstream_cost_micro_usd) AS INTEGER) AS upstream_cost_micro_usd, \
+                CAST(SUM(upstream_list_cost_micro_usd) AS INTEGER) AS upstream_list_cost_micro_usd, \
+                CAST(SUM(requests_upstream_reported) AS INTEGER) AS requests_upstream_reported, \
+                CAST(SUM(requests_billing_free) AS INTEGER) AS requests_billing_free, \
+                CAST(SUM(requests_billing_balance) AS INTEGER) AS requests_billing_balance, \
+                CAST(SUM(requests_billing_go) AS INTEGER) AS requests_billing_go, \
+                CAST(SUM(requests_billing_go_plus) AS INTEGER) AS requests_billing_go_plus, \
+                CAST(SUM(requests_billing_byok) AS INTEGER) AS requests_billing_byok, \
+                CAST(SUM(requests_billing_other) AS INTEGER) AS requests_billing_other, \
                 CAST(SUM(requests_missing_usage) AS INTEGER) AS requests_missing_usage, \
                 CAST(SUM(requests_failed) AS INTEGER) AS requests_failed \
            FROM v_usage_daily WHERE day >= ?1 AND day <= ?2 \
@@ -385,6 +480,24 @@ async fn index(
         .iter()
         .map(|row| row.cost_micro_usd)
         .fold(0_i64, i64::saturating_add);
+    // `None` only when **no** day reported: the card then prints `—`, not `0`.
+    let total_upstream_cost = sum_reported(rows.iter().map(|row| row.upstream_cost_micro_usd));
+    let total_upstream_list = sum_reported(rows.iter().map(|row| row.upstream_list_cost_micro_usd));
+    let total_upstream_reported: i64 = rows
+        .iter()
+        .map(|row| row.requests_upstream_reported)
+        .fold(0_i64, i64::saturating_add);
+    let mut total_billing = BillingCounts::default();
+    for row in &rows {
+        total_billing.add(&BillingCounts {
+            free: row.requests_billing_free,
+            balance: row.requests_billing_balance,
+            go: row.requests_billing_go,
+            go_plus: row.requests_billing_go_plus,
+            byok: row.requests_billing_byok,
+            other: row.requests_billing_other,
+        });
+    }
     let total_requests_raw: i64 = rows.iter().map(|row| row.requests).sum();
     let total_tokens_raw: i64 = rows
         .iter()
@@ -409,6 +522,19 @@ async fn index(
             prompt: row.as_ref().map(|r| r.prompt_tokens).unwrap_or(0),
             completion: row.as_ref().map(|r| r.completion_tokens).unwrap_or(0),
             cost: row.as_ref().map(|r| r.cost_micro_usd).unwrap_or(0),
+            upstream_cost: row.as_ref().and_then(|r| r.upstream_cost_micro_usd),
+            upstream_list: row.as_ref().and_then(|r| r.upstream_list_cost_micro_usd),
+            billing: row
+                .as_ref()
+                .map(|r| BillingCounts {
+                    free: r.requests_billing_free,
+                    balance: r.requests_billing_balance,
+                    go: r.requests_billing_go,
+                    go_plus: r.requests_billing_go_plus,
+                    byok: r.requests_billing_byok,
+                    other: r.requests_billing_other,
+                })
+                .unwrap_or_default(),
             missing: row.as_ref().map(|r| r.requests_missing_usage).unwrap_or(0),
             failed: row.as_ref().map(|r| r.requests_failed).unwrap_or(0),
         });
@@ -422,6 +548,9 @@ async fn index(
             prompt_tokens: view::thousands(point.prompt),
             completion_tokens: view::thousands(point.completion),
             cost: view::micro_usd(point.cost),
+            upstream_cost: crate::admin::usage::upstream_usd_or_dash(point.upstream_cost),
+            upstream_list: crate::admin::usage::upstream_usd_or_dash(point.upstream_list),
+            billing: point.billing.summary(),
             missing: view::thousands(point.missing),
             failed: view::thousands(point.failed),
         })
@@ -592,6 +721,9 @@ async fn index(
     let has_traffic = total_requests_raw > 0;
     let top_keys_truncated = top_keys.len() as i64 == TOP_KEYS;
     let total_cost = view::micro_usd(total_cost_micro);
+    let total_upstream_cost = crate::admin::usage::upstream_usd_or_dash(total_upstream_cost);
+    let total_upstream_list = crate::admin::usage::upstream_usd_or_dash(total_upstream_list);
+    let upstream_billing = total_billing.summary();
     let total_requests = view::thousands(total_requests_raw);
     let total_tokens = view::thousands(total_tokens_raw);
 
@@ -608,6 +740,13 @@ async fn index(
         providers,
         period_label: format!("{since} → {today} (UTC)"),
         total_cost,
+        total_upstream_cost,
+        total_upstream_list,
+        upstream_billing,
+        total_upstream_reported,
+        label_upstream_cost: crate::admin::usage::LABEL_UPSTREAM_COST,
+        label_upstream_list: crate::admin::usage::LABEL_UPSTREAM_LIST,
+        label_internal_cost: crate::admin::usage::LABEL_INTERNAL_COST,
         total_requests,
         total_tokens,
         total_missing,
@@ -625,6 +764,20 @@ async fn index(
         top_keys_truncated,
     };
     Ok(Html(body.render()?).into_response())
+}
+
+/// Sum only the days that actually reported a value: `None` when **no** day did.
+///
+/// Folding a silent day as `0` is exactly the bug HYP-470 fixes: the card would
+/// print `0 USD` for a provider that never sent a billing block, which reads as
+/// "these requests were free" instead of "we were not told" (`docs/schema.md
+/// §7.4`, U1: NULL ≠ 0).
+fn sum_reported(values: impl Iterator<Item = Option<i64>>) -> Option<i64> {
+    values
+        .filter(|value| value.is_some())
+        .fold(None, |acc: Option<i64>, value| {
+            Some(acc.unwrap_or(0).saturating_add(value.unwrap_or(0)))
+        })
 }
 
 /// The key copy for a row: the snapshot label, else `key #<id>`, else a dash.
@@ -679,17 +832,43 @@ fn daily_charts(points: &[DayPoint]) -> Vec<DailyChartView> {
                 heading: "Chi phí theo ngày".to_string(),
                 unit: "USD",
                 domain: AxisDomain::Usd,
-                mode: ChartMode::Stacked,
+                mode: ChartMode::Grouped,
                 empty: "14 ngày qua chưa phát sinh chi phí nào.".to_string(),
             },
             points,
-            vec![ChartSeries {
-                key: "cost",
-                label: "chi phí",
-                tone: "primary",
-                unit_word: "USD",
-                values: points.iter().map(|point| point.cost).collect(),
-            }],
+            vec![
+                // Three answers to three different questions (HYP-470). Grouped,
+                // never stacked: they are not parts of one total. A day the
+                // upstream said nothing about plots no bar (value 0 is not drawn)
+                // while the table under it prints `—`.
+                ChartSeries {
+                    key: "cost",
+                    label: crate::admin::usage::LABEL_INTERNAL_COST,
+                    tone: "secondary",
+                    unit_word: "USD",
+                    values: points.iter().map(|point| point.cost).collect(),
+                },
+                ChartSeries {
+                    key: "upstream_cost",
+                    label: crate::admin::usage::LABEL_UPSTREAM_COST,
+                    tone: "primary",
+                    unit_word: "USD",
+                    values: points
+                        .iter()
+                        .map(|point| point.upstream_cost.unwrap_or(0))
+                        .collect(),
+                },
+                ChartSeries {
+                    key: "upstream_list",
+                    label: crate::admin::usage::LABEL_UPSTREAM_LIST,
+                    tone: "warning",
+                    unit_word: "USD",
+                    values: points
+                        .iter()
+                        .map(|point| point.upstream_list.unwrap_or(0))
+                        .collect(),
+                },
+            ],
         ),
         build_daily_chart(
             ChartSpec {
@@ -1088,6 +1267,62 @@ mod tests {
         assert_eq!(day_short("broken"), "broken");
     }
 
+    /// HYP-470: `None` and `Some(0)` must not collapse into each other, because
+    /// the card above them prints `—` for silence and `0.000000` for a Go request
+    /// that really cost nothing.
+    #[test]
+    fn summing_reported_money_keeps_silence_and_zero_apart() {
+        let silent = [None, None];
+        assert_eq!(
+            sum_reported(silent.into_iter()),
+            None,
+            "no day reported: the total is unknown, not zero"
+        );
+        let reported_zero = [Some(0), None];
+        assert_eq!(
+            sum_reported(reported_zero.into_iter()),
+            Some(0),
+            "one day reported a real zero: the total is a real zero"
+        );
+        let mixed = [Some(0), None, Some(500_000)];
+        assert_eq!(
+            sum_reported(mixed.into_iter()),
+            Some(500_000),
+            "silent days add nothing and do not erase the reported ones"
+        );
+        assert_eq!(sum_reported(std::iter::empty()), None);
+    }
+
+    /// The billing line names the real sources and files anything the upstream
+    /// invented under `nguồn khác` instead of dropping it from the count.
+    #[test]
+    fn billing_counts_name_their_source() {
+        let counts = BillingCounts {
+            free: 0,
+            balance: 2,
+            go: 1_200,
+            go_plus: 0,
+            byok: 0,
+            other: 3,
+        };
+        let summary = counts.summary();
+        assert!(summary.contains("balance 2"), "{summary}");
+        assert!(summary.contains("nguồn khác 3"), "{summary}");
+        assert!(
+            !summary.contains("go-plus") && !summary.contains("free"),
+            "a source with no request is left out instead of printed as a fake 0: {summary}"
+        );
+        assert!(
+            summary.contains("go 1\u{202f}200"),
+            "counts are grouped like every other number on the page: {summary}"
+        );
+        assert_eq!(
+            BillingCounts::default().summary(),
+            "",
+            "nothing reported is an empty line, which the tables render as an em dash"
+        );
+    }
+
     #[test]
     fn scale_maps_the_tallest_bar_to_the_plot_height() {
         assert_eq!(scale(0, 10), 0);
@@ -1102,11 +1337,7 @@ mod tests {
             .map(|day| DayPoint {
                 day: format!("2026-12-{day:02}"),
                 requests: day,
-                prompt: 0,
-                completion: 0,
-                cost: 0,
-                missing: 0,
-                failed: 0,
+                ..DayPoint::default()
             })
             .collect();
         let chart = build_daily_chart(
@@ -1162,11 +1393,7 @@ mod tests {
         let points = vec![DayPoint {
             day: "2026-12-08".to_string(),
             requests: 1,
-            prompt: 0,
-            completion: 0,
-            cost: 0,
-            missing: 0,
-            failed: 0,
+            ..DayPoint::default()
         }];
         let chart = &daily_charts(&points)[0];
         assert_eq!(
@@ -1195,6 +1422,7 @@ mod tests {
                 cost: 1_000_000,
                 missing: 2,
                 failed: 4,
+                ..DayPoint::default()
             },
             DayPoint {
                 day: "2026-12-08".to_string(),
@@ -1204,6 +1432,7 @@ mod tests {
                 cost: 2_000_000,
                 missing: 1,
                 failed: 1,
+                ..DayPoint::default()
             },
         ];
         let charts = daily_charts(&points);
@@ -1269,12 +1498,7 @@ mod tests {
         ] {
             let points = vec![DayPoint {
                 day: "2026-12-08".to_string(),
-                requests: 0,
-                prompt: 0,
-                completion: 0,
-                cost: 0,
-                missing: 0,
-                failed: 0,
+                ..DayPoint::default()
             }];
             let chart = build_daily_chart(
                 ChartSpec {
@@ -1314,12 +1538,7 @@ mod tests {
     fn a_chart_with_no_numbers_draws_no_axis() {
         let points = vec![DayPoint {
             day: "2026-12-08".to_string(),
-            requests: 0,
-            prompt: 0,
-            completion: 0,
-            cost: 0,
-            missing: 0,
-            failed: 0,
+            ..DayPoint::default()
         }];
         let charts = daily_charts(&points);
         for chart in &charts {

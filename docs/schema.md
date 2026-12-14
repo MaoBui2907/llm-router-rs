@@ -446,7 +446,43 @@ Seed: xem cuối `migrations/0001_init.sql`.
 
 ## 9. View `v_usage_daily`
 
-Tổng hợp theo `(ngày UTC, client_key, alias)`: requests, prompt/completion/cached token, cost, `requests_missing_usage`, `requests_failed`, `avg_latency_ms`, `avg_ttft_ms`. Dashboard dùng view này cho bốn biểu đồ ngày (bảng thô 14 dòng vẫn nằm trong `<details>`); truy vấn chi tiết vẫn đi thẳng `usage_log` với index `(ts DESC)`.
+Tổng hợp theo `(ngày UTC, client_key, alias)`: requests, prompt/completion/cached token, cost,
+`requests_missing_usage`, `requests_failed`, `avg_latency_ms`, `avg_ttft_ms`. Dashboard dùng view này
+cho bốn biểu đồ ngày (bảng thô 14 dòng vẫn nằm trong `<details>`); truy vấn chi tiết vẫn đi thẳng
+`usage_log` với index `(ts DESC)`.
+
+### 9.1 Ba số tiền, và vì sao view phải mang cả ba (`0008`)
+
+Từ `0007` mỗi row `usage_log` có thể mang **ba** số tiền, trả lời ba câu hỏi khác nhau:
+
+| Cột | Là gì | Ai dùng |
+|---|---|---|
+| `upstream_cost_micro_usd` | số upstream báo **đã trừ balance** (`usage.cost`) | đối chiếu tiền thật |
+| `upstream_list_cost_micro_usd` | **giá list** pay-per-token của cùng request (`opencode.list_cost`) | đối chiếu giá |
+| `cost_micro_usd` | **router tự tính**: giá alias × token (snapshot lúc request) | quota, chặn 429 |
+
+`0008` thêm ba cột `SUM` (không `COALESCE`) của số upstream vào view, cộng
+`requests_upstream_reported` và sáu `requests_billing_*` (`free`, `balance`, `go`, `go-plus`, `byok`,
+`other`). Mười cột mới **append vào cuối**; mười hai cột của `0001` giữ nguyên tên và thứ tự
+(`tests/migrations_0008.rs` khoá bất biến này).
+
+**NULL ≠ 0, và đó là toàn bộ lý do có migration này.** OpenCode Go còn trong hạn mức gói trả
+`usage.cost = 0`: đó là **số thật** — request không bị trừ đồng nào — nhưng giá list của chính request
+đó vẫn khác 0. Dashboard trước `0008` chỉ có một số `cost_micro_usd` cộng sẵn nên không thể hiện được
+sự khác nhau này, và một `0` không nhãn bị đọc thành "router không tính được chi phí". Sau `0008`:
+
+- `SUM` bỏ qua NULL và trả **NULL** khi *mọi* row của nhóm là NULL → upstream không báo gì ⇒ dashboard
+  in `—`. Đây **không** phải "request miễn phí".
+- `SUM` trả **0** khi có ít nhất một row báo 0 → dashboard in `0.000000`. Đây là câu trả lời thật.
+- `requests_upstream_reported` là mẫu số của "upstream báo cho bao nhiêu request", để một thẻ `—`
+  không bị hiểu là lỗi.
+
+Một nguồn billing mới của upstream (chuỗi lạ) rơi vào `requests_billing_other` thay vì biến mất:
+view chỉ đếm, không lọc (`0007` cố ý không `CHECK` danh sách giá trị).
+
+**Đường lùi:** `0008` chỉ `DROP VIEW` + `CREATE VIEW` trong cùng transaction — không đọc/ghi lại một
+row `usage_log` nào, không có dữ liệu riêng để mất, nên **không** nằm trong `SNAPSHOT_MIGRATIONS`.
+Rollback = chạy lại image cũ (nó không đọc cột mới) hoặc chạy lại định nghĩa view của `0001`.
 
 ## 10. Toàn vẹn & vận hành
 

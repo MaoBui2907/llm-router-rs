@@ -87,6 +87,27 @@ impl<'a> Row<'a> {
         self
     }
 
+    /// Same, with the list price named explicitly — the HYP-470 shape: OpenCode Go
+    /// charges **0** inside the allowance while the same request still has a
+    /// non-zero pay-per-token price.
+    fn billed(mut self, cost: i64, list: i64, allowance: i64, source: &'a str) -> Self {
+        self.upstream_cost = Some(cost);
+        self.upstream_list_cost = Some(list);
+        self.upstream_allowance = Some(allowance);
+        self.upstream_source = Some(source);
+        self
+    }
+
+    /// A row the upstream gave a list price but no charge — OpenCode reports
+    /// `opencode.list_cost` without a `usage.cost` (HYP-461/HYP-470).
+    fn list_only(mut self, list: i64) -> Self {
+        self.upstream_cost = None;
+        self.upstream_list_cost = Some(list);
+        self.upstream_allowance = None;
+        self.upstream_source = Some("go");
+        self
+    }
+
     fn key_label(mut self, label: &'a str) -> Self {
         self.key_label = label;
         self
@@ -206,6 +227,60 @@ fn top_key_labels(html: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// HYP-470 — telling the three money numbers apart
+// ---------------------------------------------------------------------------
+
+/// Text of an HTML fragment: tags dropped, whitespace collapsed. Enough for the
+/// assertions below, which care about what a reader sees in a cell or a card.
+fn text_of(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The visible text of one KPI card, located by its `data-kpi` hook.
+fn kpi_card(html: &str, name: &str) -> String {
+    let marker = format!("data-kpi=\"{name}\"");
+    let Some(start) = html.find(&marker) else {
+        return String::new();
+    };
+    let rest = &html[start + marker.len()..];
+    let end = rest.find("</div></div>").unwrap_or(rest.len());
+    text_of(&rest[..end])
+}
+
+/// The cells of the 14-day table row for `day`, date column first:
+/// `[day, requests, prompt, completion, upstream cost, list, internal, billing,
+/// missing, failed]`.
+fn day_row_cells(html: &str, day: &str) -> Option<Vec<String>> {
+    let marker = format!("<tr data-day=\"{day}\">");
+    let start = html.find(&marker)?;
+    let rest = &html[start + marker.len()..];
+    let end = rest.find("</tr>")?;
+    Some(
+        rest[..end]
+            .split("<td")
+            .skip(1)
+            .map(|cell| {
+                let body = &cell[cell.find('>').expect("a <td> has a closing >") + 1..];
+                text_of(body)
+            })
+            .collect(),
+    )
+}
+
 // AC-1 — dashboard
 // --------------------------------------------------------------------------
 
@@ -370,6 +445,237 @@ async fn dashboard_shows_the_14_day_rollup_with_zero_fill() {
         "the missing-usage badge: {}",
         page.body
     );
+}
+
+/// HYP-470, hypothesis 1 — the reported `0` is correct and the dashboard has to
+/// say *which* zero it is.
+///
+/// An OpenCode Go request inside the allowance really charges `0`, while the same
+/// request has a non-zero pay-per-token price and a non-zero internal cost. Before
+/// this fix the dashboard printed one unlabelled number, so that real `0` read as
+/// "this router lost track of cost". The three amounts must be visible side by
+/// side, and a day the upstream stayed silent must print `—`, never `0`.
+#[tokio::test]
+async fn dashboard_keeps_go_allowance_zero_apart_from_list_price_and_null() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go"))
+        .await;
+
+    // Today: Go allowance — upstream charged 0, list price 0.50 USD, internal 1 USD.
+    insert(
+        pool,
+        Row::ok("go-allowed", NOW, key_id, "opencode-go")
+            .provider("opencode")
+            .cost(1_000_000)
+            .billed(0, 500_000, 2_000_000, "go"),
+    )
+    .await;
+    // Two days ago: a provider that sends no billing block at all — NULL, not 0.
+    insert(
+        pool,
+        Row::ok("silent", NOW - 2 * DAY_MS, key_id, "opencode-go")
+            .provider("opencode")
+            .cost(2_000_000),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+    let body = &page.body;
+    let today = llm_router::maintenance::utc_day(NOW);
+    let silent_day = llm_router::maintenance::utc_day(NOW - 2 * DAY_MS);
+
+    // The three cards exist and name their own question.
+    let upstream = kpi_card(body, "upstream-cost");
+    let list = kpi_card(body, "upstream-list");
+    let internal = kpi_card(body, "internal-cost");
+    assert!(
+        upstream.contains("tiền thật đã trừ") && upstream.contains("0.000000"),
+        "the charged amount is 0 and says what it is: {upstream}"
+    );
+    assert!(
+        upstream.contains("1 request upstream báo số") && upstream.contains("go 1"),
+        "the card says how many requests reported and under which billing source: {upstream}"
+    );
+    assert!(
+        list.contains("giá list") && list.contains("0.500000"),
+        "the list price of the same requests is shown separately: {list}"
+    );
+    assert!(
+        internal.contains("cost nội bộ") && internal.contains("3.000000"),
+        "the internal cost still totals both rows: {internal}"
+    );
+    assert!(
+        !internal.contains("—"),
+        "the internal column is always a number — the alias price and the token
+         count are ours, not the upstream's: {internal}"
+    );
+
+    // Day table: 0 from the upstream is printed as 0, silence as an em dash.
+    let today_cells = day_row_cells(body, &today).expect("today has a row");
+    assert_eq!(today_cells[4], "0.000000", "Go charge of zero stays a zero");
+    assert_eq!(today_cells[5], "0.500000", "list price is its own column");
+    assert_eq!(
+        today_cells[6], "1.000000",
+        "internal cost is its own column"
+    );
+    assert_eq!(today_cells[7], "go 1", "billing source is counted per day");
+
+    let silent_cells = day_row_cells(body, &silent_day).expect("that day has a row");
+    assert_eq!(
+        silent_cells[4], "—",
+        "no upstream report is not a free request"
+    );
+    assert_eq!(silent_cells[5], "—");
+    assert_eq!(silent_cells[6], "2.000000", "internal cost is still known");
+    assert_eq!(silent_cells[7], "—", "no source reported, nothing to count");
+
+    // Chart: the reported zero plots no bar (a 0-height bar would claim a
+    // measurement), the list price does — and the legend names all three series
+    // in the same words as the cards.
+    assert_eq!(
+        bar_value(body, "cost", "upstream_cost", &today),
+        None,
+        "a zero charge draws no bar — the table is where the 0 is read"
+    );
+    assert_eq!(
+        bar_value(body, "cost", "upstream_list", &today),
+        Some(500_000),
+        "the list price is plotted on the same day"
+    );
+    assert_eq!(
+        bar_value(body, "cost", "upstream_list", &silent_day),
+        None,
+        "a silent day plots nothing for that series"
+    );
+    assert_eq!(
+        bar_value(body, "cost", "cost", &silent_day),
+        Some(2_000_000),
+        "the internal series is unaffected by the missing upstream block"
+    );
+    let section_start = body
+        .find("data-chart-section=\"cost\"")
+        .expect("the cost chart section exists");
+    let section = &body[section_start..];
+    let section = &section[..section.find("</section>").unwrap_or(section.len())];
+    let cost_chart = text_of(section);
+    for label in ["tiền thật đã trừ", "giá list", "cost nội bộ"] {
+        assert!(
+            cost_chart.contains(label),
+            "the cost chart legend names `{label}`: {cost_chart}"
+        );
+    }
+}
+
+/// HYP-470 AC-1, cases the CTO brief names explicitly: a row with **only**
+/// `opencode.list_cost` (no `usage.cost`), and a row whose alias has **no price**.
+///
+/// Both used to be indistinguishable on the dashboard, because the only number it
+/// had was `cost_micro_usd` — which is `0` in both cases for two unrelated
+/// reasons (upstream charged nothing vs. we have no price to charge).
+#[tokio::test]
+async fn dashboard_shows_the_list_price_and_a_priceless_alias_without_a_fake_zero() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go"))
+        .await;
+
+    // Row 1: upstream gave a list price but no charge.
+    insert(
+        pool,
+        Row::ok("list-only", NOW, key_id, "opencode-go")
+            .provider("opencode")
+            .cost(0)
+            .list_only(750_000),
+    )
+    .await;
+    // Row 2: alias has no price at all, so our own cost is 0 although tokens > 0.
+    insert(
+        pool,
+        Row::ok("priceless-alias", NOW, key_id, "moi-tao").cost(0),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+    let body = &page.body;
+    let today = llm_router::maintenance::utc_day(NOW);
+
+    // The list price is real data and must survive on its own, with no charge
+    // beside it pretending to be 0.
+    let list = kpi_card(body, "upstream-list");
+    assert!(
+        list.contains("0.750000"),
+        "the list price is shown even with no usage.cost: {list}"
+    );
+    let upstream = kpi_card(body, "upstream-cost");
+    assert!(
+        upstream.contains('—'),
+        "no upstream charge was reported, so the amount is unknown — not 0: {upstream}"
+    );
+
+    // The internal cost really is 0 for a priceless alias — the card says why,
+    // so a reader does not go looking for a calculation bug.
+    let internal = kpi_card(body, "internal-cost");
+    assert!(
+        internal.contains("0.000000"),
+        "an alias without a price costs 0 by definition: {internal}"
+    );
+    assert!(
+        internal.contains("alias không cấu hình giá"),
+        "the card names the reason the zero is legitimate: {internal}"
+    );
+
+    let cells = day_row_cells(body, &today).expect("today has a row");
+    assert_eq!(cells[4], "—", "upstream cost: not reported");
+    assert_eq!(cells[5], "0.750000", "list price: reported");
+    assert_eq!(cells[6], "0.000000", "internal: no alias price");
+    assert_eq!(
+        cells[7], "go 1",
+        "the billing source is counted even without a charge"
+    );
+}
+
+/// HYP-470, the other half of AC-1: with no upstream report anywhere in the
+/// window the dashboard must say "không biết", not print `0 USD`.
+#[tokio::test]
+async fn dashboard_says_unknown_instead_of_zero_upstream_cost() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("ds"))
+        .await;
+    insert(
+        pool,
+        Row::ok("ds-1", NOW, key_id, "deepseek-flash").cost(1_000_000),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+    let body = &page.body;
+    let today = llm_router::maintenance::utc_day(NOW);
+
+    let upstream = kpi_card(body, "upstream-cost");
+    let list = kpi_card(body, "upstream-list");
+    assert!(
+        upstream.contains('—') && upstream.contains("chưa báo số tiền nào"),
+        "the card refuses to invent a number: {upstream}"
+    );
+    assert!(
+        !upstream.contains("0 USD") && !upstream.contains("0.000000"),
+        "a provider that reported nothing must not read as free: {upstream}"
+    );
+    assert!(list.contains('—'), "the list price is unknown too: {list}");
+
+    let cells = day_row_cells(body, &today).expect("today has a row");
+    assert_eq!(cells[4], "—", "upstream cost column: unknown");
+    assert_eq!(cells[5], "—", "list price column: unknown");
+    assert_eq!(cells[7], "—", "billing column: nothing reported");
+    assert_eq!(cells[6], "1.000000", "internal cost is still printed");
 }
 
 /// AC-1: the top-keys card is capped at five keys, highest cost first.

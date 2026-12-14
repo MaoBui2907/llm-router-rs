@@ -613,7 +613,25 @@ deepseek (main)   https://api.deepseek.com    2      bật         02/12 14:20
   · key upstream: …a91f
 ```
 
-**Mọi số trên đều đã có trong `DashboardTemplate`** (`src/admin/dashboard.rs:109-131`): `total_cost`, `total_requests`, `total_tokens`, `total_missing`, `total_failed`, `pending`, `keys_live`, `keys_over_warn`, `keys_with_quota`, `aliases_live`, `providers_enabled`, `warn_ratio_pct`. Thiết kế này **không cần query mới** (`tests/usage_query_budget.rs`).
+**Mọi số trên đều đã có trong `DashboardTemplate`** (`src/admin/dashboard.rs`): `total_cost`, `total_requests`, `total_tokens`, `total_missing`, `total_failed`, `pending`, `keys_live`, `keys_over_warn`, `keys_with_quota`, `aliases_live`, `providers_enabled`, `warn_ratio_pct`. Thiết kế này **không cần query mới** (`tests/usage_query_budget.rs`).
+
+**Ba ô tiền, không phải một (HYP-470).** Bản đang chạy có **6** ô KPI (thêm 2 ô tiền so với `.stat-strip` 4 ô ở trên), vì một request có thể mang ba số khác nhau (`docs/schema.md §9.1`):
+
+```
+┌ .stat-strip ──────────────────────────────────────────────────────────────────────┐
+│ TIỀN THẬT ĐÃ TRỪ  │ GIÁ LIST        │ COST NỘI BỘ     │ TOKEN │ GIỮ CHỖ │ THIẾU │
+│ 0.000000 USD      │ 0.500000 USD    │ 3.421869 USD    │ 4 512 │ 0.0041  │ 3     │
+│ 1 request upstream│ để đối chiếu,   │ 728 request ·   │ 907   │ USD     │       │
+│ báo số · billing: │ KHÔNG trừ vào   │ 2.1% lỗi · số   │       │         │       │
+│ go 1              │ hạn mức nội bộ  │ quota chặn 429  │       │         │       │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Quy tắc bắt buộc cho cả 3 ô và bảng "theo ngày" (nay có 3 cột tiền + `Billing upstream`):
+
+- **`0` là số thật, `—` là không biết.** Go còn trong hạn mức trả `usage.cost = 0` → in `0.000000`; upstream không gửi block billing → in `—` kèm `title` giải thích. Khi cả 14 ngày không có số nào, ô ghi *"upstream chưa báo số tiền nào"*, **không** ghi `0 USD`.
+- Biểu đồ chi phí là **grouped ba series** (nhãn = đúng ba nhãn trên), **không** stacked — chúng trả lời ba câu khác nhau, không phải phần của một tổng.
+- Nhãn là hằng dùng chung trong `src/admin/usage.rs` (`LABEL_UPSTREAM_COST` / `LABEL_UPSTREAM_LIST` / `LABEL_INTERNAL_COST`), render ở cả `/` và `/usage` — không viết tay lại ở template.
 
 Ba thứ **cố tình không làm**, vì cần dữ liệu chưa có:
 
