@@ -134,11 +134,11 @@ impl SseUsageTee {
             self.line.clear();
             return;
         }
-        // `usage` and `line` are separate fields, so this borrows two disjoint
-        // halves of `self` — no clone of the line buffer.
         if is_done_sentinel(&self.line) {
             self.done = true;
         }
+        // `usage` and `line` are separate fields, so this borrows two disjoint
+        // halves of `self` — no clone of the line buffer.
         parse_line(&mut self.usage, &mut self.billing, &self.line);
         self.line.clear();
     }
