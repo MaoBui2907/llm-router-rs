@@ -1,0 +1,4 @@
+# Probe output (databases, router logs, results.json) is machine-local evidence,
+# never committed. Regenerate with scripts/qa/usage-write-latency-probe.mjs.
+*
+!.gitignore
