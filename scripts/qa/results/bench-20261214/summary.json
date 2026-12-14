@@ -1,0 +1,1636 @@
+{
+  "startedAt": "2026-12-14T08:08:23.239Z",
+  "source": "live",
+  "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
+  "samplesPerCell": 10,
+  "warmupPerCell": 1,
+  "aliases": [
+    "ds-flash",
+    "ds-pro"
+  ],
+  "mode": "stream,nonstream",
+  "endpoints": [
+    {
+      "id": "rsrouter",
+      "baseUrl": "https://rsrouter.maobui.com/v1",
+      "keyVar": "RSROUTER_API_KEY"
+    },
+    {
+      "id": "9router",
+      "baseUrl": "https://router.maobui.com/v1",
+      "keyVar": "NINEROUTER_API_KEY"
+    }
+  ],
+  "cells": [
+    {
+      "cell": "rsrouter/ds-flash/stream",
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": {
+        "n": 10,
+        "min": 1097.9,
+        "max": 2837.4,
+        "mean": 1717.2,
+        "median": 1502,
+        "p95": 2671
+      },
+      "contentTtftMs": {
+        "n": 8,
+        "min": 1867,
+        "max": 10752.1,
+        "mean": 4369.5,
+        "median": 3218.9,
+        "p95": 9679.2
+      },
+      "latencyMs": {
+        "n": 10,
+        "min": 1951.5,
+        "max": 12752.4,
+        "mean": 5759.2,
+        "median": 4546.8,
+        "p95": 12544.6
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 22,
+        "max": 83.6,
+        "mean": 48.9,
+        "median": 54,
+        "p95": 73.1
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 64,
+        "max": 177,
+        "mean": 130.3,
+        "median": 124,
+        "p95": 177
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 43,
+        "max": 700,
+        "mean": 310.6,
+        "median": 274.5,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 29,
+        "max": 567,
+        "mean": 233,
+        "median": 188.5,
+        "p95": 491.9
+      },
+      "zeroContentSamples": 2,
+      "reasoningCapHits": 2,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "9router/ds-flash/stream",
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": {
+        "n": 10,
+        "min": 1353.3,
+        "max": 13232.7,
+        "mean": 4286.1,
+        "median": 2244.3,
+        "p95": 11003.9
+      },
+      "contentTtftMs": {
+        "n": 9,
+        "min": 1353.3,
+        "max": 8594.7,
+        "mean": 3371,
+        "median": 1876.8,
+        "p95": 8059.3
+      },
+      "latencyMs": {
+        "n": 10,
+        "min": 1380.4,
+        "max": 13516.2,
+        "mean": 5086.5,
+        "median": 2720,
+        "p95": 12848.2
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 2.9,
+        "max": 74.7,
+        "mean": 46.6,
+        "median": 55.6,
+        "p95": 71.2
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 2905,
+        "max": 3018,
+        "mean": 2971.3,
+        "median": 2965,
+        "p95": 3018
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 4,
+        "max": 700,
+        "mean": 272.7,
+        "median": 155.5,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 0,
+        "max": 700,
+        "mean": 194.1,
+        "median": 72.5,
+        "p95": 584.4
+      },
+      "zeroContentSamples": 1,
+      "reasoningCapHits": 1,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "rsrouter/ds-pro/stream",
+      "endpoint": "rsrouter",
+      "alias": "ds-pro",
+      "mode": "stream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": {
+        "n": 10,
+        "min": 1205.1,
+        "max": 2941.9,
+        "mean": 1776.2,
+        "median": 1631.2,
+        "p95": 2664.7
+      },
+      "contentTtftMs": {
+        "n": 7,
+        "min": 1499.6,
+        "max": 9781.3,
+        "mean": 3685.6,
+        "median": 2528.4,
+        "p95": 8140.8
+      },
+      "latencyMs": {
+        "n": 10,
+        "min": 1605.1,
+        "max": 13219,
+        "mean": 5439,
+        "median": 3781.4,
+        "p95": 12556.3
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 8.7,
+        "max": 76,
+        "mean": 46.8,
+        "median": 49.7,
+        "p95": 72.4
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 64,
+        "max": 177,
+        "mean": 130.3,
+        "median": 124,
+        "p95": 177
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 14,
+        "max": 700,
+        "mean": 291,
+        "median": 198.5,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 0,
+        "max": 700,
+        "mean": 230.3,
+        "median": 111,
+        "p95": 635.7
+      },
+      "zeroContentSamples": 3,
+      "reasoningCapHits": 3,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "9router/ds-pro/stream",
+      "endpoint": "9router",
+      "alias": "ds-pro",
+      "mode": "stream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": {
+        "n": 10,
+        "min": 1181,
+        "max": 8719.2,
+        "mean": 2873.1,
+        "median": 1994.5,
+        "p95": 6840.6
+      },
+      "contentTtftMs": {
+        "n": 10,
+        "min": 1181,
+        "max": 8791.6,
+        "mean": 2893.8,
+        "median": 2000.5,
+        "p95": 6910.9
+      },
+      "latencyMs": {
+        "n": 10,
+        "min": 1272.1,
+        "max": 13487.3,
+        "mean": 5002.6,
+        "median": 3307.9,
+        "p95": 13116.3
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 7.2,
+        "max": 75.2,
+        "mean": 44.4,
+        "median": 52.1,
+        "p95": 67.7
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 2905,
+        "max": 3018,
+        "mean": 2971.3,
+        "median": 2965,
+        "p95": 3018
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 14,
+        "max": 700,
+        "mean": 261.5,
+        "median": 184,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 0,
+        "max": 402,
+        "mean": 104,
+        "median": 57,
+        "p95": 355.7
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "rsrouter/ds-flash/nonstream",
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
+      "latencyMs": {
+        "n": 10,
+        "min": 1744.3,
+        "max": 13545.3,
+        "mean": 5615.3,
+        "median": 4276.6,
+        "p95": 13460.2
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 28.4,
+        "max": 58.9,
+        "mean": 47,
+        "median": 51,
+        "p95": 57.4
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 64,
+        "max": 177,
+        "mean": 130.3,
+        "median": 124,
+        "p95": 177
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 54,
+        "max": 700,
+        "mean": 282,
+        "median": 188,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 23,
+        "max": 400,
+        "mean": 133.4,
+        "median": 85,
+        "p95": 324.4
+      },
+      "zeroContentSamples": 3,
+      "reasoningCapHits": 3,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "9router/ds-flash/nonstream",
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
+      "latencyMs": {
+        "n": 10,
+        "min": 1496.3,
+        "max": 14215,
+        "mean": 5577.3,
+        "median": 3825.8,
+        "p95": 13935.1
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 8.1,
+        "max": 72.1,
+        "mean": 43.8,
+        "median": 48,
+        "p95": 68.9
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 2905,
+        "max": 3018,
+        "mean": 2971.3,
+        "median": 2965,
+        "p95": 3018
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 14,
+        "max": 700,
+        "mean": 283.1,
+        "median": 185,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 0,
+        "max": 649,
+        "mean": 194.8,
+        "median": 99,
+        "p95": 535.6
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "rsrouter/ds-pro/nonstream",
+      "endpoint": "rsrouter",
+      "alias": "ds-pro",
+      "mode": "nonstream",
+      "samples": 10,
+      "errors": 6,
+      "statuses": [
+        200,
+        500
+      ],
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
+      "latencyMs": {
+        "n": 4,
+        "min": 2031.7,
+        "max": 24812.9,
+        "mean": 10372.5,
+        "median": 7322.6,
+        "p95": 22325.9
+      },
+      "endToEndTps": {
+        "n": 4,
+        "min": 18.5,
+        "max": 62.4,
+        "mean": 33.7,
+        "median": 26.9,
+        "p95": 57.3
+      },
+      "promptTokens": {
+        "n": 4,
+        "min": 105,
+        "max": 177,
+        "mean": 139.3,
+        "median": 137.5,
+        "p95": 173.3
+      },
+      "completionTokens": {
+        "n": 4,
+        "min": 52,
+        "max": 700,
+        "mean": 326,
+        "median": 276,
+        "p95": 655
+      },
+      "reasoningTokens": {
+        "n": 4,
+        "min": 38,
+        "max": 372,
+        "mean": 202.8,
+        "median": 200.5,
+        "p95": 365.3
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    },
+    {
+      "cell": "9router/ds-pro/nonstream",
+      "endpoint": "9router",
+      "alias": "ds-pro",
+      "mode": "nonstream",
+      "samples": 10,
+      "errors": 0,
+      "statuses": [
+        200
+      ],
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
+      "latencyMs": {
+        "n": 10,
+        "min": 1677.2,
+        "max": 13678.8,
+        "mean": 5458.3,
+        "median": 4056.6,
+        "p95": 13556.7
+      },
+      "endToEndTps": {
+        "n": 10,
+        "min": 6,
+        "max": 61.1,
+        "mean": 42.2,
+        "median": 51.2,
+        "p95": 61.1
+      },
+      "promptTokens": {
+        "n": 10,
+        "min": 2905,
+        "max": 3018,
+        "mean": 2971.3,
+        "median": 2965,
+        "p95": 3018
+      },
+      "completionTokens": {
+        "n": 10,
+        "min": 14,
+        "max": 700,
+        "mean": 262.6,
+        "median": 197.5,
+        "p95": 700
+      },
+      "reasoningTokens": {
+        "n": 10,
+        "min": 0,
+        "max": 700,
+        "mean": 198.1,
+        "median": 82.5,
+        "p95": 700
+      },
+      "zeroContentSamples": 2,
+      "reasoningCapHits": 2,
+      "model": [
+        "deepseek-v4.1-flash"
+      ]
+    }
+  ],
+  "paired": [
+    {
+      "key": "ds-flash/stream/p1-short-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1583.3,
+        "9router": 1430.9
+      },
+      "firstByteDeltaPctVs9Router": 10.7,
+      "endToEndTps": {
+        "rsrouter": 25.4,
+        "9router": 5.8
+      },
+      "endToEndDeltaPctVs9Router": 337.9,
+      "completionTokens": {
+        "rsrouter": 53.5,
+        "9router": 9
+      }
+    },
+    {
+      "key": "ds-flash/stream/p2-reason-math",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 2159.8,
+        "9router": 1669.2
+      },
+      "firstByteDeltaPctVs9Router": 29.4,
+      "endToEndTps": {
+        "rsrouter": 41.6,
+        "9router": 56.8
+      },
+      "endToEndDeltaPctVs9Router": -26.8,
+      "completionTokens": {
+        "rsrouter": 139.5,
+        "9router": 128.5
+      }
+    },
+    {
+      "key": "ds-flash/stream/p3-code-rust",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1782.8,
+        "9router": 2769.7
+      },
+      "firstByteDeltaPctVs9Router": -35.6,
+      "endToEndTps": {
+        "rsrouter": 72,
+        "9router": 70.9
+      },
+      "endToEndDeltaPctVs9Router": 1.6,
+      "completionTokens": {
+        "rsrouter": 400,
+        "9router": 279
+      }
+    },
+    {
+      "key": "ds-flash/stream/p4-long-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1631.3,
+        "9router": 10756.3
+      },
+      "firstByteDeltaPctVs9Router": -84.8,
+      "endToEndTps": {
+        "rsrouter": 55.9,
+        "9router": 55
+      },
+      "endToEndDeltaPctVs9Router": 1.6,
+      "completionTokens": {
+        "rsrouter": 700,
+        "9router": 700
+      }
+    },
+    {
+      "key": "ds-flash/stream/p5-echo-system",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1455,
+        "9router": 6983.2
+      },
+      "firstByteDeltaPctVs9Router": -79.2,
+      "endToEndTps": {
+        "rsrouter": 57.3,
+        "9router": 54.6
+      },
+      "endToEndDeltaPctVs9Router": 4.9,
+      "completionTokens": {
+        "rsrouter": 400,
+        "9router": 400
+      }
+    },
+    {
+      "key": "ds-flash/stream/p6-identity",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1402.8,
+        "9router": 2626.1
+      },
+      "firstByteDeltaPctVs9Router": -46.6,
+      "endToEndTps": {
+        "rsrouter": 42.1,
+        "9router": 34.1
+      },
+      "endToEndDeltaPctVs9Router": 23.5,
+      "completionTokens": {
+        "rsrouter": 120,
+        "9router": 94
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p1-short-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 32.5,
+        "9router": 8.7
+      },
+      "endToEndDeltaPctVs9Router": 273.6,
+      "completionTokens": {
+        "rsrouter": 59,
+        "9router": 14
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p2-reason-math",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 45.8,
+        "9router": 46.2
+      },
+      "endToEndDeltaPctVs9Router": -0.9,
+      "completionTokens": {
+        "rsrouter": 153,
+        "9router": 130
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p3-code-rust",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 54.6,
+        "9router": 68.6
+      },
+      "endToEndDeltaPctVs9Router": -20.4,
+      "completionTokens": {
+        "rsrouter": 238,
+        "9router": 400
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p4-long-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 52,
+        "9router": 50.4
+      },
+      "endToEndDeltaPctVs9Router": 3.2,
+      "completionTokens": {
+        "rsrouter": 700,
+        "9router": 700
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p5-echo-system",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 55.5,
+        "9router": 49.3
+      },
+      "endToEndDeltaPctVs9Router": 12.6,
+      "completionTokens": {
+        "rsrouter": 400,
+        "9router": 237
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p6-identity",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 44.7,
+        "9router": 40.9
+      },
+      "endToEndDeltaPctVs9Router": 9.3,
+      "completionTokens": {
+        "rsrouter": 120,
+        "9router": 106
+      }
+    },
+    {
+      "key": "ds-pro/stream/p1-short-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1593.3,
+        "9router": 1523.5
+      },
+      "firstByteDeltaPctVs9Router": 4.6,
+      "endToEndTps": {
+        "rsrouter": 15.7,
+        "9router": 9.1
+      },
+      "endToEndDeltaPctVs9Router": 72.5,
+      "completionTokens": {
+        "rsrouter": 31,
+        "9router": 14
+      }
+    },
+    {
+      "key": "ds-pro/stream/p2-reason-math",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 2404.8,
+        "9router": 1892.5
+      },
+      "firstByteDeltaPctVs9Router": 27.1,
+      "endToEndTps": {
+        "rsrouter": 40.2,
+        "9router": 51.8
+      },
+      "endToEndDeltaPctVs9Router": -22.4,
+      "completionTokens": {
+        "rsrouter": 138,
+        "9router": 127
+      }
+    },
+    {
+      "key": "ds-pro/stream/p3-code-rust",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1552.2,
+        "9router": 3264.9
+      },
+      "firstByteDeltaPctVs9Router": -52.5,
+      "endToEndTps": {
+        "rsrouter": 72,
+        "9router": 66.8
+      },
+      "endToEndDeltaPctVs9Router": 7.8,
+      "completionTokens": {
+        "rsrouter": 326,
+        "9router": 317.5
+      }
+    },
+    {
+      "key": "ds-pro/stream/p4-long-vi",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1950.7,
+        "9router": 5386
+      },
+      "firstByteDeltaPctVs9Router": -63.8,
+      "endToEndTps": {
+        "rsrouter": 56.3,
+        "9router": 53.6
+      },
+      "endToEndDeltaPctVs9Router": 5,
+      "completionTokens": {
+        "rsrouter": 700,
+        "9router": 700
+      }
+    },
+    {
+      "key": "ds-pro/stream/p5-echo-system",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1343.4,
+        "9router": 2593.8
+      },
+      "firstByteDeltaPctVs9Router": -48.2,
+      "endToEndTps": {
+        "rsrouter": 59,
+        "9router": 56.6
+      },
+      "endToEndDeltaPctVs9Router": 4.2,
+      "completionTokens": {
+        "rsrouter": 400,
+        "9router": 247
+      }
+    },
+    {
+      "key": "ds-pro/stream/p6-identity",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": 1416.8,
+        "9router": 2003.6
+      },
+      "firstByteDeltaPctVs9Router": -29.3,
+      "endToEndTps": {
+        "rsrouter": 40.4,
+        "9router": 24.9
+      },
+      "endToEndDeltaPctVs9Router": 62.2,
+      "completionTokens": {
+        "rsrouter": 120,
+        "9router": 51
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p1-short-vi",
+      "n": {
+        "rsrouter": 1,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 25.6,
+        "9router": 7.2
+      },
+      "endToEndDeltaPctVs9Router": 255.6,
+      "completionTokens": {
+        "rsrouter": 52,
+        "9router": 14
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p2-reason-math",
+      "n": {
+        "rsrouter": 1,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 18.5,
+        "9router": 51.5
+      },
+      "endToEndDeltaPctVs9Router": -64.1,
+      "completionTokens": {
+        "rsrouter": 152,
+        "9router": 125.5
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p3-code-rust",
+      "n": {
+        "rsrouter": 1,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 62.4,
+        "9router": 61.1
+      },
+      "endToEndDeltaPctVs9Router": 2.1,
+      "completionTokens": {
+        "rsrouter": 400,
+        "9router": 267
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p4-long-vi",
+      "n": {
+        "rsrouter": 1,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 28.2,
+        "9router": 51.7
+      },
+      "endToEndDeltaPctVs9Router": -45.5,
+      "completionTokens": {
+        "rsrouter": 700,
+        "9router": 700
+      }
+    }
+  ],
+  "promptTokenDelta": {
+    "ds-flash/stream/p1-short-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          105,
+          105
+        ],
+        "min": 105,
+        "max": 105,
+        "median": 105,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2946,
+          2946
+        ],
+        "min": 2946,
+        "max": 2946,
+        "median": 2946,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 0
+    },
+    "ds-flash/nonstream/p1-short-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          105,
+          105
+        ],
+        "min": 105,
+        "max": 105,
+        "median": 105,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2946,
+          2946
+        ],
+        "min": 2946,
+        "max": 2946,
+        "median": 2946,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 0
+    },
+    "ds-flash/stream/p2-reason-math": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          177,
+          177
+        ],
+        "min": 177,
+        "max": 177,
+        "median": 177,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          3018,
+          3018
+        ],
+        "min": 3018,
+        "max": 3018,
+        "median": 3018,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 20
+    },
+    "ds-flash/nonstream/p2-reason-math": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          177,
+          177
+        ],
+        "min": 177,
+        "max": 177,
+        "median": 177,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          3018,
+          3018
+        ],
+        "min": 3018,
+        "max": 3018,
+        "median": 3018,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -27
+    },
+    "ds-flash/stream/p3-code-rust": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          123,
+          123
+        ],
+        "min": 123,
+        "max": 123,
+        "median": 123,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2964,
+          2964
+        ],
+        "min": 2964,
+        "max": 2964,
+        "median": 2964,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 34
+    },
+    "ds-flash/nonstream/p3-code-rust": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          123,
+          123
+        ],
+        "min": 123,
+        "max": 123,
+        "median": 123,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2964,
+          2964
+        ],
+        "min": 2964,
+        "max": 2964,
+        "median": 2964,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -190
+    },
+    "ds-flash/stream/p4-long-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          152,
+          152
+        ],
+        "min": 152,
+        "max": 152,
+        "median": 152,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2993,
+          2993
+        ],
+        "min": 2993,
+        "max": 2993,
+        "median": 2993,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -158
+    },
+    "ds-flash/nonstream/p4-long-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          152,
+          152
+        ],
+        "min": 152,
+        "max": 152,
+        "median": 152,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2993,
+          2993
+        ],
+        "min": 2993,
+        "max": 2993,
+        "median": 2993,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -1227
+    },
+    "ds-flash/stream/p5-echo-system": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          125
+        ],
+        "min": 125,
+        "max": 125,
+        "median": 125,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2966
+        ],
+        "min": 2966,
+        "max": 2966,
+        "median": 2966,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 102
+    },
+    "ds-flash/nonstream/p5-echo-system": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          125
+        ],
+        "min": 125,
+        "max": 125,
+        "median": 125,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2966
+        ],
+        "min": 2966,
+        "max": 2966,
+        "median": 2966,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 290
+    },
+    "ds-flash/stream/p6-identity": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          64
+        ],
+        "min": 64,
+        "max": 64,
+        "median": 64,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2905
+        ],
+        "min": 2905,
+        "max": 2905,
+        "median": 2905,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 18
+    },
+    "ds-flash/nonstream/p6-identity": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          64
+        ],
+        "min": 64,
+        "max": 64,
+        "median": 64,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2905
+        ],
+        "min": 2905,
+        "max": 2905,
+        "median": 2905,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 123
+    },
+    "ds-pro/stream/p1-short-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          105,
+          105
+        ],
+        "min": 105,
+        "max": 105,
+        "median": 105,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2946,
+          2946
+        ],
+        "min": 2946,
+        "max": 2946,
+        "median": 2946,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 0
+    },
+    "ds-pro/nonstream/p1-short-vi": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          105
+        ],
+        "min": 105,
+        "max": 105,
+        "median": 105,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2946,
+          2946
+        ],
+        "min": 2946,
+        "max": 2946,
+        "median": 2946,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 0
+    },
+    "ds-pro/stream/p2-reason-math": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          177,
+          177
+        ],
+        "min": 177,
+        "max": 177,
+        "median": 177,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          3018,
+          3018
+        ],
+        "min": 3018,
+        "max": 3018,
+        "median": 3018,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -49
+    },
+    "ds-pro/nonstream/p2-reason-math": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          177
+        ],
+        "min": 177,
+        "max": 177,
+        "median": 177,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          3018,
+          3018
+        ],
+        "min": 3018,
+        "max": 3018,
+        "median": 3018,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -54
+    },
+    "ds-pro/stream/p3-code-rust": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          123,
+          123
+        ],
+        "min": 123,
+        "max": 123,
+        "median": 123,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2964,
+          2964
+        ],
+        "min": 2964,
+        "max": 2964,
+        "median": 2964,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 165
+    },
+    "ds-pro/nonstream/p3-code-rust": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          123
+        ],
+        "min": 123,
+        "max": 123,
+        "median": 123,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2964,
+          2964
+        ],
+        "min": 2964,
+        "max": 2964,
+        "median": 2964,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 434
+    },
+    "ds-pro/stream/p4-long-vi": {
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          152,
+          152
+        ],
+        "min": 152,
+        "max": 152,
+        "median": 152,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2993,
+          2993
+        ],
+        "min": 2993,
+        "max": 2993,
+        "median": 2993,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 1460
+    },
+    "ds-pro/nonstream/p4-long-vi": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          152
+        ],
+        "min": 152,
+        "max": 152,
+        "median": 152,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2993,
+          2993
+        ],
+        "min": 2993,
+        "max": 2993,
+        "median": 2993,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": -1015
+    },
+    "ds-pro/stream/p5-echo-system": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          125
+        ],
+        "min": 125,
+        "max": 125,
+        "median": 125,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2966
+        ],
+        "min": 2966,
+        "max": 2966,
+        "median": 2966,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 418
+    },
+    "ds-pro/stream/p6-identity": {
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          64
+        ],
+        "min": 64,
+        "max": 64,
+        "median": 64,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2905
+        ],
+        "min": 2905,
+        "max": 2905,
+        "median": 2905,
+        "mixed": false
+      },
+      "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
+      "charDelta": 39
+    }
+  },
+  "usageDbCheck": null
+}
