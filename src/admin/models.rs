@@ -683,7 +683,7 @@ async fn append_target(
         let result = match inserted {
             Ok(result) => result,
             Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                crate::db::abort(&mut conn).await;
                 if crate::db::is_busy(&err) && attempt < APPEND_ATTEMPTS {
                     tracing::debug!(alias_id, attempt, "append target lost a contention race");
                     continue;
@@ -2050,22 +2050,50 @@ async fn move_target(
     let now = now_ms();
     let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
+    // The body is its own function so every `?` inside it lands in the `Err` arm
+    // below: a read or write that fails mid-transaction is rolled back before the
+    // connection goes back to the pool (`HYP-473` AC-2 — an early return here used
+    // to pool a connection still holding the write lock).
+    match move_target_in(&mut conn, id, target_id, delta, &desired, now).await {
+        Ok(()) => {
+            if let Err(err) = crate::db::commit(conn).await {
+                return Err(err.into());
+            }
+        }
+        Err(err) => {
+            crate::db::abort(&mut conn).await;
+            return Err(err);
+        }
+    }
+
+    tracing::info!(alias_id = id, target_id, delta, "alias target moved");
+    Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
+}
+
+/// The transactional half of [`move_target`]: rewrite the priorities, read the
+/// order back, and refuse to commit a move that did not take.
+///
+/// Every error returned here is rolled back by the caller — the statements are
+/// written with plain `?` on purpose, so a new statement cannot reintroduce the
+/// "connection inside a transaction" leak.
+async fn move_target_in(
+    conn: &mut sqlx::SqliteConnection,
+    id: i64,
+    target_id: i64,
+    delta: i64,
+    desired: &[i64],
+    now: i64,
+) -> Result<(), AdminError> {
     // Write the whole sequence back as `0, 10, 20…`, so the stored order is exactly
     // the order just computed — no tie can survive and no tie can be created.
     for (position, row_id) in desired.iter().enumerate() {
         let priority = position as i64 * PRIORITY_STEP;
-        let written = sqlx::query(
-            "UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1",
-        )
-        .bind(row_id)
-        .bind(priority)
-        .bind(now)
-        .execute(&mut *conn)
-        .await;
-        if let Err(err) = written {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(err.into());
-        }
+        sqlx::query("UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1")
+            .bind(row_id)
+            .bind(priority)
+            .bind(now)
+            .execute(&mut *conn)
+            .await?;
     }
 
     // Read the order back before committing: a write that reported success but did
@@ -2081,7 +2109,6 @@ async fn move_target(
     .await?;
 
     if stored != desired {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         tracing::warn!(
             alias_id = id,
             target_id,
@@ -2097,12 +2124,7 @@ async fn move_target(
         ));
     }
 
-    if let Err(err) = crate::db::commit(conn).await {
-        return Err(err.into());
-    }
-
-    tracing::info!(alias_id = id, target_id, delta, "alias target moved");
-    Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
+    Ok(())
 }
 
 /// `POST /models/{id}/targets/{target_id}/toggle` — refuse to turn off the last

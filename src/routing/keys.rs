@@ -109,7 +109,7 @@ pub async fn select(
             Ok(candidate)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            crate::db::abort(&mut conn).await;
             Err(error)
         }
     }

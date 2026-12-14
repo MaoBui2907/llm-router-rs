@@ -417,7 +417,7 @@ fn backoff(attempt: u32) -> Duration {
 /// * **A failed `BEGIN IMMEDIATE` can leave the connection inside a transaction.**
 ///   A later `BEGIN` on that connection answers `cannot start a transaction within
 ///   a transaction` even after the lock is free — the poisoned-pool symptom from the
-///   incident. [`clear_stale_transaction`] cleans or discards such a connection
+///   incident. [`abort`] cleans or discards such a connection
 ///   before it goes back to the pool.
 pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
     let mut attempt = 0;
@@ -444,7 +444,7 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>
                     retry,
                     "write transaction: BEGIN IMMEDIATE failed"
                 );
-                clear_stale_transaction(&mut conn).await;
+                abort(&mut conn).await;
                 if !retry {
                     return Err(error);
                 }
@@ -454,7 +454,10 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>
     }
 }
 
-/// Make sure the connection goes back to the pool **outside** a transaction.
+/// Close out whatever transaction `conn` is in, so the connection goes back to the
+/// pool **outside** one. This is the `ROLLBACK` every error path after
+/// [`begin_immediate`] must use: a bare `let _ = ROLLBACK` that fails leaves the
+/// write lock on the pooled connection, which is the `HYP-473` outage.
 ///
 /// Measured on `sqlx` 0.8.2: after a `BEGIN IMMEDIATE` that gave up on a busy
 /// database the connection can still report a transaction, and every later `BEGIN`
@@ -462,12 +465,12 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>
 /// pool behind the incident. `ROLLBACK` clears that state; when there is nothing to
 /// clear SQLite says `no transaction is active`, which is the normal case. Any
 /// other failure means the connection cannot be trusted, so it is closed.
-async fn clear_stale_transaction(conn: &mut PoolConnection<Sqlite>) {
+pub async fn abort(conn: &mut PoolConnection<Sqlite>) {
     match sqlx::query("ROLLBACK").execute(&mut **conn).await {
-        Ok(_) => tracing::debug!("cleared a transaction left behind by a failed BEGIN"),
+        Ok(_) => tracing::debug!("write transaction rolled back"),
         Err(error) if error.to_string().contains("no transaction is active") => {}
         Err(error) => {
-            tracing::warn!(error = %error, "cannot clear a stale transaction — closing the connection");
+            tracing::warn!(error = %error, "cannot roll back the write transaction — closing the connection");
             conn.close_on_drop();
         }
     }
@@ -483,7 +486,7 @@ pub async fn commit(mut conn: PoolConnection<Sqlite>) -> Result<(), sqlx::Error>
     match sqlx::query("COMMIT").execute(&mut *conn).await {
         Ok(_) => Ok(()),
         Err(error) => {
-            clear_stale_transaction(&mut conn).await;
+            abort(&mut conn).await;
             Err(error)
         }
     }

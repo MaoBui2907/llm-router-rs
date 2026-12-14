@@ -284,3 +284,144 @@ async fn begin_immediate_retries_and_leaves_no_transaction_behind() {
     }
     assert_no_connection_leaks_a_transaction(&pool).await;
 }
+
+/// `db::abort` is the only rollback the error paths use, so it has to leave the
+/// connection clean even when the transaction is in an odd state: a statement failed
+/// inside it (the D1 shape) and, separately, when there is nothing to roll back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn abort_after_a_failed_statement_leaves_a_clean_connection() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let pool = llm_router::db::open_with(
+        &dir.path().join("router.db"),
+        llm_router::db::PoolTuning::Test,
+    )
+    .await
+    .expect("open");
+
+    let mut conn = llm_router::db::begin_immediate(&pool)
+        .await
+        .expect("takes the write lock");
+    // A statement that fails *inside* the transaction — the D1 shape: the handler
+    // used to return here with `?` and the connection still holding the lock.
+    let failed = sqlx::query("INSERT INTO quota_window (client_key_id) VALUES (1)")
+        .execute(&mut *conn)
+        .await;
+    assert!(failed.is_err(), "the incomplete INSERT must be rejected");
+    llm_router::db::abort(&mut conn).await;
+    drop(conn);
+
+    // Aborting a connection that is not in a transaction must not poison it either
+    // (SQLite answers `no transaction is active`).
+    let mut idle = pool.acquire().await.expect("a slot");
+    llm_router::db::abort(&mut idle).await;
+    drop(idle);
+
+    assert_no_connection_leaks_a_transaction(&pool).await;
+}
+
+/// The admin reorder path is the site QA flagged (D1): it writes, reads the order
+/// back, and can fail in the middle. Here the UPDATE is neutralised by a trigger, so
+/// the handler takes its "the order did not change" error branch **inside** the
+/// transaction; the connection it hands back must not still be in one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admin_reorder_that_fails_mid_transaction_leaves_no_transaction_behind() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "reorder",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "alias create: {}", reply.body);
+
+    // A second target, so a ↑/↓ move is possible.
+    harness
+        .activate_model(provider_id, "deepseek-reasoner")
+        .await;
+    let alias_id: i64 = sqlx::query_scalar("SELECT id FROM model_alias WHERE alias = 'ds-flash'")
+        .fetch_one(&harness.state.pool)
+        .await
+        .expect("alias row");
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let provider = provider_id.to_string();
+    let added = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets"),
+            &[
+                ("provider_id", &provider),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", &PRICE_IN.to_string()),
+                ("price_cached_in", ""),
+                ("price_out", &PRICE_OUT.to_string()),
+                ("context_window", ""),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    assert_eq!(added.status, 303, "target added: {}", added.body);
+
+    let order = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM model_alias_target \
+              WHERE model_alias_id = ?1 AND archived_at IS NULL ORDER BY priority, id",
+        )
+        .bind(alias_id)
+        .fetch_all(&pool)
+        .await
+        .expect("targets")
+    };
+    let before = order(harness.state.pool.clone()).await;
+    assert_eq!(before.len(), 2, "two targets: {before:?}");
+
+    // Neutralise the priority rewrite, so the handler's read-back check fails after
+    // it already wrote — the mid-transaction error branch.
+    sqlx::query(
+        "CREATE TRIGGER hyp473_ignore_priority BEFORE UPDATE OF priority ON model_alias_target \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .execute(&harness.state.pool)
+    .await
+    .expect("trigger");
+
+    let target_id = before[0];
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    let moved = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets/{target_id}/move"),
+            &[("delta", "1"), ("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(
+        moved.status, 400,
+        "a move that did not take must be refused, not committed: {}",
+        moved.body
+    );
+
+    sqlx::query("DROP TRIGGER hyp473_ignore_priority")
+        .execute(&harness.state.pool)
+        .await
+        .expect("trigger dropped");
+
+    assert_eq!(
+        order(harness.state.pool.clone()).await,
+        before,
+        "the rejected move must not have been committed"
+    );
+    harness.state.flush_usage().await;
+    assert_no_connection_leaks_a_transaction(&harness.state.pool).await;
+}
