@@ -1244,7 +1244,7 @@ mod tests {
         let trail = r#"[{"n":1,"target_id":7,"provider":"deepseek","key_hint":"9f3c",
             "model":"deepseek-chat","status":429,"class":"key_rate_limited",
             "latency_ms":120,"cooldown_ms":4000},
-            {"n":2,"target_id":8,"provider":"openrouter","key_hint":null,
+            {"n":2,"target_id":8,"provider":"deepseek-eu","key_hint":null,
             "model":"deepseek/deepseek-chat","class":"upstream_unavailable",
             "latency_ms":250,"cooldown_ms":0}]"#;
         let (summary, attempts, unreadable) = attempt_detail(3, Some(trail));

@@ -2218,7 +2218,7 @@ async fn csv_export_carries_the_upstream_billing_columns() {
 /// (`src/routing/mod.rs:46`), with two failed attempts.
 const TWO_FAILURES: &str = r#"[{"n":1,"target_id":7,"provider":"deepseek","key_hint":"9f3c",
     "model":"deepseek-chat","status":429,"class":"key_rate_limited","latency_ms":120,
-    "cooldown_ms":4000},{"n":2,"target_id":8,"provider":"openrouter","key_hint":"1a2b",
+    "cooldown_ms":4000},{"n":2,"target_id":8,"provider":"deepseek-eu","key_hint":"1a2b",
     "model":"deepseek/deepseek-chat","status":503,"class":"upstream_unavailable",
     "latency_ms":250,"cooldown_ms":0}]"#;
 
@@ -2327,7 +2327,7 @@ async fn usage_dialog_lists_every_failed_attempt_with_its_numbers() {
         rows[1],
         vec![
             "#2",
-            "openrouter",
+            "deepseek-eu",
             "deepseek/deepseek-chat",
             "1a2b",
             "503",
