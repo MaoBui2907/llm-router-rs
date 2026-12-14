@@ -67,6 +67,10 @@ const gapMs = Number(arg('--gap-ms', '200'));
 const timeoutMs = Number(arg('--timeout-ms', '180000'));
 const maxTokensOverride = arg('--max-tokens', '');
 const usageDb = arg('--usage-db', '');
+const promptFilter = arg('--prompts', '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 const fullText = flag('--full-text');
 const TEXT_KEEP = 600; // chars of response kept in the committed JSONL
 
@@ -115,6 +119,12 @@ const PROMPTS = [
     user: 'Bạn là model gì? Nêu tên model và nhà cung cấp trong đúng một câu, không thêm giải thích.',
   },
 ];
+
+const PROMPT_SET = promptFilter.length ? PROMPTS.filter((p) => promptFilter.includes(p.id)) : PROMPTS;
+if (!PROMPT_SET.length) {
+  console.error(`--prompts matched nothing; available: ${PROMPTS.map((p) => p.id).join(', ')}`);
+  process.exit(2);
+}
 
 const SYSTEM_PROMPT = 'Bạn là trợ lý kỹ thuật. Trả lời ngắn gọn, chính xác, bằng ngôn ngữ của câu hỏi.';
 
@@ -309,8 +319,8 @@ for (const mode of oneMode(modeArg)) {
       const label = `${endpoint.id}/${alias}/${mode}`;
       const planned = [];
       // Rotate the prompt set so that N samples per cell cover every prompt evenly.
-      for (let i = 0; i < samplesPerCell; i += 1) planned.push(PROMPTS[i % PROMPTS.length]);
-      const warm = PROMPTS.slice(0, warmupPerCell);
+      for (let i = 0; i < samplesPerCell; i += 1) planned.push(PROMPT_SET[i % PROMPT_SET.length]);
+      const warm = PROMPT_SET.slice(0, Math.min(warmupPerCell, PROMPT_SET.length));
       for (const prompt of warm) {
         const r = await call(endpoint, buildBody(prompt, alias, stream));
         console.log(`  warmup ${label} ${prompt.id} ${r.ok ? `${r.latencyMs}ms` : `ERR ${r.status}`}`);
@@ -388,7 +398,7 @@ for (const [key, rows] of grouped) {
 /** Per-prompt `prompt_tokens` on both endpoints → insertion detection. */
 const promptTokenDelta = {};
 for (const alias of aliases) {
-  for (const p of PROMPTS) {
+  for (const p of PROMPT_SET) {
     for (const mode of oneMode(modeArg)) {
       const pick = (endpoint) =>
         records.find((r) => r.endpoint === endpoint && r.alias === alias && r.prompt === p.id && r.mode === mode && r.ok);

@@ -36,6 +36,7 @@ Thiếu một trong hai key → exit `2`, không gọi gì.
 | `--gap-ms N` | `200` | nghỉ giữa hai request (tránh dồn hàng ở upstream) |
 | `--timeout-ms N` | `180000` | timeout mỗi request |
 | `--max-tokens N` | — | ép `max_tokens` cho mọi prompt (dùng khi muốn rút ngắn) |
+| `--prompts a,b` | tất cả | chỉ chạy một số prompt (vd `p5-echo-system,p6-identity` khi soi nội dung chèn) |
 | `--usage-db <path>` | — | đối chiếu với `usage_log` của rsrouter (SQLite, mở **read-only**) |
 | `--out <dir>` | `scripts/qa/results/bench-<ts>` | nơi ghi kết quả |
 | `--full-text` | tắt | ghi **toàn bộ** text trả lời vào JSONL (mặc định cắt 600 ký tự) |
