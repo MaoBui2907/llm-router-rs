@@ -35,6 +35,8 @@
 //   node scripts/qa/usage-write-latency-probe.mjs --bin target/release/llm-router
 //   --seq 200 --seq-ns 100 --conc 50 --warmup 10 --hold-seq 3
 // Output: scripts/qa/out/sqlite-write-latency/<stamp>/{results.json,router-*.log}
+// Re-measure only the statement costs on a database an earlier run produced:
+//   node scripts/qa/usage-write-latency-probe.mjs --statements-from <db> --out <dir>
 // Nothing secret is written: the one client key this script creates is generated
 // by the router itself and only ever lives in this process's memory.
 import { spawn } from 'node:child_process';
@@ -117,7 +119,7 @@ async function startMock() {
 async function stopMock() {
   if (!mock || mock.exitCode !== null) return;
   mock.kill('SIGTERM');
-  await once(mock, 'exit', 5000);
+  await waitExit(mock, 5000);
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +156,7 @@ function startRouter(name, dbPath, extraEnv) {
 async function stopRouter() {
   if (!router || router.exitCode !== null) return;
   router.kill('SIGTERM');
-  await once(router, 'exit', 15000);
+  await waitExit(router, 15000);
   router = null;
 }
 
@@ -561,8 +563,8 @@ function statementBench(sourceDb) {
       upstream_allowance_micro_usd, upstream_billing_source
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
 
-  const bindUsage = (i) => [
-    `bench-${now}-${i}`, now, 1, 'bench-latency', 1, 'bench-stream',
+  const bindUsage = (i, tag = 0) => [
+    `bench-${now}-${tag}-${i}`, now, 1, 'bench-latency', 1, 'bench-stream',
     1, 'deepseek', 'deepseek-chat', 200, 'ok', 1,
     11, 20, null, 31,
     200000, null, 800000,
@@ -618,7 +620,7 @@ function statementBench(sourceDb) {
       name: 'usage row, one transaction per row (flush_ms=1 shape)',
       run: (i) => {
         db.exec('BEGIN IMMEDIATE');
-        insertUsage.run(...bindUsage(i));
+        insertUsage.run(...bindUsage(i, 3));
         db.exec('COMMIT');
       },
     },
@@ -626,7 +628,17 @@ function statementBench(sourceDb) {
       name: 'usage batch, 50 rows in one transaction (default shape)',
       run: (i) => {
         db.exec('BEGIN IMMEDIATE');
-        for (let k = 0; k < 50; k++) insertUsage.run(...bindUsage(`${i}-${k}`));
+        for (let k = 0; k < 50; k++) insertUsage.run(...bindUsage(`${i}-${k}`, 4));
+        db.exec('COMMIT');
+      },
+    },
+    {
+      // `BATCH_MAX` (src/proxy/usage.rs:47): the longest a default batch can hold
+      // the write lock, which is the ceiling on "does log volume cost latency".
+      name: 'usage batch, 200 rows in one transaction (BATCH_MAX)',
+      run: (i) => {
+        db.exec('BEGIN IMMEDIATE');
+        for (let k = 0; k < 200; k++) insertUsage.run(...bindUsage(`${i}-${k}`, 5));
         db.exec('COMMIT');
       },
     },
@@ -661,10 +673,10 @@ function statementBench(sourceDb) {
 // ---------------------------------------------------------------------------
 // plumbing
 // ---------------------------------------------------------------------------
-function once(emitter, event, timeoutMs) {
+function waitExit(emitter, timeoutMs) {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, timeoutMs);
-    emitter.once(event, () => {
+    emitter.once('exit', () => {
       clearTimeout(timer);
       resolve();
     });
@@ -695,6 +707,19 @@ function delta(run, base, mode, field) {
 }
 
 async function main() {
+  // Statements-only: re-measure the per-statement costs on a database an earlier
+  // run produced, without redoing the (minutes-long) request matrix.
+  const statementsFrom = arg('statements-from', '');
+  if (statementsFrom) {
+    const statements = statementBench(path.resolve(statementsFrom));
+    fs.writeFileSync(path.join(OUT, 'statements.json'), JSON.stringify(statements, null, 2));
+    for (const shape of statements.shapes) {
+      log(`${shape.p50_us ?? '?'} / ${shape.p95_us ?? '?'} µs  ${shape.name}${shape.error ? ` [${shape.error}]` : ''}`);
+    }
+    log(`statements: ${path.join(OUT, 'statements.json')}`);
+    return;
+  }
+
   if (!fs.existsSync(BIN)) throw new Error(`router binary not found: ${BIN} — run cargo build --release`);
   log(`bin ${BIN}`);
   log(`out ${OUT}`);
