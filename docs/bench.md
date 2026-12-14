@@ -11,8 +11,79 @@ Dữ liệu thô (commit trong repo):
 | chính | `scripts/qa/results/bench-20261214/` | 2 alias × 2 endpoint × 2 mode, 10 mẫu/ô (warm-up 1 vòng đủ 6 prompt), 80 request |
 | probe nội dung | `scripts/qa/results/probe-echo-20261214/` | `p5-echo-system`, `p6-identity`, `max_tokens=1500`, full text |
 | chạy lại 1 ô | `scripts/qa/results/bench-20261214-rerun-dspro/` | `ds-pro/nonstream` chạy lại sau khi ô gốc bị lỗi DB (xem D1) |
+| **sau hotfix — T1** | `scripts/qa/results/bench-20261214-posthotfix-t1/` | đúng ô từng hỏng nặng nhất (`ds-pro/nonstream`, 10 mẫu/ô, 20 request) — xem §P1 |
+| **sau hotfix — T2** | `scripts/qa/results/bench-20261214-posthotfix/` | đo A/B đầy đủ 80 request (2 alias × 2 endpoint × 2 mode, 10 mẫu/ô) trên bản đã vá — xem §P1 |
+
+## P1 — đo lại sau hotfix HYP-473 (14/12 tối) — **đọc mục này trước**
+
+Bối cảnh: D1 (500 do tranh khoá SQLite) đã được vá ở `main` `252fa5c` (PR #63) và user đã **deploy lại** trước lần đo
+này (`/healthz` 200). Bản vá **không** đổi hành vi proxy nên toàn bộ kết luận §G1, §G2 vẫn giữ nguyên giá trị lịch sử,
+chỉ có số D1 là đã cũ.
+
+### T1 — ô từng hỏng nhất giờ sạch
+
+Ô `ds-pro/nonstream` là ô duy nhất có 500 ở lần chạy chính: **4/10 ok, 6 request 500** ở mốc 5015-5051 ms.
+Chạy lại đúng cấu hình đó trên bản đã vá:
+
+| ô | mẫu | lỗi | latency median | p95 | tok/s e2e | completion |
+|---|---|---|---|---|---|---|
+| `ds-pro/nonstream` rsrouter | 10 | **0** (trước: 6) | 3044,9 | 8335,1 | 69,8 | 192 |
+| `ds-pro/nonstream` 9Router | 10 | 0 | 3801,3 | 13 056,7 | 44,0 | 220,5 |
+
+**20/20 request ok, 0 × 500, 0 `internal_error`.** Đúng ô, đúng thứ tự request đã làm hỏng bản trước ⇒ đây là bằng chứng
+D1 đã hết trên host, không phải "CI xanh".
+
+### T2 — A/B đầy đủ trên bản đã vá (80 request, **0 lỗi cả hai bên**)
+
+| cặp | lỗi r / 9 | TTFT byte đầu (n=10) | latency median / p95 | tok/s e2e | completion |
+|---|---|---|---|---|---|
+| `ds-flash` stream | 0 / 0 | **1519,6** vs 3042,4 → **rsrouter −50,1 %** | 2853,1 / 8884,2 vs 3756,3 / 9999,8 | 69,1 vs 67,7 (+2,1 %) | 178,5 vs 203,5 |
+| `ds-pro` stream | 0 / 0 | **1448,3** vs 2236,8 → **−35,3 %** | 2898,3 / 8679,1 vs 2538,3 / 9061,9 | 68,0 vs 59,5 (+14,3 %) | 293,0 vs 209,5 |
+| `ds-flash` nonstream | 0 / 0 | — | 2391,7 / 8162,9 vs 3767,3 / 8127,2 | 82,4 vs 75,4 (+9,3 %) | 212,5 vs 179,5 |
+| `ds-pro` nonstream | 0 / 0 | — | 4386,4 / 8942,0 vs 3257,0 / 18 859,9 | 64,2 vs 73,3 (−12,4 %) | 225,5 vs 204,5 |
+
+So khớp **từng prompt** (stream, 12 cặp): rsrouter tới byte đầu nhanh hơn ở **10/12** cặp, chênh **−22,9 % … −86,2 %**
+(mạnh nhất: `p6-identity` ds-flash 1,4 s vs 10,2 s); 9Router chỉ nhanh hơn ở 2 cặp (`ds-pro/p5` +9,9 %, `ds-flash/p1` +23,3 %).
+Throughput theo cặp: rsrouter cao hơn ở **12/24** cặp ⇒ **trong nhiễu**, đúng như kết luận §G1.
+
+**Ô `ds-pro` nonstream là ô duy nhất rsrouter chậm hơn** (latency 4386 vs 3257, tok/s −12,4 %) — trước đây ô này không
+đo được vì 6/10 request 500. Ghi nhận, chưa đủ để kết luận (n=10, p95 hai bên 8942 vs 18 860 ⇒ đuôi rất nhiễu).
+
+Không có `upstream_error` nào trong lần đo này (80/80 HTTP 200; 12 request dừng ở `max_tokens` **trong reasoning**,
+đếm bằng `hitReasoningCap` — đặc điểm hành vi đã nêu ở §G2, không phải lỗi).
+
+### 9Router đã đổi cấu hình giữa hai lần đo — phải đọc kèm cảnh báo này
+
+| dấu hiệu | trước hotfix (17:00) | sau hotfix (21:00) |
+|---|---|---|
+| `model` trả về | `deepseek-v4.1-flash` (40/40) | **`deepseek/deepseek-v4.1-flash`** (39/40) |
+| Δ `prompt_tokens` ở `p1..p4` (**có** system message của client) | **+2841** (hằng số) | **0** (bằng đúng rsrouter) |
+| Δ `prompt_tokens` ở `p5`,`p6` (**không** có system message) | +2841 | **+7553** (9Router 7678/7617 vs rsrouter 125/64) |
+| `cached_tokens` của 9Router | 40/40 có, giá trị 768/896 | chỉ **17/40** có, giá trị 128 / 896 / **7424 / 7552** |
+
+Đọc ra: **9Router bị đổi cấu hình/upstream trong khoảng 17:00-21:00** (id model thành dạng namespaced, cách đếm token và
+cách chèn prompt đổi theo). Vì vậy:
+
+- **Không** được so số tuyệt đối giữa hai lần chạy như thể chỉ phía rsrouter thay đổi — bên 9Router cũng đã khác.
+  Bảng T2 ở trên chỉ so **trong cùng một cửa sổ thời gian**, đó mới là phép so hợp lệ.
+- Kết luận **"9Router chèn prompt" vẫn đúng** (p5 vẫn từ chối in nguyên văn "system prompt/hướng dẫn nội bộ"), nhưng
+  **điều kiện và kích thước đã đổi**: bây giờ nó chỉ chèn khi request **không** có system message, và khối đó **lớn hơn
+  nhiều** (+7553 token so với +2841). Con số **+2841** trong §G2 là số của **cấu hình 9Router lúc 17:00**, không phải hằng số.
+- Chi phí: khối 7553 token ở prompt không có system message bị **cache** (7424/7552 cached) nên phần lớn đọc giá cache,
+  nhưng vẫn là token của người khác chen vào request của client.
+
+### Verdict sau hotfix
+
+**D1 hết trên host (T1: đúng ô từng 6/10 lỗi → 0/10).** Tốc độ: rsrouter tới byte đầu vẫn nhanh hơn hẳn
+(−35 % … −50 % ở mức ô), throughput trong nhiễu. Rào cản còn lại để bỏ 9Router **không** còn là D1 hay tốc độ, mà là
+**bằng chứng vận hành dài hơi**: T1/T2 là 100 request trong một buổi tối, không phải nhiều giờ tải thật.
+
 
 ## TL;DR
+
+> Số dưới đây là của lần đo **trước** hotfix (trừ khi ghi rõ). Kết quả **sau** hotfix — gồm T1 (ô `ds-pro/nonstream`
+> từ 6/10 lỗi → **0/10**) và T2 (A/B 80 request, **0 lỗi**) — ở §**P1** ngay trên. Bullet 1 và 4 phải đọc kèm §P1 vì
+> 9Router đã đổi cấu hình giữa hai lần đo.
 
 1. **9Router chèn prompt — CÓ, xác nhận bằng số.** Trên **22/22** cặp đo của lần chạy chính (2 alias × 2 mode × 6 prompt,
    kể cả prompt không có system message; **32/32** nếu tính cả ô chạy lại + probe nội dung), `usage.prompt_tokens` của
@@ -26,13 +97,14 @@ Dữ liệu thô (commit trong repo):
    end-to-end chênh **−2,9 % / −4,6 %** — trong nhiễu; nonstream flash **+6,2 %**, ô chạy lại `ds-pro` **+26,5 %**
    (rsrouter nhanh hơn). Con số "+49 %/+60 %" ở bản trước là **artefact đo** (TTFT content rơi mẫu + median latency so
    hai lượng output khác nhau) — xem "Vì sao bản trước sai" trong §G1.
-4. **Ổn định: rsrouter trả 500** `internal error` ở **6/10** request của ô `ds-pro/nonstream` (mỗi request chết sau
-   ~5,0 s). Khớp đúng log server user gửi (`database is locked`, `cannot start a transaction within a transaction`)
-   → **D1**, defect nghiêm trọng nhất tìm được. Chạy lại ô đó sau 15 phút: 0/10 lỗi ⇒ lỗi **chập chờn**, không phải hỏng vĩnh viễn.
-5. **Verdict: CHƯA đủ để bỏ 9Router — vì D1, không vì tốc độ.** Không phải vì 9Router tốt hơn, mà vì rsrouter còn **D1**
-   (500 khi tranh khoá SQLite). Tốc độ **không** phải rào cản: rsrouter nhanh hơn ở byte đầu và không chậm hơn ở throughput.
-   Ngược lại, việc 9Router chèn prompt là lý do **nên** bỏ nó (token + tiền + hành vi bị đổi sau lưng client), và rsrouter
-   không có lỗi đó — đúng như spec dự án ("không chèn prompt").
+4. **Ổn định (đã vá):** ở lần chạy chính rsrouter trả 500 `internal error` ở **6/10** request của ô `ds-pro/nonstream`
+   (mỗi request chết sau ~5,0 s), khớp đúng log server (`database is locked`,
+   `cannot start a transaction within a transaction`) → **D1**, defect nghiêm trọng nhất tìm được. Đã vá ở HYP-473
+   (`252fa5c`, PR #63) và **kiểm lại trên host**: ô đó giờ **0/10 lỗi** (§P1 → T1).
+5. **Verdict (cập nhật sau hotfix):** rào cản cũ — **D1** — đã hết trên host (§P1). Tốc độ: rsrouter tới byte đầu
+   nhanh hơn **35-50 %** ở mức ô, throughput trong nhiễu. Cái còn thiếu để bỏ 9Router không còn là lỗi hay tốc độ mà là
+   **bằng chứng tải dài hơi** (T1+T2 = 100 request trong một buổi tối). Việc 9Router chèn prompt vẫn là lý do **nên** bỏ nó
+   (token + tiền + hành vi bị đổi sau lưng client), và rsrouter không có lỗi đó — đúng spec dự án ("không chèn prompt").
 
 ## G1 — số đo thời gian
 
@@ -120,6 +192,10 @@ upstream live ở cỡ mẫu này, và mọi chênh lệch lớn đều giải t
 
 ## G2 — 9Router chèn prompt gì
 
+> Số trong mục này là của **cấu hình 9Router lúc 17:00**. Sau đó 9Router đổi cấu hình (model id namespaced, chèn chỉ
+> xảy ra khi request không có system message, khối chèn **+7553** token) — xem §P1. Kết luận định tính (9Router có
+> chèn một khối system prompt riêng) vẫn đúng; con số **+2841** **không** phải hằng số.
+
 Δ `prompt_tokens` (9Router − rsrouter) trên **toàn bộ** 22 cặp của lần chạy chính (**32** cặp nếu tính cả ô chạy lại +
 probe): **2841, giống hệt nhau**, gồm cả `p5`/`p6` (hai prompt này client **không** gửi system message nào):
 
@@ -171,6 +247,10 @@ Hỏi thẳng model (`p6-identity`) **không dùng được làm bằng chứng 
 ⇒ self-report của upstream là persona, không phải model thật. Kết luận danh tính dựa trên field `model` + `usage`.
 
 ## D1 (defect, nghiêm trọng) — 500 `internal error` vì tranh khoá SQLite trong quota admission
+
+> **Đã vá: HYP-473 / PR #63, `main` `252fa5c` ("bounded retry + no transaction leak on the SQLite write path").**
+> Kiểm lại trên host sau deploy: đúng ô `ds-pro/nonstream` từng 6/10 lỗi giờ **0/10** (§P1 → T1). Mục này giữ nguyên
+> làm hồ sơ chẩn đoán, không còn là blocker.
 
 **Hiện tượng.** 6/10 request của ô `rsrouter/ds-pro/nonstream` trả `500` với body
 `{"error":{"code":"internal_error","message":"internal router error","request_id":"01a2739f-…"}}`, mỗi request chết sau
