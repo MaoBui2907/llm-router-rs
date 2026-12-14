@@ -1,6 +1,6 @@
 {
-  "startedAt": "2026-12-14T08:31:13.817Z",
-  "source": "recompute từ `scripts/qa/results/probe-echo-20261214`",
+  "startedAt": "2026-12-14T08:31:05.594Z",
+  "source": "live",
   "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
   "samplesPerCell": 10,
   "warmupPerCell": 1,

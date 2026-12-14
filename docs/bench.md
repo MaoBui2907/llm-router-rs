@@ -63,7 +63,7 @@ Không có `upstream_error` nào trong lần đo này (80/80 HTTP 200; 12 reques
 | `model` trả về | `deepseek-v4.1-flash` (40/40) | **`deepseek/deepseek-v4.1-flash`** (**39/40**) + `deepseek-v4.1-flash` **1/40** |
 | dạng `usage` trả về | đầy đủ (`prompt_tokens_details`, `completion_tokens_details`, `reasoning_tokens`) 40/40 | rút gọn `{prompt,completion,total}` **23/40**, có thêm `prompt_tokens_details` **16/40**, dạng cũ đầy đủ **1/40** |
 | `reasoning_tokens` | 40/40 | chỉ **1/40** |
-| Δ `prompt_tokens` ở `p1..p4` (**có** system message của client) | **+2841** (hằng số) | **0** trên 7/8 ô; ô `ds-pro/stream/p3-code-rust` có **1 mẫu +2841** (`2964` vs mẫu anh em `123`) |
+| Δ `prompt_tokens` ở `p1..p4` (**có** system message của client) | **+2841** (hằng số) | **0** trên **15/16 ô** (p1–p4 × 2 alias × 2 mode); ô còn lại là `ds-pro/stream/p3-code-rust`, có **1 mẫu +2841** (`2964` vs mẫu anh em `123`) |
 | Δ `prompt_tokens` ở `p5`,`p6` (**không** có system message) | +2841 | **+7553** (9Router 7678/7617 vs rsrouter 125/64) |
 | `cached_tokens` của 9Router | 40/40 có, giá trị 768/896 | chỉ **17/40** có, giá trị 128 / 896 / **7424 / 7552** |
 
@@ -109,8 +109,9 @@ Vì vậy, khác với bản trước của mục này:
 > 9Router đã đổi cấu hình giữa hai lần đo.
 
 1. **9Router chèn prompt — CÓ, xác nhận bằng số.** Trên **22/22** cặp đo của lần chạy chính (2 alias × 2 mode × 6 prompt,
-   kể cả prompt không có system message; **32/32** nếu tính cả ô chạy lại + probe nội dung), `usage.prompt_tokens` của
-   9Router **luôn** lớn hơn rsrouter đúng **+2841 token**.
+   kể cả prompt không có system message; **32/32** cặp nếu tính cả ô chạy lại + probe nội dung), `usage.prompt_tokens` của
+   9Router **luôn** lớn hơn rsrouter đúng **+2841 token**. Số dòng thô của thư mục `bench-20261214`: 80 dòng, **74 ok**
+   (**34** của rsrouter, **40** của 9Router) ⇒ 22 cặp đủ cả hai bên để so (số còn lại là 6 request 500 của D1).
    Δ hằng số trên mọi prompt ⇒ một khối cố định bị chèn, không phải khác tokenizer.
 2. **Nội dung chèn: system prompt của một coding agent** (reverse engineering/REA, phong cách trả lời, "lazy senior
    developer", ưu tiên stdlib…). Model từ chối in nguyên văn theo đúng kiểu prompt đó nhưng tóm tắt được (trích ở §G2).
@@ -265,8 +266,9 @@ Hệ quả (đo được, không suy đoán):
 
 ### Model thực sự trả lời
 
-Response `model` = **`deepseek-v4.1-flash`** ở **cả 22/22** mẫu của cả hai bên (kể cả khi gọi alias `ds-pro` — alias
-`ds-pro` hiện cũng map về upstream flash; không phải lỗi của bài đo, nhưng CTO nên xác nhận lại mapping).
+Response `model` = **`deepseek-v4.1-flash`** ở **cả 34/34 mẫu ok của rsrouter** và **40/40 mẫu ok của 9Router** trong lần
+chạy chính (kể cả khi gọi alias `ds-pro` — alias `ds-pro` hiện cũng map về upstream flash; không phải lỗi của bài đo,
+nhưng CTO nên xác nhận lại mapping).
 
 Hỏi thẳng model (`p6-identity`) **không dùng được làm bằng chứng danh tính**: rsrouter → "Tôi là ChatGPT của OpenAI",
 9Router → "Tôi là Claude, do Anthropic phát triển". Hai câu trả lời mâu thuẫn nhau và mâu thuẫn với field `model`,

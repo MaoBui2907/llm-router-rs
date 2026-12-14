@@ -90,19 +90,25 @@ non-stream chỉ đọc `latencyMs` tổng — và chỉ so khi lượng output 
 
 ```bash
 node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20261214
-# nhiều thư mục: --recompute dir1,dir2   (mỗi dir chứa results.jsonl)
+# nhiều thư mục (KHÔNG có --out) → mỗi thư mục được tính lại từ raw của CHÍNH NÓ và ghi tại chỗ:
+node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20261214,scripts/qa/results/probe-echo-20261214
+# nhiều thư mục + --out <dir>  → gộp tất cả vào một bảng tổng tại <dir> (không ghi vào thư mục nguồn)
+node scripts/qa/bench-compare-router.mjs --recompute dir1,dir2 --out /tmp/merged
 ```
 
-Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng). Không có `--out` thì ghi **tại chỗ**
-thư mục nguồn (ghi đè `summary.json` + `report.md`).
+Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng).
 
-Cam kết chính xác (QA Q-13 — bản trước hứa "byte-identical" chung chung, sai): sau `--recompute`,
+**QA Q-17:** trước đây `--recompute dir1,dir2` gộp **mọi** thư mục rồi ghi vào `dir1`, tức là thay bằng chứng của lần
+chạy `dir1` (80 mẫu) bằng bảng gộp 212 mẫu — mất `startedAt`/phạm vi mẫu của lần đo đó. Nay: nhiều dir **không** `--out`
+thì mỗi dir ghi bảng của **chính nó**; muốn bảng gộp thì phải nói rõ bằng `--out`.
+
+Cam kết chính xác (Q-13 — bản trước hứa "byte-identical" chung chung, sai): sau `--recompute`,
 
 - **toàn bộ số tính ra** (cells, paired, `promptTokenDelta`, `usageDbCheck`) trùng khớp từng số với bản đã commit;
-- `startedAt` **giữ nguyên** giá trị đã commit (lấy từ `summary.json` sẵn có, không lấy mẫu đầu như trước);
-- **riêng trường `source`** được phép khác — nó ghi *cách aggregate được tạo* (`live` vs `recompute từ \`…\``), tức
-  provenance của file, không phải số liệu. Vì vậy `git diff` sau `--recompute` chỉ được thấy đúng dòng `source` (và các số
-  nếu bạn vừa đổi cách tính); thấy dòng khác ⇒ mới là thay đổi phương pháp thật.
+- `startedAt` **và** `source` giữ nguyên giá trị đã commit — chúng mô tả **lần chạy sinh ra dữ liệu**, không phải ai
+  viết file aggregate (Q-15: hai thư mục post-hotfix từng bị lần recompute trung gian ghi đè);
+- ⇒ `summary.json` + `report.md` tái sinh **byte-identical**; `git status` phải trống sau khi chạy. Chỉ khi bạn vừa đổi
+  **cách tính** thì `git diff` mới có số khác — đó mới là thay đổi phương pháp thật.
 
 Dùng khi tranh luận một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì chạy lại bài đo.
 

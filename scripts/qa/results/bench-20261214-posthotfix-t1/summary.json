@@ -1,6 +1,6 @@
 {
-  "startedAt": "2026-12-14T13:59:37.371Z",
-  "source": "recompute từ `scripts/qa/results/bench-20261214-posthotfix-t1`",
+  "startedAt": "2026-12-14T13:59:07.823Z",
+  "source": "live",
   "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
   "samplesPerCell": 10,
   "warmupPerCell": 1,

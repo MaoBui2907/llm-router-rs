@@ -1,6 +1,6 @@
-# Bench rsrouter vs 9Router — 2026-12-14T08:08:28.375Z
+# Bench rsrouter vs 9Router — 2026-12-14T08:08:23.239Z
 
-Nguồn: **recompute từ `scripts/qa/results/bench-20261214`** · samples/cell: 10 (+1 vòng warm-up, mỗi vòng đủ 6 prompt) · percentile: linear interpolation, idx = (n-1)·p/100
+Nguồn: **live** · samples/cell: 10 (+1 vòng warm-up, mỗi vòng đủ 6 prompt) · percentile: linear interpolation, idx = (n-1)·p/100
 - `rsrouter` → `https://rsrouter.maobui.com/v1` (key từ `RSROUTER_API_KEY`)
 - `9router` → `https://router.maobui.com/v1` (key từ `NINEROUTER_API_KEY`)
 
