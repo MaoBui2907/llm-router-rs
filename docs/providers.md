@@ -456,6 +456,34 @@ nó đã chạm hạn mức). `403` được map riêng thành `unsupported` ("g
 `401`/timeout vẫn đi map chung.
 - Upstream chưa có adapter ⇒ `unsupported` (adapter `none`), không phải lỗi.
 
+**Thanh tiến trình (HYP-468).** Một metric có **mẫu số thật** thì mang thêm % đã dùng
+(`QuotaMetric`, lưu dạng số nguyên basis point `Option<u32>` — view model vẫn `Eq`, ngưỡng màu là
+so sánh số nguyên) và fragment vẽ `.progress` + `.progress-bar` cạnh con số, kèm
+`role="progressbar"`, `aria-valuemin="0"`, `aria-valuemax="100"`, `aria-valuenow` trong `0..=100`
+và `aria-label` là nhãn metric.
+
+| Nguồn % | Cách tính |
+| --- | --- |
+| `go-usage` | `percent` của từng meter, upstream công bố |
+| `key-usage` | `usage / limit` (fallback `spend_usd / limit_usd`), gắn vào metric `Đã dùng` |
+| `alpha-billing` | `windowLimits.{fiveHour,weekly}` → `used / cap` |
+| `balance` | không có — số dư là số tuyệt đối |
+
+- **Không bịa tỉ lệ.** Thiếu mẫu số (`cap` vắng, `limit` `null`, `limit`/`cap` = 0, % không hữu hạn
+  hoặc âm) ⇒ metric **không** có thanh, chỉ hiện chữ đúng như trước HYP-468. Nhãn gói, `free tier`,
+  "không giới hạn" cũng vậy.
+- **Màu** dùng đúng hai token Bootstrap đã dùng ở `keys/table.html`, không thêm CSS vào `theme.css`:
+  `bg-warning` từ **80 %** (`NEAR_LIMIT_PERCENT`), `bg-danger` từ **100 %**; dưới 80 % giữ màu mặc
+  định của `.progress-bar`.
+- **Kẹp độ rộng, không kẹp số.** Độ rộng thanh và `aria-valuenow` làm tròn xuống và kẹp `0..=100`;
+  con số upstream công bố (vd `137%`) vẫn hiện nguyên văn trong text — thanh không được giấu việc đã
+  vượt hạn mức.
+- **Không có JS thì vẫn đọc được.** Template không được mang `style=` (AC-1 của `ui-gate`), nên độ
+  rộng do `app.js` tô từ `data-quota-bar="<0..100>"` sau khi htmx swap fragment vào dialog; con số
+  luôn nằm ở text, thanh chỉ là phần thêm.
+- `data-quota-*` cũ (`provider`/`scope`/`status`/`metric`/`reset`/`evidence`/`keys`) giữ nguyên —
+  hợp đồng của `app.js` không đổi; hook mới duy nhất là `data-quota-bar`.
+
 **Bất biến an toàn.** Plaintext key chỉ là biến cục bộ của đúng một request và chỉ dùng làm
 `Authorization: Bearer`; không log, không cache, không vào view model. View model chỉ có
 nhãn/giá trị/thời điểm reset; key được gọi bằng label + 4 ký tự cuối. Thông báo lỗi chỉ chứa
@@ -470,8 +498,8 @@ trong `quota_adapter_for` (`src/admin/providers.rs`). Upstream cần nhiều cal
 báo thêm `follow_up()` (URL call kế tiếp, dựng từ body trước) và `parse_all()`; `fetch` chạy
 chuỗi trong một budget chung. Fragment **không** branch theo tên provider.
 
-**Ngoài phạm vi.** Ngưỡng cảnh báo, lịch sử quota, billing, và việc gọi upstream bằng
-management key / phiên đăng nhập.
+**Ngoài phạm vi.** Ngưỡng cảnh báo **cấu hình được** theo provider (thanh tiến trình chỉ dùng hằng
+chung 80 %/100 %), lịch sử quota, billing, và việc gọi upstream bằng management key / phiên đăng nhập.
 
 ## 7. Ánh xạ sang AC
 

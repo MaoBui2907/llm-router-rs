@@ -952,3 +952,156 @@ async fn the_dialog_never_anchors_on_a_class_the_quota_fragment_is_losing() {
         glue.body
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-468 — the quota dialog draws a bar only where a ratio exists
+// ---------------------------------------------------------------------------
+//
+// The adapters are `tests/provider_quota.rs`'s subject; what is pinned here is
+// what the **fragment** puts in front of the operator: a metric that has a
+// denominator carries a Bootstrap progress track with the accessibility
+// attributes and the clamped width, and a metric that has none (a balance, "không
+// giới hạn") keeps exactly the text-only rendering it had before this issue.
+
+/// A Go-plan provider: three meters, three published percentages. One of them is
+/// above 100 % (a real overspend) and one is in the warning band.
+#[tokio::test]
+async fn a_metric_with_a_ratio_renders_a_progress_bar_next_to_its_number() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.000Z"},
+                "weekly": {"status": "rate-limited", "percent": 120},
+                "monthly": {"status": "ok", "percent": 85}
+            }
+        })))
+        .mount(&upstream)
+        .await;
+
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/inference/go/openai/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    // One track per meter, and the accessible shape the AC asks for.
+    assert_eq!(
+        reply.body.matches("data-quota-bar=\"").count(),
+        3,
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        reply.body.matches("role=\"progressbar\"").count(),
+        3,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("aria-valuenow=\"30\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("aria-valuenow=\"85\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("aria-valuemin=\"0\"") && reply.body.contains("aria-valuemax=\"100\""),
+        "{}",
+        reply.body
+    );
+
+    // 120 % is real: the width is clamped to 100, the number is not.
+    assert!(
+        reply.body.contains("data-quota-bar=\"100\""),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("120%"), "{}", reply.body);
+    assert!(
+        !reply.body.contains("aria-valuenow=\"120\""),
+        "aria-valuenow không được vượt 100: {}",
+        reply.body
+    );
+
+    // Thresholds use the Bootstrap tokens the keys table already uses.
+    assert!(reply.body.contains("bg-danger"), "{}", reply.body);
+    assert!(reply.body.contains("bg-warning"), "{}", reply.body);
+    // The reset line survives next to the track.
+    assert!(reply.body.contains("data-quota-reset"), "{}", reply.body);
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+
+    // The width is painted by the shipped script: a template may not carry
+    // `style=` (AC-1), so the fragment publishes the number and app.js paints it.
+    let glue = browser.get("/static/app.js").await;
+    assert_eq!(glue.status, 200);
+    assert!(
+        glue.body.contains("[data-quota-bar]"),
+        "app.js phải tô độ rộng từ data-quota-bar: {}",
+        glue.body
+    );
+    assert!(
+        glue.body.contains(".style.width"),
+        "app.js phải đặt width cho thanh: {}",
+        glue.body
+    );
+}
+
+/// A balance has no denominator: no track anywhere in the block, and the numbers
+/// are still there — the bar is an addition, never a replacement.
+#[tokio::test]
+async fn a_metric_without_a_denominator_renders_no_bar_and_keeps_its_number() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "is_available": true,
+            "balance_infos": [{"currency": "CNY", "total_balance": "110.00"}]
+        })))
+        .mount(&upstream)
+        .await;
+
+    let id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            &format!("{}/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = browser.get(&format!("/providers/{id}/quota")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("data-quota-metric="),
+        "metric vẫn được render: {}",
+        reply.body
+    );
+    assert!(reply.body.contains("110"), "{}", reply.body);
+    assert!(
+        !reply.body.contains("data-quota-bar"),
+        "số dư tuyệt đối không có mẫu số nên không được có thanh: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("role=\"progressbar\""),
+        "không được bịa tỉ lệ: {}",
+        reply.body
+    );
+}
