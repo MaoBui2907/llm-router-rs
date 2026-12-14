@@ -98,6 +98,16 @@ impl<'a> Row<'a> {
         self
     }
 
+    /// A row the upstream gave a list price but no charge — OpenCode reports
+    /// `opencode.list_cost` without a `usage.cost` (HYP-461/HYP-470).
+    fn list_only(mut self, list: i64) -> Self {
+        self.upstream_cost = None;
+        self.upstream_list_cost = Some(list);
+        self.upstream_allowance = None;
+        self.upstream_source = Some("go");
+        self
+    }
+
     fn key_label(mut self, label: &'a str) -> Self {
         self.key_label = label;
         self
@@ -557,6 +567,76 @@ async fn dashboard_keeps_go_allowance_zero_apart_from_list_price_and_null() {
             "the cost chart legend names `{label}`: {cost_chart}"
         );
     }
+}
+
+/// HYP-470 AC-1, cases the CTO brief names explicitly: a row with **only**
+/// `opencode.list_cost` (no `usage.cost`), and a row whose alias has **no price**.
+///
+/// Both used to be indistinguishable on the dashboard, because the only number it
+/// had was `cost_micro_usd` — which is `0` in both cases for two unrelated
+/// reasons (upstream charged nothing vs. we have no price to charge).
+#[tokio::test]
+async fn dashboard_shows_the_list_price_and_a_priceless_alias_without_a_fake_zero() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go"))
+        .await;
+
+    // Row 1: upstream gave a list price but no charge.
+    insert(
+        pool,
+        Row::ok("list-only", NOW, key_id, "opencode-go")
+            .provider("opencode")
+            .cost(0)
+            .list_only(750_000),
+    )
+    .await;
+    // Row 2: alias has no price at all, so our own cost is 0 although tokens > 0.
+    insert(
+        pool,
+        Row::ok("priceless-alias", NOW, key_id, "moi-tao").cost(0),
+    )
+    .await;
+
+    let page = browser.get("/").await;
+    assert_eq!(page.status, 200, "dashboard renders: {}", page.body);
+    let body = &page.body;
+    let today = llm_router::maintenance::utc_day(NOW);
+
+    // The list price is real data and must survive on its own, with no charge
+    // beside it pretending to be 0.
+    let list = kpi_card(body, "upstream-list");
+    assert!(
+        list.contains("0.750000"),
+        "the list price is shown even with no usage.cost: {list}"
+    );
+    let upstream = kpi_card(body, "upstream-cost");
+    assert!(
+        upstream.contains('—'),
+        "no upstream charge was reported, so the amount is unknown — not 0: {upstream}"
+    );
+
+    // The internal cost really is 0 for a priceless alias — the card says why,
+    // so a reader does not go looking for a calculation bug.
+    let internal = kpi_card(body, "internal-cost");
+    assert!(
+        internal.contains("0.000000"),
+        "an alias without a price costs 0 by definition: {internal}"
+    );
+    assert!(
+        internal.contains("alias không cấu hình giá"),
+        "the card names the reason the zero is legitimate: {internal}"
+    );
+
+    let cells = day_row_cells(body, &today).expect("today has a row");
+    assert_eq!(cells[4], "—", "upstream cost: not reported");
+    assert_eq!(cells[5], "0.750000", "list price: reported");
+    assert_eq!(cells[6], "0.000000", "internal: no alias price");
+    assert_eq!(
+        cells[7], "go 1",
+        "the billing source is counted even without a charge"
+    );
 }
 
 /// HYP-470, the other half of AC-1: with no upstream report anywhere in the
