@@ -3738,6 +3738,7 @@ static BALANCE_ADAPTER: provider_quota::balance::Adapter = provider_quota::balan
 static KEY_USAGE_ADAPTER: provider_quota::key_usage::Adapter = provider_quota::key_usage::Adapter;
 static ALPHA_BILLING_ADAPTER: provider_quota::alpha_billing::Adapter =
     provider_quota::alpha_billing::Adapter;
+static GO_USAGE_ADAPTER: provider_quota::go_usage::Adapter = provider_quota::go_usage::Adapter;
 
 /// Shown when no adapter knows this upstream. A provider without a quota adapter
 /// is a normal state, not an error: the fragment says so instead of rendering an
@@ -3757,6 +3758,7 @@ pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter>
             "deepseek" => return Some(&BALANCE_ADAPTER),
             "openrouter" => return Some(&KEY_USAGE_ADAPTER),
             "commandcode" => return Some(&ALPHA_BILLING_ADAPTER),
+            "opencode-go" => return Some(&GO_USAGE_ADAPTER),
             _ => {}
         }
     }
@@ -3773,6 +3775,9 @@ pub fn quota_adapter_for(row: &ProviderRow) -> Option<&'static dyn QuotaAdapter>
         }
         Some(host) if host == "api.commandcode.ai" || host.ends_with(".commandcode.ai") => {
             Some(&ALPHA_BILLING_ADAPTER)
+        }
+        Some(host) if host == "opencode.ai" || host.ends_with(".opencode.ai") => {
+            Some(&GO_USAGE_ADAPTER)
         }
         _ => None,
     }
@@ -4816,6 +4821,34 @@ mod tests {
             ))
             .map(|adapter| adapter.id()),
             Some("alpha-billing")
+        );
+        // HYP-463: the Go plan row, by preset and by host.
+        assert_eq!(
+            quota_adapter_for(&quota_row(
+                "opencode-go",
+                "https://opencode.ai/inference/go/openai/v1",
+                Some("opencode-go")
+            ))
+            .map(|adapter| adapter.id()),
+            Some("go-usage")
+        );
+        assert_eq!(
+            quota_adapter_for(&quota_row(
+                "my-go",
+                "https://opencode.ai/inference/go/openai/v1",
+                None
+            ))
+            .map(|adapter| adapter.id()),
+            Some("go-usage")
+        );
+        assert_eq!(
+            quota_adapter_for(&quota_row(
+                "go-teams-key",
+                "https://team.opencode.ai/inference/go/openai/v1",
+                None
+            ))
+            .map(|adapter| adapter.id()),
+            Some("go-usage")
         );
         assert!(quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none());
     }

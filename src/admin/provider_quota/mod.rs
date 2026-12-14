@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 pub mod alpha_billing;
 pub mod balance;
+pub mod go_usage;
 pub mod key_usage;
 
 /// Trần thời gian cho **một** call đọc quota. Ngắn hơn hẳn budget upstream của
@@ -132,6 +133,16 @@ pub trait QuotaAdapter: Send + Sync {
             Some(body) => self.parse(body),
             None => Err("Upstream không trả body nào.".to_string()),
         }
+    }
+
+    /// Map một mã **từ chối** của upstream sang trạng thái hiển thị riêng của
+    /// adapter. `None` = dùng map chung [`describe_status`].
+    ///
+    /// Cần hook này khi một mã có nghĩa riêng với upstream đó (vd `403` = key
+    /// không thuộc gói ⇒ `unsupported`, không phải lỗi đọc số). Upstream không có
+    /// quy ước riêng thì không khai báo gì — map chung vẫn đúng.
+    fn refusal_outcome(&self, _status: u16) -> Option<QuotaOutcome> {
+        None
     }
 
     /// `false` khi upstream chỉ cho đọc quota bằng phiên đăng nhập tương tác —
@@ -318,7 +329,12 @@ async fn read_chain(
                         status = status.as_u16(),
                         "quota read refused by upstream"
                     );
-                    return QuotaOutcome::Failed(describe_status(status.as_u16()));
+                    // A status the adapter gives its own meaning (vd "key không
+                    // thuộc gói") wins over the generic mapping.
+                    return match adapter.refusal_outcome(status.as_u16()) {
+                        Some(outcome) => outcome,
+                        None => QuotaOutcome::Failed(describe_status(status.as_u16())),
+                    };
                 }
                 match response.json::<serde_json::Value>().await {
                     Ok(body) => body,
