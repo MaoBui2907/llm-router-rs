@@ -651,16 +651,12 @@ async fn append_target(
     let mut attempt = 0;
     loop {
         attempt += 1;
-        // A dedicated pooled connection, because the transaction has to be spelled
-        // out by hand: sqlx has no `BEGIN IMMEDIATE` transaction helper.
-        let mut conn = state.pool.acquire().await?;
-        if let Err(err) = sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
-            if is_busy(&err) && attempt < APPEND_ATTEMPTS {
-                tracing::debug!(alias_id, attempt, "append target: database stayed locked");
-                continue;
-            }
-            return Err(err);
-        }
+        // `db::begin_immediate` owns the retry while the lock is held elsewhere
+        // and closes the connection if the transaction cannot be closed.
+        let mut conn = match crate::db::begin_immediate(&state.pool).await {
+            Ok(conn) => conn,
+            Err(err) => return Err(err),
+        };
 
         let inserted = sqlx::query(
             "INSERT INTO model_alias_target \
@@ -688,7 +684,7 @@ async fn append_target(
             Ok(result) => result,
             Err(err) => {
                 let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                if is_busy(&err) && attempt < APPEND_ATTEMPTS {
+                if crate::db::is_busy(&err) && attempt < APPEND_ATTEMPTS {
                     tracing::debug!(alias_id, attempt, "append target lost a contention race");
                     continue;
                 }
@@ -696,23 +692,11 @@ async fn append_target(
             }
         };
 
-        match sqlx::query("COMMIT").execute(&mut *conn).await {
+        match crate::db::commit(conn).await {
             Ok(_) => return Ok(result),
-            Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(err);
-            }
+            Err(err) => return Err(err),
         }
     }
-}
-
-/// `SQLITE_BUSY` / `SQLITE_LOCKED` (and their extended codes): another writer
-/// held the lock, so the transaction must be re-run. A unique violation is not
-/// busy and must never be retried.
-fn is_busy(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .and_then(|db| db.code())
-        .is_some_and(|code| matches!(&*code, "5" | "6"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2064,8 +2048,7 @@ async fn move_target(
     desired.swap(index, destination as usize);
 
     let now = now_ms();
-    let mut conn = state.pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
     // Write the whole sequence back as `0, 10, 20…`, so the stored order is exactly
     // the order just computed — no tie can survive and no tie can be created.
@@ -2114,8 +2097,7 @@ async fn move_target(
         ));
     }
 
-    if let Err(err) = sqlx::query("COMMIT").execute(&mut *conn).await {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+    if let Err(err) = crate::db::commit(conn).await {
         return Err(err.into());
     }
 

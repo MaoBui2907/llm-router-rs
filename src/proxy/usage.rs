@@ -276,18 +276,13 @@ async fn write_batch(pool: &SqlitePool, rows: &[UsageRecord]) {
         return;
     }
 
-    let mut conn = match pool.acquire().await {
+    let mut conn = match crate::db::begin_immediate(pool).await {
         Ok(conn) => conn,
         Err(error) => {
-            tracing::error!(rows = rows.len(), error = %error, "cannot acquire a connection for the usage batch");
+            tracing::error!(rows = rows.len(), error = %error, "cannot start the usage batch transaction");
             return;
         }
     };
-
-    if let Err(error) = sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
-        tracing::error!(error = %error, "cannot start the usage batch transaction");
-        return;
-    }
 
     let mut written = 0usize;
     for row in rows {
@@ -303,12 +298,12 @@ async fn write_batch(pool: &SqlitePool, rows: &[UsageRecord]) {
         }
     }
 
-    match sqlx::query("COMMIT").execute(&mut *conn).await {
+    // `begin_immediate` retried while the write lock was held elsewhere, and a
+    // connection whose transaction cannot be closed is closed instead of pooled
+    // (`HYP-473`), so a lost lock can only cost this batch — not the next request.
+    match crate::db::commit(conn).await {
         Ok(_) => tracing::debug!(rows = written, "usage batch committed"),
-        Err(error) => {
-            tracing::error!(error = %error, "cannot commit the usage batch");
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-        }
+        Err(error) => tracing::error!(error = %error, "cannot commit the usage batch"),
     }
 }
 
