@@ -4,7 +4,11 @@
  * Ở đây chỉ có: nhận diện verdict trong comment, sắp thứ tự theo thời gian, và
  * quyết định allow/block. Mọi thứ chạm vào `multica` CLI nằm ở entry script, để
  * test đơn vị không cần fake CLI và test tích hợp chỉ phải giả lập một chỗ.
+ *
+ * Cổng CI (đọc `statusCheckRollup` của PR) ở `./issue-ci.mjs` (HYP-465): verdict
+ * PASS chưa đủ để ghi `done`, head còn phải là head của một PR xanh.
  */
+import { parseHeadSha } from './issue-ci.mjs';
 
 /** Reviewer hợp lệ cho verdict `## Duyệt CTO — PASS/FAIL`. */
 export const REVIEWERS = Object.freeze({
@@ -44,6 +48,7 @@ const VERDICT_LINE =
  * @property {string} commentId
  * @property {string} createdAt   RFC3339, nguyên văn từ API
  * @property {string} label       heading đã khớp, để log đúng cái đã đọc
+ * @property {string|null} headSha  `Head SHA:` trong cùng comment, null khi verdict không ghi
  * @property {number} index       vị trí comment trong response (tie-break)
  */
 
@@ -72,6 +77,9 @@ export function parseVerdicts(comments) {
         commentId: String(comment.id ?? ''),
         createdAt: String(comment.created_at ?? ''),
         label: line.trim(),
+        // Head mà verdict này duyệt. Cổng CI so `headRefOid` của PR với nó
+        // (HYP-465): verdict PASS trên head A không mở cổng cho head B.
+        headSha: parseHeadSha(content),
         index,
       });
       // Một comment chỉ mang một verdict: dòng đầu tiên là dòng của nó.
