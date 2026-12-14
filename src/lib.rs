@@ -40,7 +40,8 @@
 //! frame with `Body::from_stream` (byte-identical, no buffering), measures
 //! `ttft_ms`, tees the stream read-only to pick up the `usage` block and settles
 //! the quota + `usage_log` row when the stream ends, when the upstream breaks or
-//! when the client hangs up (`outcome='client_closed'`).
+//! when the client hangs up mid-stream (`outcome='client_closed'`; a client that
+//! closes after the final `data: [DONE]` frame is a finished stream → `ok`).
 //!
 //! T6 (HYP-310) closes the operator loop: `admin::dashboard` (the 14-day rollup
 //! from `v_usage_daily`), `admin::usage` (`/usage` with filters and a streamed CSV

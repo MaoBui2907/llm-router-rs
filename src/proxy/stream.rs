@@ -25,8 +25,16 @@
 //! * `UpstreamFailed` — a transport error mid-stream → `outcome='upstream_error'`,
 //!   and the client connection is cut (an error frame ends the body) so a partial
 //!   answer is never presented as a complete one.
-//! * `ClientClosed` — the body was dropped before the stream ended (the client
-//!   hung up) → `outcome='client_closed'` (`docs/spec.md §7.3`).
+//! * `ClientClosed` — the body was dropped **before** the terminal `data: [DONE]`
+//!   frame was forwarded (the client hung up mid-answer) →
+//!   `outcome='client_closed'` (`docs/spec.md §7.3`).
+//!
+//! A client that reads the whole answer and only then closes the connection is
+//! *not* an interrupted request: many clients hang up right after the final frame
+//! instead of waiting for the upstream to close the socket. The tee therefore
+//! remembers the sentinel ([`SseUsageTee::saw_done`]); a drop after it counts as
+//! `Completed` → `outcome='ok'`, and `client_closed` is left meaning a stream that
+//! really was cut in the middle.
 //!
 //! A `usage` block already parsed before the ending is kept in every one of those
 //! cases: the router charges what it saw, and only reports
@@ -71,6 +79,10 @@ pub struct SseUsageTee {
     /// `usage` event that carries only token counters is not evidence that an
     /// earlier event's cost was wrong.
     billing: UpstreamBilling,
+    /// Set once the terminal `data: [DONE]` frame went by (HYP-469). A body that is
+    /// dropped after it is a finished answer whose client simply hung up early, not
+    /// an interrupted stream.
+    done: bool,
 }
 
 impl SseUsageTee {
@@ -96,6 +108,14 @@ impl SseUsageTee {
         &self.billing
     }
 
+    /// Whether the terminal `data: [DONE]` frame has already been forwarded.
+    ///
+    /// The unterminated line buffer is checked too: a provider that ends its stream
+    /// with `data: [DONE]` and no trailing newline has still finished the answer.
+    pub fn saw_done(&self) -> bool {
+        self.done || is_done_sentinel(&self.line)
+    }
+
     fn push_segment(&mut self, segment: &[u8]) {
         if self.skipping || segment.is_empty() {
             return;
@@ -116,20 +136,32 @@ impl SseUsageTee {
         }
         // `usage` and `line` are separate fields, so this borrows two disjoint
         // halves of `self` — no clone of the line buffer.
+        if is_done_sentinel(&self.line) {
+            self.done = true;
+        }
         parse_line(&mut self.usage, &mut self.billing, &self.line);
         self.line.clear();
     }
 }
 
+/// True when `line` is the terminal SSE frame, `data: [DONE]` (LF or CRLF, any
+/// spacing after `data:`).
+fn is_done_sentinel(line: &[u8]) -> bool {
+    let Some(payload) = line.strip_prefix(b"data:") else {
+        return false;
+    };
+    trim_end(trim_start(payload)) == b"[DONE]"
+}
+
 /// Interpret one SSE line. Only `data: {json}` can carry usage.
 fn parse_line(usage: &mut Option<TokenUsage>, billing: &mut UpstreamBilling, line: &[u8]) {
+    if is_done_sentinel(line) {
+        return;
+    }
     let Some(payload) = line.strip_prefix(b"data:") else {
         return;
     };
     let payload = trim_start(payload);
-    if payload == b"[DONE]" {
-        return;
-    }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
         return;
     };
@@ -147,6 +179,17 @@ fn parse_line(usage: &mut Option<TokenUsage>, billing: &mut UpstreamBilling, lin
 fn trim_start(mut bytes: &[u8]) -> &[u8] {
     while let [first, rest @ ..] = bytes {
         if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn trim_end(mut bytes: &[u8]) -> &[u8] {
+    while let [rest @ .., last] = bytes {
+        if last.is_ascii_whitespace() {
             bytes = rest;
         } else {
             break;
@@ -292,6 +335,20 @@ impl Drop for SsePassThrough {
             return;
         }
         let (ttft_ms, usage, billing) = self.snapshot();
+        if self.tee.saw_done() {
+            // HYP-469: the client already received the terminal `data: [DONE]` frame,
+            // so the answer is complete — it hung up on the bytes after it (some
+            // clients close as soon as they see the sentinel) rather than cutting a
+            // stream in the middle. Recording that as `client_closed` turned normal
+            // traffic into a warning badge and hid the real interruptions.
+            self.send(StreamEnd::Completed {
+                ttft_ms,
+                usage,
+                billing,
+            });
+            tracing::debug!("client closed after the final SSE frame; stream counted as complete");
+            return;
+        }
         self.send(StreamEnd::ClientClosed {
             ttft_ms,
             usage,
@@ -487,5 +544,45 @@ mod tests {
         tee.feed(b"data: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\n");
         let usage = tee.usage().expect("tee resumes after a skipped line");
         assert_eq!((usage.prompt, usage.completion), (2, 3));
+    }
+
+    // HYP-469 — the tee must be able to tell "the answer finished and the client
+    // closed on its own" from "the client cut the stream in the middle".
+
+    #[test]
+    fn the_done_sentinel_is_recognised_across_frames_and_line_endings() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+        assert!(!tee.saw_done(), "content alone must not end the stream");
+        // The sentinel split in the middle of the token, LF-terminated.
+        tee.feed(b"data: [DO");
+        assert!(!tee.saw_done(), "a partial sentinel is not the sentinel");
+        tee.feed(b"NE]\n\n");
+        assert!(tee.saw_done(), "the sentinel was forwarded");
+
+        let mut crlf = SseUsageTee::default();
+        crlf.feed(b"data: [DONE]\r\n\r\n");
+        assert!(crlf.saw_done(), "CRLF sentinels count too");
+    }
+
+    #[test]
+    fn an_unterminated_sentinel_still_counts_as_the_end() {
+        // Some providers close the stream with the sentinel and no trailing newline;
+        // the line stays buffered instead of being ended.
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: [DONE]");
+        assert!(tee.saw_done(), "an unterminated sentinel ends the answer");
+    }
+
+    #[test]
+    fn a_lookalike_line_is_not_the_sentinel() {
+        let mut tee = SseUsageTee::default();
+        tee.feed(b"data: [DONE] trailing\n\n");
+        tee.feed(b": data: [DONE]\n\n");
+        tee.feed(b"data: {\"choices\":[]}\n\n");
+        assert!(
+            !tee.saw_done(),
+            "only the exact terminal frame ends the stream"
+        );
     }
 }
