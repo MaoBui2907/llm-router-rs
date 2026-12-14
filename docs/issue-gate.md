@@ -10,8 +10,7 @@ khi verdict gần nhất là FAIL (HYP-139, HYP-145).
 Đây là luật của cổng, không phải điều cần nhớ (HYP-465):
 
 > Muốn ghi `done`, **cả hai** phải đúng: (1) verdict gần nhất là PASS của
-> reviewer, và (2) PR có head đúng `Head SHA:` mà verdict ghi đang **xanh** và
-> **merge được**.
+> reviewer, và (2) PR có head đúng `Head SHA:` mà verdict ghi đang **xanh**.
 
 Lý do có điều kiện thứ hai: HYP-464 / PR #59 được gate ghi `done` lúc 00:34:55
 trong khi job `fmt + clippy + test` còn đang chạy, và job đó chết lúc 00:35:56
@@ -37,17 +36,19 @@ khi link PR không nằm trong comment. Chặn khi:
 | PR không có check nào trên head đó | `NO_CHECKS` | chưa ai kiểm head này, không phải "xanh" |
 | Không có PR nào được nêu trong comment | `NO_PR_LINK` | không có gì để đọc CI; dán link PR, `--pr`, hoặc `--no-ci` |
 | Các PR đã kiểm không có head đúng `Head SHA:` | `NO_PR` | verdict duyệt một head không có bằng chứng CI (stderr in cả head của từng PR đã kiểm) |
-| Không xác định được head (không có `Head SHA:` ở đâu) | `NO_HEAD` | không có gì để đối chiếu |
+| Không xác định được head: verdict không ghi `Head SHA:` | `NO_HEAD` | verdict chưa từng ghim head nó duyệt — không có gì để đối chiếu, và cổng **không** mượn head của comment khác |
 
 `mergeStateStatus` **được in ra nhưng không chặn** (quyết định của CTO trong plan
 HYP-465): để nó chặn thì cổng phụ thuộc thời điểm merge queue (`BEHIND`,
 `BLOCKED` đổi liên tục), trong khi điều kiện nghiệm thu chỉ nói CI + head khớp.
 Đừng "sửa" thành chặn khi chưa có quyết định mới.
 
-`Head SHA:` lấy từ **chính comment verdict** (head được duyệt); verdict cũ không
-ghi head thì rơi về `Head SHA:` của comment mới nhất có ghi (bàn giao), và cổng
-in rõ `Head SHA lấy từ comment <id>` để chỗ đó siết lại được. Head so theo tiền
-tố, nên `Head SHA: 0f51ce0` khớp `headRefOid` đầy đủ.
+`Head SHA:` lấy từ **duy nhất chính comment verdict** (đó là head được duyệt).
+Không có fallback sang comment bàn giao: verdict không ghi head thì cổng trả
+`NO_HEAD` và từ chối (D1 của vòng review HYP-465). Mượn head của comment do người
+khác viết rồi ghi `done` chính là hình dạng HYP-464 lùi một tầng — một PASS được
+áp lên head mà nó chưa từng nêu. Head so theo tiền tố, nên `Head SHA: 0f51ce0`
+khớp `headRefOid` đầy đủ.
 
 Cổng CI **chỉ áp cho status cần verdict**: `done`, và mọi status khi có
 `--require-verdict`. `in_review` (bàn giao, chưa ai review) và `in_progress`
@@ -139,7 +140,7 @@ sau, nên lấy "verdict cuối của danh sách" sẽ trỏ nhầm vào chính 
 node --test scripts/issue-gate.test.mjs
 ```
 
-67 case, không cần mạng và không gọi `multica`/`gh` thật: cả hai CLI được thay
+69 case, không cần mạng và không gọi `multica`/`gh` thật: cả hai CLI được thay
 bằng shim bash trên `PATH` ghi lại argv + trả fixture JSON (shim `gh` trả fixture
 theo từng số PR). Bất biến quan trọng nhất mà test khoá: **khi bị chặn thì
 `issue status` không được gọi một lần nào**, và khi platform từ chối thì chỉ có
@@ -150,7 +151,10 @@ Ca hồi quy của HYP-465 dựng lại đúng sự cố HYP-464: verdict PASS c
 `exit 1` và không ghi `done`. Các ca cạnh đó: check `IN_PROGRESS`, rollup rỗng,
 PR head lệch verdict (stderr in cả hai SHA), không có link PR
 (`NO_PR_LINK`), `--pr` chỉ đúng PR, giới hạn 5 PR, `mergeStateStatus: DIRTY` chỉ
-báo không chặn, `--no-ci`, `in_review` khi CI đỏ (phải qua), `--require-verdict`
-áp CI cho status khác, `Head SHA` ngắn, và ba dạng lỗi `gh` (exit ≠ 0 ⇒ `exit 1`,
-JSON hỏng ⇒ `exit 2`). CI chạy job `issue-gate` trong
+báo không chặn, `--no-ci` (kể cả `--no-ci` + verdict FAIL: vẫn `exit 1` —
+`--no-ci` không làm yếu luật verdict), `in_review` và `in_progress` khi CI đỏ
+(phải qua, không gọi `gh`), verdict PASS **không** ghi `Head SHA:` ⇒ `NO_HEAD`
+(`exit 1`, không ghi, không gọi `gh` — đây là D1 của vòng review đầu),
+`--require-verdict` áp CI cho status khác, `Head SHA` ngắn, và ba dạng lỗi `gh`
+(exit ≠ 0 ⇒ `exit 1`, JSON hỏng ⇒ `exit 2`). CI chạy job `issue-gate` trong
 `.github/workflows/ci.yml`.

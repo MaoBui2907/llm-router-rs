@@ -51,9 +51,6 @@ const PASS_SET = new Set(PASS_STATES);
  */
 const HEAD_SHA_RE = /head[ \t]+sha[ \t*_`]*(?:[:：][ \t*_`]*)?([0-9a-f]{7,40})(?![0-9a-f])/iu;
 
-/** Comment bắt đầu bằng verdict thì `Head SHA:` của nó là head verdict duyệt. */
-const VERDICT_HEADING_RE = /^ {0,3}#{1,6}[ \t]*\*{0,2}[ \t]*(?:Duyệt[ \t]+)?(?:CTO|QA)[ \t]*\*{0,2}[ \t]*[—–-][ \t]*\*{0,2}[ \t]*(?:PASS|FAIL)/iu;
-
 /**
  * Link PR trong comment — nguồn **duy nhất** để cổng biết phải đọc PR nào.
  *
@@ -78,44 +75,21 @@ export function parseHeadSha(content) {
 }
 
 /**
- * Head mà verdict đang dựa vào.
+ * Head mà verdict đang dựa vào — **chỉ** `Head SHA:` trong chính comment verdict.
  *
- * Ưu tiên `Head SHA:` trong chính comment verdict (đó là head được duyệt). Khi
- * verdict không ghi head — dạng verdict cũ, trước HYP-422 — lấy `Head SHA:` của
- * comment **mới nhất** có ghi, vốn là comment bàn giao của head đang xét. Nguồn
- * được trả về để entry script in ra: người đọc phải biết cổng đang so với head
- * nào, và khi nó rơi về fallback thì đó là chỗ cần siết lại cách viết verdict.
+ * Không có fallback sang comment bàn giao. Fallback đó (một nhánh riêng, `source:
+ * 'comment'`) đã bị QA bác ở HYP-465 (defect D1): nó cho một verdict **không ghim
+ * head** mượn head của comment do người khác viết rồi ghi `done` — đúng hình
+ * dạng HYP-464 lùi một tầng, "PASS trên một head mà verdict chưa từng nêu".
+ * Verdict không ghi `Head SHA:` nghĩa là nó không duyệt head nào cả; cổng phải
+ * trả `NO_HEAD` và từ chối, không đoán hộ.
  *
- * @param {Array<Record<string, unknown>>} comments
  * @param {{commentId?: string, headSha?: string|null}|null} verdict
- * @returns {{sha: string|null, source: 'verdict'|'comment'|'none', commentId: string|null}}
+ * @returns {{sha: string|null, source: 'verdict'|'none', commentId: string|null}}
  */
-export function resolveHeadSha(comments, verdict) {
-  const list = Array.isArray(comments) ? comments.filter(Boolean) : [];
+export function resolveHeadSha(verdict) {
   if (verdict?.headSha) {
     return { sha: String(verdict.headSha).toLowerCase(), source: 'verdict', commentId: verdict.commentId ?? null };
-  }
-
-  // Fallback: comment mới nhất có `Head SHA:`, không phải comment verdict (một
-  // verdict *khác* head sẽ làm cổng so sai head).
-  const ordered = list
-    .map((comment, index) => ({
-      comment,
-      index,
-      at: Date.parse(String(comment.created_at ?? '')),
-    }))
-    .sort((a, b) => {
-      const at = Number.isNaN(a.at) ? 0 : a.at;
-      const bt = Number.isNaN(b.at) ? 0 : b.at;
-      if (at !== bt) return bt - at;
-      return b.index - a.index;
-    });
-
-  for (const { comment } of ordered) {
-    const content = typeof comment.content === 'string' ? comment.content : '';
-    if (VERDICT_HEADING_RE.test(content.split(/\r?\n/, 1)[0] ?? '')) continue;
-    const sha = parseHeadSha(content);
-    if (sha) return { sha, source: 'comment', commentId: String(comment.id ?? '') || null };
   }
   return { sha: null, source: 'none', commentId: null };
 }
@@ -341,7 +315,7 @@ export function decideCi(options = {}) {
       code: 'NO_HEAD',
       reason:
         options.headError ||
-        'không xác định được head để kiểm CI: verdict và comment bàn giao đều không ghi `Head SHA:` — thêm dòng đó, hoặc dùng --no-ci nếu repo không có CI',
+        'verdict không ghi `Head SHA:` nên không có head nào được duyệt để đối chiếu CI — verdict phải ghi `Head SHA:` của head đã review (HYP-422), hoặc dùng --no-ci nếu repo không có CI',
       pr: null,
       head,
       checks: empty,

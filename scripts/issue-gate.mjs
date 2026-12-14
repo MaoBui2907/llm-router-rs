@@ -144,7 +144,8 @@ function runMultica(argv) {
 }
 
 /** @param {string} raw */
-function parseCommentsJson(raw) {  const text = raw.trim();
+function parseCommentsJson(raw) {
+  const text = raw.trim();
   if (!text) return [];
   let parsed;
   try {
@@ -279,12 +280,10 @@ function main() {
   // `in_progress` (gửi trả để sửa) phải ghi được kể cả khi CI đỏ — đó chính là
   // hai đường dùng để *đi tới* một head xanh.
   if (requireVerdict) {
-    const head = resolveHeadSha(comments, decision.latest);
-    if (head.sha && head.source === 'comment') {
-      process.stderr.write(
-        `issue-gate: cảnh báo: verdict không ghi \`Head SHA:\` — đang so CI trên head của comment ${head.commentId ?? '?'} (verdict nên ghi head, HYP-422)\n`,
-      );
-    }
+    // Head **chỉ** lấy từ chính comment verdict: verdict không ghi `Head SHA:`
+    // thì nó không duyệt head nào, và cổng trả `NO_HEAD` — không mượn head của
+    // comment bàn giao (defect D1, QA FAIL vòng 1; xem scripts/lib/issue-ci.mjs).
+    const head = resolveHeadSha(decision.latest);
     /* @type {ReturnType<typeof decideCi>} */
     let ci;
     if (noCi) {
@@ -323,7 +322,6 @@ function main() {
     } else {
       process.stdout.write(
         `CI→${ci.code} — head ${ci.head.sha ?? '(không xác định)'}` +
-          `${ci.head.source === 'comment' ? ` (Head SHA lấy từ comment ${ci.head.commentId}, verdict không ghi)` : ''}` +
           `${ci.pr ? ` — PR #${ci.pr.number} (${ci.pr.url ?? ''})` : ''}\n`,
       );
       if (ci.checks.total > 0) {

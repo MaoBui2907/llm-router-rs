@@ -761,28 +761,25 @@ test('decideCi: DIRTY không chặn, chỉ được báo trong note', () => {
   assert.match(decision.note, /mergeStateStatus: DIRTY — chỉ báo, không chặn/);
 });
 
-test('resolveHeadSha: verdict ghi head thì dùng verdict, không thì rơi về comment mới nhất', () => {
+test('resolveHeadSha: chỉ dùng `Head SHA:` của chính verdict, KHÔNG rơi về comment bàn giao (D1)', () => {
   const comments = [
     comment(`## Bàn giao\n\n**Head SHA: \`${HEAD}\`**`, ENGINEER, '2026-12-04T08:00:00+07:00', 'handoff'),
     comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00', 'cto'),
   ];
   const verdict = decide(comments).latest;
-  const resolved = resolveHeadSha(comments, verdict);
-  assert.equal(resolved.sha, HEAD);
-  assert.equal(resolved.source, 'comment');
-  assert.equal(resolved.commentId, 'handoff');
+  // Verdict không ghi head ⇒ không có head. Trước vòng sửa D1 chỗ này trả về
+  // head của comment handoff (`source: 'comment'`), tức verdict mượn head.
+  assert.deepEqual(resolveHeadSha(verdict), { sha: null, source: 'none', commentId: null });
 
-  const pinned = resolveHeadSha(
-    [comment(`## Duyệt CTO — PASS\n\nHead SHA: ${'a'.repeat(40)}`, CTO, '2026-12-04T09:00:00+07:00', 'cto')],
-    { commentId: 'cto', headSha: 'a'.repeat(40) },
-  );
-  assert.equal(pinned.source, 'verdict');
-
-  assert.deepEqual(resolveHeadSha([comment('## Bàn giao — không head', ENGINEER, '2026-12-04T08:00:00+07:00')], null), {
-    sha: null,
-    source: 'none',
-    commentId: null,
+  const pinned = resolveHeadSha({
+    commentId: 'cto',
+    headSha: 'a'.repeat(40),
   });
+  assert.equal(pinned.sha, 'a'.repeat(40));
+  assert.equal(pinned.source, 'verdict');
+  assert.equal(pinned.commentId, 'cto');
+
+  assert.deepEqual(resolveHeadSha(null), { sha: null, source: 'none', commentId: null });
 });
 
 // --------------------------------------------- CI gate, through the CLI (HYP-465)
@@ -907,6 +904,18 @@ test('`--no-ci` bỏ qua CI (repo không có CI/PR), in cảnh báo, không gọ
   assert.match(run.stderr, /cảnh báo: --no-ci/);
 });
 
+test('`--no-ci` KHÔNG làm yếu luật verdict: verdict FAIL + --no-ci vẫn exit 1, không ghi (D2)', () => {
+  const run = runGate({
+    comments: FAIL_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['done', '--issue', ISSUE, '--no-ci'],
+  });
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /FAIL→block/);
+  assert.equal(run.ghCalls.length, 0, '--no-ci không được đọc PR');
+});
+
 test('`in_review` không cần CI: CI đỏ vẫn bàn giao được, và không gọi gh', () => {
   const run = runGate({
     comments: PASS_FIXTURE,
@@ -916,6 +925,19 @@ test('`in_review` không cần CI: CI đỏ vẫn bàn giao được, và không
   assert.equal(run.code, 0, run.stderr);
   assert.equal(run.statusCalls.length, 1);
   assert.equal(run.ghCalls.length, 0);
+  assert.match(run.stdout, /CI→SKIPPED/);
+});
+
+test('`in_progress` (gửi trả để sửa) không cần CI và không gọi gh (D3)', () => {
+  const run = runGate({
+    comments: FAIL_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['in_progress', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 1);
+  assert.equal(run.statusCalls[0], `issue status ${ISSUE} in_progress --output json`);
+  assert.equal(run.ghCalls.length, 0, 'in_progress không được gọi gh');
   assert.match(run.stdout, /CI→SKIPPED/);
 });
 
@@ -942,7 +964,10 @@ test('`Head SHA` ngắn trong verdict vẫn khớp headRefOid đầy đủ', () 
   assert.match(run.stdout, /CI→GREEN/);
 });
 
-test('verdict cũ không ghi Head SHA ⇒ rơi về comment bàn giao, in rõ nguồn', () => {
+test('D1 (QA FAIL vòng 1): verdict PASS không ghi Head SHA ⇒ NO_HEAD, exit 1, không ghi, không gọi gh', () => {
+  // Đúng ca D1: verdict PASS hợp lệ, comment bàn giao có head + link PR, PR đó
+  // xanh và head khớp — nhưng verdict KHÔNG ghim head. Trước vòng sửa, cổng mượn
+  // head của comment bàn giao rồi ghi `done` (exit 0). Giờ phải từ chối.
   const run = runGate({
     comments: [
       comment(
@@ -955,9 +980,13 @@ test('verdict cũ không ghi Head SHA ⇒ rơi về comment bàn giao, in rõ ng
     ],
     args: ['done', '--issue', ISSUE],
   });
-  assert.equal(run.code, 0, run.stderr);
-  assert.match(run.stdout, /Head SHA lấy từ comment handoff/);
-  assert.match(run.stderr, /cảnh báo: verdict không ghi/);
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.statusCalls.length, 0, `đã ghi trạng thái: ${run.statusCalls.join(' | ')}`);
+  assert.equal(run.ghCalls.length, 0, `không được gọi gh: ${run.ghCalls.join(' | ')}`);
+  assert.match(run.stdout, /CI→NO_HEAD/);
+  assert.match(run.stderr, /Head SHA/);
+  assert.match(run.stderr, /--no-ci/);
+  assert.doesNotMatch(run.stdout, /Head SHA lấy từ comment/, 'không còn fallback để in nguồn');
 });
 
 test('không có Head SHA ở đâu ⇒ exit 1, chỉ đúng cách sửa', () => {
