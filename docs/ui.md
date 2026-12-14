@@ -744,13 +744,21 @@ HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp t
   mình vừa thao tác. Vì vậy form key mang thêm `<input type="hidden" name="back"
   value="{slug}">`.
 - Fragment trả về **chỉ là thân hộp thoại**, không có `<html>`: header
-  (`.dialog-card-head` với tên + nút đóng `.dialog-close`), rồi 2 cột
-  (`.dialog-grid`, 1 cột ≤1024px) chia "Kết nối" và "Key upstream".
-- Preset chưa cấu hình: banner + `dl` giá trị mặc định + form
-  `POST /providers/preset/{slug}/enable` ngay trong hộp thoại.
-- Preset đã cấu hình: base URL, `auth_kind`, tên header phụ, alias đang bật, nút
-  Test, và **pool key đầy đủ** — hộp thoại `{% include "providers/keys.html" %}`
-  nên thêm/sửa/tắt/xoá/di chuyển key đều làm được tại chỗ.
+  (`.modal-header` với tên + slug + badge bật/tắt, nút đóng `.btn-close`), rồi
+  **một cột**: pool key đầy đủ + strategy + form thêm key. Không còn cột "Kết nối"
+  (HYP-462).
+- HYP-462 — **hộp thoại chỉ nói về key và strategy**: không base URL/URL, không
+  `auth_kind`, tên header phụ, số alias, số key — kể cả dạng badge, subtitle hay
+  `hidden input`. Địa chỉ upstream chỉ còn ở trang cấu hình đầy đủ
+  (`GET /providers/{id}`, nơi nó được sửa). Form strategy trong card post **đúng
+  hai field** (`intent=key_strategy`, `key_strategy`, `key_sticky_limit`) — nên
+  `POST /providers/{id}` xử lý intent đó **trước** khi validate form provider và
+  chỉ ghi hai cột strategy.
+- Preset chưa cấu hình: banner + form `POST /providers/preset/{slug}/enable` ngay
+  trong hộp thoại (không in giá trị preset mặc định).
+- Preset đã cấu hình: **pool key đầy đủ** chiếm toàn chiều rộng — hộp thoại
+  `{% include "providers/keys.html" %}` nên thêm/sửa/tắt/xoá/di chuyển key và đổi
+  strategy đều làm được tại chỗ.
 - `.provider-dialog::backdrop` dùng `--ink-1` alpha; `Esc` đóng theo hành vi
   native của `<dialog>`. **Click ra ngoài (backdrop) phải tự nối**, vì spec chỉ
   đóng `<dialog>` khi `Esc` hoặc `close()` tường minh: template đặt

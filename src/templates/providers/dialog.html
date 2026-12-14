@@ -2,22 +2,31 @@
     Swapped into `#provider-dialog-body` by htmx; never a full page, so it has no
     `{% extends %}` and no topbar flash.
 
+    HYP-462: the dialog is about **the key pool and the strategy, nothing else**.
+    It used to carry a "Kết nối" column (base URL, auth kind, capability plane,
+    extra header *names*, live alias count) next to the pool; all of it is gone
+    from this fragment. The address and the connection fields live on the full
+    provider page (`providers/form.html`, `GET /providers/{id}`) — the dialog is
+    opened to manage keys, not to audit the connection.
+
     Two states, one file:
-      * **configured** — the connection settings plus the provider's whole key
-        pool, reusing `providers/keys.html` exactly as the detail page does. Many
+      * **configured** — the provider's whole key pool, reusing
+        `providers/keys.html` exactly as the detail page does, full width. Many
         keys live in one provider, and they are all in this one dialog;
-      * **not configured** — the preset defaults plus the enable form, which is
-        what creates the row (name = preset slug) and switches it on.
+      * **not configured** — the enable form, which is what creates the row
+        (name = preset slug) and switches it on.
 
     Stage 3 kept the HYP-400 dialog contract on purpose: one `<dialog>` per page
     (`providers/list.html`), `hx-target="#provider-dialog-body"` on the card, and
-    the fragment stays the dialog's *body*. What changed is the interaction model:
-    every key action answers with its own fragment instead of redirecting, so the
-    dialog never reloads the page under the operator.
+    the fragment stays the dialog's *body*. Every key action answers with its own
+    fragment instead of redirecting, so the dialog never reloads the page under
+    the operator.
 
-    Hard rules: no plaintext key, no ciphertext, no fingerprint in the markup; a
-    key is only ever `••••` + last4, and header *names* only. The static header
-    block deliberately has no value column, so a secret cannot be echoed back.
+    Hard rules: no plaintext key, no ciphertext, no fingerprint, and (HYP-462) no
+    upstream address in the markup at all — not even in a hidden field. The
+    strategy form therefore posts the strategy alone; `POST /providers/{id}` with
+    `intent=key_strategy` writes those two fields and touches nothing else. A key
+    is only ever `••••` + last4.
 
     `providers/keys.html` is included rather than nested so it shares this
     fragment's `base`/CSRF context and the `key_*` fields below.
@@ -26,9 +35,6 @@
     dialogs (`providers/active_models.html`, `active_models_form.html`,
     `models/dialog.html`, `macros.html::confirm_dialog`) — `.modal-header`,
     `.modal-body`, `.modal-footer` inside `.modal-content` in `providers/list.html`.
-    Before that it hand-rolled a `border-bottom` header and a footer with no
-    rule, both inset by the mount's `p-3`, so this one dialog had a different
-    header rule, a different padding rhythm and no frame at all.
 -#}
 {% import "macros.html" as ui %}
 <div class="modal-header">
@@ -54,26 +60,9 @@
 {% if provider_id == 0 %}
   <div class="alert alert-info d-flex align-items-center gap-2 mb-3" role="status">
     <span aria-hidden="true">i</span>
-    <div>Provider này <strong>chưa được cấu hình</strong>. Bật toggle ngoài card (hoặc nút bên dưới) sẽ tạo kết nối với
-    đúng giá trị preset dưới đây — không cần nhập lại base URL.</div>
+    <div>Provider này <strong>chưa được cấu hình</strong>. Bật toggle ngoài card (hoặc nút bên dưới) sẽ
+    tạo kết nối bằng đúng cấu hình preset — không phải nhập gì thêm.</div>
   </div>
-
-  <dl class="row g-2 small mb-3">
-    <dt class="col-4 fw-normal text-body-secondary">Base URL</dt>
-    <dd class="col-8 font-monospace text-break mb-0">{{ base_url }}</dd>
-    <dt class="col-4 fw-normal text-body-secondary">Xác thực</dt>
-    <dd class="col-8 mb-0">{{ auth_label }}{% if auth_kind == "bearer" %} · key lưu mã hoá at-rest, chỉ hiện 4 ký tự cuối{% endif %}</dd>
-    <dt class="col-4 fw-normal text-body-secondary">Mặt phẳng</dt>
-    <dd class="col-8 mb-0">{{ capability_label }}</dd>
-    <dt class="col-4 fw-normal text-body-secondary">Header phụ</dt>
-    <dd class="col-8 font-monospace text-break mb-0">{{ extra_header_names }}</dd>
-    <dt class="col-4 fw-normal text-body-secondary">Alias</dt>
-    <dd class="col-8 font-monospace mb-0">0</dd>
-  </dl>
-
-  {% if !note.is_empty() %}
-    <p class="small text-body-secondary">{{ note }}</p>
-  {% endif %}
 
   <form id="provider-enable-form" class="d-flex flex-column gap-3" method="post"
         action="/providers/preset/{{ slug }}/enable"
@@ -100,40 +89,13 @@
     {% endif %}
   </form>
 {% else %}
-  <div class="row g-4">
-    <section class="col-12 col-lg-5">
-      <h3 class="h6">Kết nối</h3>
-      <dl class="row g-2 small mb-0">
-        <dt class="col-4 fw-normal text-body-secondary">Base URL</dt>
-        <dd class="col-8 font-monospace text-break mb-0">{{ base_url }}</dd>
-        <dt class="col-4 fw-normal text-body-secondary">Xác thực</dt>
-        <dd class="col-8 mb-0">{{ auth_label }}</dd>
-        <dt class="col-4 fw-normal text-body-secondary">Mặt phẳng</dt>
-        <dd class="col-8 mb-0">{{ capability_label }}</dd>
-        <dt class="col-4 fw-normal text-body-secondary">Header phụ</dt>
-        <dd class="col-8 font-monospace text-break mb-0">{{ extra_header_names }}</dd>
-        <dt class="col-4 fw-normal text-body-secondary">Alias đang bật</dt>
-        <dd class="col-8 font-monospace mb-0">{{ live_aliases }}</dd>
-      </dl>
-      {% if !note.is_empty() %}
-        <p class="small text-body-secondary mt-2 mb-0">{{ note }}</p>
-      {% endif %}
-      <p class="small text-body-secondary mt-2 mb-0">
-        Sửa base URL, slug hay header phụ ở <a href="/providers/{{ provider_id }}">trang cấu hình đầy đủ</a>.
-      </p>
-    </section>
-
-    <section class="col-12 col-lg-7">
-      <div id="dialog-keys">
-        {#- The action prefix keeps the documented contract: every key route is
-            still `/providers/{id}/keys…`, and each form posts the same field
-            names as the full page. Stage 3: the answers are fragments, so no
-            form here redirects. -#}
-        {% include "providers/keys.html" %}
-      </div>
-    </section>
+  <div id="dialog-keys">
+    {#- The action prefix keeps the documented contract: every key route is
+        still `/providers/{id}/keys…`, and each form posts the same field
+        names as the full page. Stage 3: the answers are fragments, so no
+        form here redirects. -#}
+    {% include "providers/keys.html" %}
   </div>
-
 {% endif %}
 </div>
 

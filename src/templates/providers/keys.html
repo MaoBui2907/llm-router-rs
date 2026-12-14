@@ -17,17 +17,19 @@
       * the add form is `type=password` + `autocomplete=new-password` so a browser
         does not offer to save or autofill a pool key;
       * no ciphertext, no plaintext, no fingerprint in the markup.
+
+    HYP-462: the card says how many keys there are nowhere — the table is the
+    count. The strategy form posts only the strategy (`intent=key_strategy`), so
+    it carries no provider field and no hidden copy of base URL / name.
 -#}
 {% import "macros.html" as ui %}
 <div class="card" id="provider-keys" data-keys-card>
   <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
-    <h2 class="h6 mb-0">Upstream keys <span class="badge text-bg-secondary">{{ key_count }}</span></h2>
-    <span class="small text-body-secondary">Router dùng key theo thứ tự dưới đây</span>
+    <h2 class="h6 mb-0">Upstream keys</h2>
+    <span class="small text-body-secondary">Router thử key theo thứ tự dưới đây</span>
   </div>
 
   <div class="card-body d-flex flex-column gap-3">
-    <p class="small text-body-secondary mb-0">Mỗi provider giữ một pool key. Tắt/archive key không xoá lịch sử usage.</p>
-
     {% if !key_error.is_empty() %}
       {% call ui::alert("error", key_error) %}
     {% endif %}
@@ -40,7 +42,7 @@
     {% else %}
       <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0" id="provider-keys-table">
-          <caption class="small text-body-secondary">{{ key_count }} key · thứ tự là thứ tự thử; key tắt/archive vẫn giữ lịch sử usage</caption>
+          <caption class="small text-body-secondary">Thứ tự là thứ tự thử · key tắt/archive vẫn giữ lịch sử usage</caption>
           <thead>
             <tr>
               <th scope="col">Nhãn</th>
@@ -127,12 +129,11 @@
     <form class="d-flex flex-column gap-2" method="post" action="/providers/{{ provider_id }}"
           hx-post="/providers/{{ provider_id }}" hx-target="closest .card" hx-swap="outerHTML">
       <input type="hidden" name="_csrf" value="{{ base.csrf }}">
+      {#- HYP-462: strategy only. The dialog no longer prints the upstream
+          address, so there is no hidden `base_url` to echo back either —
+          `POST /providers/{id}` with this intent writes the two strategy
+          fields and nothing else. -#}
       <input type="hidden" name="intent" value="key_strategy">
-        <input type="hidden" name="name" value="{{ name }}">
-      <input type="hidden" name="display_name" value="{{ display_name }}">
-      <input type="hidden" name="base_url" value="{{ base_url }}">
-      <input type="hidden" name="extra_headers" value="">
-      <input type="hidden" name="api_key" value="">
       <fieldset class="border rounded p-3">
         <legend class="float-none w-auto px-1 fs-6">Chọn key</legend>
         <div class="row g-3">
@@ -191,8 +192,8 @@
                    autocomplete="new-password" spellcheck="false"
                    placeholder="chỉ dán key, không dán cả header Bearer">
             <div class="form-text">
-              Key được mã hoá at-rest ngay khi lưu; sau đó trang này chỉ hiện 4 ký tự cuối.
-              Không nhập trùng một key hai lần trong cùng provider.
+              Mã hoá at-rest ngay khi lưu; sau đó chỉ hiện 4 ký tự cuối. Không nhập trùng một key
+              hai lần trong cùng provider.
             </div>
           </div>
         </div>
