@@ -15,7 +15,7 @@ Auth: `Authorization: Bearer sk-lr-<key_id>_<secret>`. Thiếu/sai → `401`.
   - `stream: true` mà upstream trả JSON (kể cả body lỗi) → router đi đường buffered như request thường; status + body upstream vẫn forward nguyên văn.
   - Upstream trả 4xx/5xx cho một request `stream: true` (JSON, không phải SSE): status + body forward nguyên văn, `usage_log.outcome='upstream_error'`, `stream=1`.
   - Lỗi transport **giữa** stream → router cắt kết nối (không kết thúc body sạch, để client SSE biết câu trả lời chưa xong), ghi `outcome='upstream_error'`, **không** retry.
-  - Client đóng giữa stream → ghi `usage_log` `outcome='client_closed'`; `usage` đã parse được trước khi đóng vẫn được tính tiền, chưa từng có `usage` thì `usage_source='missing'` (`docs/spec.md §7.3`).
+  - Client đóng **giữa** stream (trước frame kết thúc `data: [DONE]`) → ghi `usage_log` `outcome='client_closed'`; `usage` đã parse được trước khi đóng vẫn được tính tiền, chưa từng có `usage` thì `usage_source='missing'` (`docs/spec.md §7.3`). Đóng **sau** `data: [DONE]` là câu trả lời đã xong → `outcome='ok'`, không tính là ngắt stream.
   - `ttft_ms` = lúc frame đầu tiên được đưa cho client; `latency_ms` = tổng tới khi stream kết thúc.
   - `x-quota-used-micro-usd` trên response stream là cửa sổ **trước** request này (chi phí chỉ biết khi event cuối tới); số đã settle hiện trên dashboard/`quota_window` ngay sau đó.
 - Timeout: `ROUTER_UPSTREAM_TIMEOUT_SECS` (mặc định 600) cho toàn bộ request; connect timeout 10 s.
@@ -158,7 +158,7 @@ Format lỗi proxy (đúng OpenAI để client SDK hiện có hiểu):
 | 429 | `quota_exceeded` | `insufficient_quota` | `used_micro_usd >= quota_limit_micro_usd`; thêm `x-quota-*` |
 | 429 | `rate_limited` | `rate_limit_error` | vượt `rpm_limit`; có `retry-after` |
 | 429 | `all_keys_cooling` | `rate_limit_error` | mọi key của mọi target đang cooldown nên **không** attempt nào chạm upstream; `retry-after` = cooldown gần hết nhất (`docs/routing.md §6.1`) |
-| 499 | – | – | client đóng kết nối (không trả gì); chỉ ghi `usage_log.outcome='client_closed'` |
+| 499 | – | – | client đóng kết nối **trước** frame kết thúc (không trả gì); chỉ ghi `usage_log.outcome='client_closed'`. Đóng sau `data: [DONE]` → `outcome='ok'` |
 | 500 | `internal_error` | `server_error` | lỗi DB/crypto nội bộ |
 | 502 | `upstream_unavailable` | `upstream_error` | connect/TLS thất bại, upstream trả 5xx không phải JSON lỗi, hoặc attempt cuối là lỗi cấu hình key/header |
 | 502 | `upstream_error` | `upstream_error` | upstream trả JSON lỗi (status giữ nguyên nếu 4xx) |

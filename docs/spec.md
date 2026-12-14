@@ -166,7 +166,8 @@ Chi tiết + lý do làm tròn lên từng thành phần: `docs/schema.md §7.1`
 ### 7.3 Ghi usage bất đồng bộ
 
 Proxy chỉ gửi 1 message vào `mpsc` (không chờ DB). Writer task gom tối đa 200 row hoặc 250 ms → 1 transaction `INSERT` + `UPDATE quota_window` trong cùng transaction. Mất log tối đa khi crash = 1 batch (chấp nhận được cho log usage).
-Khi client ngắt giữa stream: vẫn ghi `usage_log` với `outcome='client_closed'`; nếu đã parse được `usage` trước khi ngắt → `usage_source='upstream'` + tính cost bình thường (không vứt usage đã thấy); chỉ khi chưa từng có `usage` → `usage_source='missing'`, token NULL, cost 0.
+Khi client ngắt **giữa** stream — body bị drop **trước** khi frame kết thúc `data: [DONE]` được forward: vẫn ghi `usage_log` với `outcome='client_closed'`; nếu đã parse được `usage` trước khi ngắt → `usage_source='upstream'` + tính cost bình thường (không vứt usage đã thấy); chỉ khi chưa từng có `usage` → `usage_source='missing'`, token NULL, cost 0.
+Ngược lại, client đọc tới `data: [DONE]` rồi tự đóng kết nối (không chờ upstream đóng socket — nhiều client làm vậy) **không** phải ngắt giữa stream: ghi `outcome='ok'`, giữ nguyên token/cost đã parse. `client_closed` vì thế chỉ còn nghĩa "câu trả lời bị cắt giữa đường", dùng được làm chỉ báo bất thường.
 
 ### 7.4 Giới hạn đã biết của MVP (ghi rõ, không giấu)
 

@@ -393,7 +393,7 @@ async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
     let row = &rows[0];
     assert_eq!(
         row.outcome, "client_closed",
-        "AC-5: a disconnected client must be recorded, got {}",
+        "AC-5: a disconnect *before* the final frame must still be recorded, got {}",
         row.outcome
     );
     assert_eq!(row.stream, 1);
@@ -405,6 +405,80 @@ async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
         window.pending_micro_usd, 0,
         "AC-5: the held reservation is released when the client leaves"
     );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-469 — a client that hangs up *after* the final frame finished normally
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_client_that_closes_after_the_final_frame_is_recorded_as_ok() {
+    // The answer ends with `data: [DONE]`, but the upstream keeps its socket open a
+    // while longer (keep-alive padding), which is exactly when a client that stops
+    // reading at the sentinel makes the router see a dropped body (HYP-469).
+    let plan = SsePlan::sse(vec![
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n".to_vec(),
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":10,\"total_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n".to_vec(),
+        b"data: [DONE]\n\n".to_vec(),
+        b": keep-alive after the answer\n\n".to_vec(),
+        b": keep-alive after the answer\n\n".to_vec(),
+        b": keep-alive after the answer\n\n".to_vec(),
+    ])
+    .with_delay(Duration::from_millis(150));
+    let upstream = SseUpstream::start(plan).await;
+    let harness = Harness::start().await;
+    let (key, key_id, _) = seed(&harness, &upstream.base_url, "ds-flash").await;
+
+    let http = reqwest::Client::builder().build().expect("client builds");
+    let mut response = http
+        .post(format!("{}/v1/chat/completions", harness.base))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(alias_body("ds-flash"))
+        .send()
+        .await
+        .expect("stream request starts");
+    assert_eq!(response.status().as_u16(), 200);
+
+    // Read exactly until the sentinel, then hang up while the upstream still has
+    // frames to send.
+    let sentinel = b"[DONE]";
+    let mut body = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !body
+            .windows(sentinel.len())
+            .any(|window| window == sentinel)
+        {
+            let chunk = response
+                .chunk()
+                .await
+                .expect("a frame arrives")
+                .expect("the stream is not over yet");
+            body.extend_from_slice(&chunk);
+        }
+    })
+    .await
+    .expect("the sentinel frame must arrive before the padding does");
+    drop(response);
+
+    let rows = usage_rows_when(&harness, 1).await;
+    assert_eq!(rows.len(), 1, "one request, one row");
+    let row = &rows[0];
+    assert_eq!(
+        row.outcome, "ok",
+        "HYP-469: hanging up after the final frame is not an interrupted stream"
+    );
+    assert_eq!(row.usage_source, "upstream", "the parsed usage is kept");
+    assert_eq!(row.prompt_tokens, Some(10));
+    assert_eq!(row.completion_tokens, Some(10));
+    // §7.1: ceil(10*200_000/1e6)=2 + ceil(10*800_000/1e6)=8 = 10 micro-USD.
+    assert_eq!(row.cost_micro_usd, 10, "the answer is charged in full");
+    assert_eq!(row.error_code, None, "a completed stream has no error code");
+    assert_eq!(row.client_key_id, Some(key_id));
+
+    let window = harness.window(key_id, "month").await.expect("window");
+    assert_eq!(window.used_micro_usd, 10, "the quota is settled");
+    assert_eq!(window.pending_micro_usd, 0, "nothing stays reserved");
 }
 
 // ---------------------------------------------------------------------------
