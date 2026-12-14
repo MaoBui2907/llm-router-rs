@@ -343,27 +343,115 @@
   ],
   "promptTokenDelta": {
     "ds-flash/nonstream/p5-echo-system": {
-      "rsrouter": 125,
-      "9router": 2966,
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          125,
+          125
+        ],
+        "min": 125,
+        "max": 125,
+        "median": 125,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2966,
+          2966
+        ],
+        "min": 2966,
+        "max": 2966,
+        "median": 2966,
+        "mixed": false
+      },
       "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
       "charDelta": 620
     },
     "ds-flash/nonstream/p6-identity": {
-      "rsrouter": 64,
-      "9router": 2905,
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          64
+        ],
+        "min": 64,
+        "max": 64,
+        "median": 64,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2905
+        ],
+        "min": 2905,
+        "max": 2905,
+        "median": 2905,
+        "mixed": false
+      },
       "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
       "charDelta": 45
     },
     "ds-pro/nonstream/p5-echo-system": {
-      "rsrouter": 125,
-      "9router": 2966,
+      "rsrouter": {
+        "n": 2,
+        "values": [
+          125,
+          125
+        ],
+        "min": 125,
+        "max": 125,
+        "median": 125,
+        "mixed": false
+      },
+      "9router": {
+        "n": 2,
+        "values": [
+          2966,
+          2966
+        ],
+        "min": 2966,
+        "max": 2966,
+        "median": 2966,
+        "mixed": false
+      },
       "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
       "charDelta": 331
     },
     "ds-pro/nonstream/p6-identity": {
-      "rsrouter": 64,
-      "9router": 2905,
+      "rsrouter": {
+        "n": 1,
+        "values": [
+          64
+        ],
+        "min": 64,
+        "max": 64,
+        "median": 64,
+        "mixed": false
+      },
+      "9router": {
+        "n": 1,
+        "values": [
+          2905
+        ],
+        "min": 2905,
+        "max": 2905,
+        "median": 2905,
+        "mixed": false
+      },
       "delta": 2841,
+      "deltaMin": 2841,
+      "deltaMax": 2841,
+      "mixed": false,
       "charDelta": 13
     }
   },

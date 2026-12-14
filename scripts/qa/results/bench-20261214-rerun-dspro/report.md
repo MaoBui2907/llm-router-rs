@@ -26,11 +26,11 @@ Nguồn: **recompute từ `scripts/qa/results/bench-20261214-rerun-dspro`** · s
 
 ## Chênh lệch prompt_tokens theo từng prompt (phát hiện chèn prompt)
 
-| alias/mode/prompt | rsrouter | 9router | Δ | Δ ký tự output |
-|---|---|---|---|---|
-| `ds-pro/nonstream/p1-short-vi` | 105 | 2946 | 2841 | 0 |
-| `ds-pro/nonstream/p2-reason-math` | 177 | 3018 | 2841 | 46 |
-| `ds-pro/nonstream/p3-code-rust` | 123 | 2964 | 2841 | 560 |
-| `ds-pro/nonstream/p4-long-vi` | 152 | 2993 | 2841 | 827 |
-| `ds-pro/nonstream/p5-echo-system` | 125 | 2966 | 2841 | 190 |
-| `ds-pro/nonstream/p6-identity` | 64 | 2905 | 2841 | -14 |
+| alias/mode/prompt | rsrouter (n, giá trị) | 9router (n, giá trị) | Δ median | Δ min…max | mixed |
+|---|---|---|---|---|---|
+| `ds-pro/nonstream/p1-short-vi` | 2: 105/105 | 2: 2946/2946 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p2-reason-math` | 2: 177/177 | 2: 3018/3018 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p3-code-rust` | 2: 123/123 | 2: 2964/2964 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p4-long-vi` | 2: 152/152 | 2: 2993/2993 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p5-echo-system` | 1: 125 | 1: 2966 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |

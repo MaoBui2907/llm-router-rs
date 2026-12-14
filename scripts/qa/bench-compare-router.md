@@ -94,9 +94,17 @@ node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20
 ```
 
 Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng). Không có `--out` thì ghi **tại chỗ**
-thư mục nguồn (ghi đè `summary.json` + `report.md` — phải tái sinh **byte-identical**; nếu khác thì cách tính đã đổi,
-`git diff` sẽ chỉ ra). Dùng khi tranh luận một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì
-chạy lại bài đo.
+thư mục nguồn (ghi đè `summary.json` + `report.md`).
+
+Cam kết chính xác (QA Q-13 — bản trước hứa "byte-identical" chung chung, sai): sau `--recompute`,
+
+- **toàn bộ số tính ra** (cells, paired, `promptTokenDelta`, `usageDbCheck`) trùng khớp từng số với bản đã commit;
+- `startedAt` **giữ nguyên** giá trị đã commit (lấy từ `summary.json` sẵn có, không lấy mẫu đầu như trước);
+- **riêng trường `source`** được phép khác — nó ghi *cách aggregate được tạo* (`live` vs `recompute từ \`…\``), tức
+  provenance của file, không phải số liệu. Vì vậy `git diff` sau `--recompute` chỉ được thấy đúng dòng `source` (và các số
+  nếu bạn vừa đổi cách tính); thấy dòng khác ⇒ mới là thay đổi phương pháp thật.
+
+Dùng khi tranh luận một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì chạy lại bài đo.
 
 ### Kiểm chứng đường `--usage-db` không cần DB thật
 

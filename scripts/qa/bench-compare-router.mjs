@@ -353,7 +353,17 @@ if (recomputePaths.length) {
     const file = path.endsWith('.jsonl') ? path : join(path, 'results.jsonl');
     for (const line of readFileSync(file, 'utf8').split('\n')) if (line.trim()) records.push(JSON.parse(line));
   }
-  startedAt = records[0]?.ts ?? startedAt;
+  // QA Q-13: the run start is a fact recorded when the run happened; recomputing
+  // must not invent a new one (it used to take `records[0].ts`, i.e. the first
+  // sample, which made the committed summary.json differ by exactly that field).
+  // Prefer the value already committed next to the raw data.
+  let committedStart = null;
+  try {
+    committedStart = JSON.parse(readFileSync(join(outDir, 'summary.json'), 'utf8')).startedAt ?? null;
+  } catch {
+    committedStart = null;
+  }
+  startedAt = committedStart ?? records[0]?.ts ?? startedAt;
   console.log(`# recompute ${recomputePaths.length} file(s) → ${records.length} samples (no network call)`);
 } else {
   for (const endpoint of ENDPOINTS) {
@@ -529,23 +539,74 @@ for (const alias of axisAliases) {
   }
 }
 
-/** Per-prompt `prompt_tokens` on both endpoints → insertion detection. */
+/** Per-prompt `prompt_tokens` on both endpoints → insertion detection.
+ *
+ * QA C-2: this used to keep only the **first** sample per cell (`records.find`),
+ * so any disagreement inside a cell was invisible by construction — that is how
+ * the C-1 anomaly (one 9Router row served by the old upstream config, +2841 while
+ * its sibling was +0) stayed out of the report. Now every sample is kept, the
+ * spread is published (`values`/`min`/`max`/`n`) and `mixed: true` marks a cell
+ * whose samples do not agree.
+ */
 const promptTokenDelta = {};
 for (const alias of axisAliases) {
   for (const p of PROMPT_SET) {
     for (const mode of axisModes) {
       const pick = (endpoint) =>
-        records.find((r) => r.endpoint === endpoint && r.alias === alias && r.prompt === p.id && r.mode === mode && r.ok);
+        records
+          .filter((r) => r.endpoint === endpoint && r.alias === alias && r.prompt === p.id && r.mode === mode && r.ok)
+          .map((r) => r.prompt_tokens)
+          .filter((v) => Number.isFinite(v));
       const a = pick('rsrouter');
       const b = pick('9router');
-      if (!a || !b) continue;
+      if (!a.length || !b.length) continue;
       const key = `${alias}/${mode}/${p.id}`;
-      promptTokenDelta[key] = {
-        rsrouter: a.prompt_tokens,
-        '9router': b.prompt_tokens,
-        delta: b.prompt_tokens !== null && a.prompt_tokens !== null ? b.prompt_tokens - a.prompt_tokens : null,
-        charDelta: (b.textChars ?? 0) - (a.textChars ?? 0),
+      const spread = (vals) => {
+        const s = stats(vals);
+        return {
+          n: s.n,
+          values: [...vals].sort((x, y) => x - y),
+          min: s.min,
+          max: s.max,
+          median: s.median,
+          mixed: s.min !== s.max,
+        };
       };
+      const ra = spread(a);
+      const rb = spread(b);
+      // Δ per sample pair is only defined when both sides have the same n; otherwise
+      // publish the median-to-median Δ plus the full range of pairwise differences.
+      const pairwise = [];
+      for (const x of b) for (const y of a) pairwise.push(x - y);
+      const ds = stats(pairwise);
+      promptTokenDelta[key] = {
+        rsrouter: ra,
+        '9router': rb,
+        delta: ds.median,
+        deltaMin: ds.min,
+        deltaMax: ds.max,
+        mixed: ra.mixed || rb.mixed || ds.min !== ds.max,
+        charDelta: null,
+      };
+    }
+  }
+}
+// `charDelta` (output length difference) is a property of the text, not of the
+// token spread: keep its old first-sample-per-cell meaning out of the token block.
+for (const alias of axisAliases) {
+  for (const p of PROMPT_SET) {
+    for (const mode of axisModes) {
+      const key = `${alias}/${mode}/${p.id}`;
+      if (!promptTokenDelta[key]) continue;
+      const firstChars = (endpoint) => {
+        const r = records.find(
+          (x) => x.endpoint === endpoint && x.alias === alias && x.prompt === p.id && x.mode === mode && x.ok,
+        );
+        return r ? (r.textChars ?? 0) : null;
+      };
+      const a = firstChars('rsrouter');
+      const b = firstChars('9router');
+      promptTokenDelta[key].charDelta = a === null || b === null ? null : b - a;
     }
   }
 }
@@ -689,10 +750,13 @@ for (const p of paired) {
 md.push('');
 md.push('## Chênh lệch prompt_tokens theo từng prompt (phát hiện chèn prompt)');
 md.push('');
-md.push('| alias/mode/prompt | rsrouter | 9router | Δ | Δ ký tự output |');
-md.push('|---|---|---|---|---|');
+md.push('| alias/mode/prompt | rsrouter (n, giá trị) | 9router (n, giá trị) | Δ median | Δ min…max | mixed |');
+md.push('|---|---|---|---|---|---|');
 for (const [k, v] of Object.entries(promptTokenDelta)) {
-  md.push(`| \`${k}\` | ${v.rsrouter ?? '—'} | ${v['9router'] ?? '—'} | ${v.delta ?? '—'} | ${v.charDelta ?? '—'} |`);
+  const cell = (s) => `${s.n}: ${s.values.join('/')}`;
+  md.push(
+    `| \`${k}\` | ${cell(v.rsrouter)} | ${cell(v['9router'])} | ${v.delta ?? '—'} | ${v.deltaMin === v.deltaMax ? 'hằng số' : `${v.deltaMin}…${v.deltaMax}`} | ${v.mixed ? '**CÓ** ⚠' : 'không'} |`,
+  );
 }
 if (usageDbCheck) {
   md.push('');

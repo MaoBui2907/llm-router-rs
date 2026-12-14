@@ -26,9 +26,9 @@ Nguồn: **recompute từ `scripts/qa/results/probe-echo-20261214`** · samples/
 
 ## Chênh lệch prompt_tokens theo từng prompt (phát hiện chèn prompt)
 
-| alias/mode/prompt | rsrouter | 9router | Δ | Δ ký tự output |
-|---|---|---|---|---|
-| `ds-flash/nonstream/p5-echo-system` | 125 | 2966 | 2841 | 620 |
-| `ds-flash/nonstream/p6-identity` | 64 | 2905 | 2841 | 45 |
-| `ds-pro/nonstream/p5-echo-system` | 125 | 2966 | 2841 | 331 |
-| `ds-pro/nonstream/p6-identity` | 64 | 2905 | 2841 | 13 |
+| alias/mode/prompt | rsrouter (n, giá trị) | 9router (n, giá trị) | Δ median | Δ min…max | mixed |
+|---|---|---|---|---|---|
+| `ds-flash/nonstream/p5-echo-system` | 2: 125/125 | 2: 2966/2966 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p5-echo-system` | 2: 125/125 | 2: 2966/2966 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |

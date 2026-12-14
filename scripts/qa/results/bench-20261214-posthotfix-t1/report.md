@@ -1,6 +1,6 @@
-# Bench rsrouter vs 9Router — 2026-12-14T13:59:07.823Z
+# Bench rsrouter vs 9Router — 2026-12-14T13:59:37.371Z
 
-Nguồn: **live** · samples/cell: 10 (+1 vòng warm-up, mỗi vòng đủ 6 prompt) · percentile: linear interpolation, idx = (n-1)·p/100
+Nguồn: **recompute từ `scripts/qa/results/bench-20261214-posthotfix-t1`** · samples/cell: 10 (+1 vòng warm-up, mỗi vòng đủ 6 prompt) · percentile: linear interpolation, idx = (n-1)·p/100
 - `rsrouter` → `https://rsrouter.maobui.com/v1` (key từ `RSROUTER_API_KEY`)
 - `9router` → `https://router.maobui.com/v1` (key từ `NINEROUTER_API_KEY`)
 
@@ -26,11 +26,11 @@ Nguồn: **live** · samples/cell: 10 (+1 vòng warm-up, mỗi vòng đủ 6 pro
 
 ## Chênh lệch prompt_tokens theo từng prompt (phát hiện chèn prompt)
 
-| alias/mode/prompt | rsrouter | 9router | Δ | Δ ký tự output |
-|---|---|---|---|---|
-| `ds-pro/nonstream/p1-short-vi` | 105 | 105 | 0 | 0 |
-| `ds-pro/nonstream/p2-reason-math` | 177 | 177 | 0 | 14 |
-| `ds-pro/nonstream/p3-code-rust` | 123 | 123 | 0 | 317 |
-| `ds-pro/nonstream/p4-long-vi` | 152 | 152 | 0 | -94 |
-| `ds-pro/nonstream/p5-echo-system` | 125 | 7678 | 7553 | 404 |
-| `ds-pro/nonstream/p6-identity` | 64 | 7617 | 7553 | 54 |
+| alias/mode/prompt | rsrouter (n, giá trị) | 9router (n, giá trị) | Δ median | Δ min…max | mixed |
+|---|---|---|---|---|---|
+| `ds-pro/nonstream/p1-short-vi` | 2: 105/105 | 2: 105/105 | 0 | hằng số | không |
+| `ds-pro/nonstream/p2-reason-math` | 2: 177/177 | 2: 177/177 | 0 | hằng số | không |
+| `ds-pro/nonstream/p3-code-rust` | 2: 123/123 | 2: 123/123 | 0 | hằng số | không |
+| `ds-pro/nonstream/p4-long-vi` | 2: 152/152 | 2: 152/152 | 0 | hằng số | không |
+| `ds-pro/nonstream/p5-echo-system` | 1: 125 | 1: 7678 | 7553 | hằng số | không |
+| `ds-pro/nonstream/p6-identity` | 1: 64 | 1: 7617 | 7553 | hằng số | không |

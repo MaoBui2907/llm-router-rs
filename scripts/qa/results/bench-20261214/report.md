@@ -48,27 +48,27 @@ Nguồn: **recompute từ `scripts/qa/results/bench-20261214`** · samples/cell:
 
 ## Chênh lệch prompt_tokens theo từng prompt (phát hiện chèn prompt)
 
-| alias/mode/prompt | rsrouter | 9router | Δ | Δ ký tự output |
-|---|---|---|---|---|
-| `ds-flash/stream/p1-short-vi` | 105 | 2946 | 2841 | 0 |
-| `ds-flash/nonstream/p1-short-vi` | 105 | 2946 | 2841 | 0 |
-| `ds-flash/stream/p2-reason-math` | 177 | 3018 | 2841 | 20 |
-| `ds-flash/nonstream/p2-reason-math` | 177 | 3018 | 2841 | -27 |
-| `ds-flash/stream/p3-code-rust` | 123 | 2964 | 2841 | 34 |
-| `ds-flash/nonstream/p3-code-rust` | 123 | 2964 | 2841 | -190 |
-| `ds-flash/stream/p4-long-vi` | 152 | 2993 | 2841 | -158 |
-| `ds-flash/nonstream/p4-long-vi` | 152 | 2993 | 2841 | -1227 |
-| `ds-flash/stream/p5-echo-system` | 125 | 2966 | 2841 | 102 |
-| `ds-flash/nonstream/p5-echo-system` | 125 | 2966 | 2841 | 290 |
-| `ds-flash/stream/p6-identity` | 64 | 2905 | 2841 | 18 |
-| `ds-flash/nonstream/p6-identity` | 64 | 2905 | 2841 | 123 |
-| `ds-pro/stream/p1-short-vi` | 105 | 2946 | 2841 | 0 |
-| `ds-pro/nonstream/p1-short-vi` | 105 | 2946 | 2841 | 0 |
-| `ds-pro/stream/p2-reason-math` | 177 | 3018 | 2841 | -49 |
-| `ds-pro/nonstream/p2-reason-math` | 177 | 3018 | 2841 | -54 |
-| `ds-pro/stream/p3-code-rust` | 123 | 2964 | 2841 | 165 |
-| `ds-pro/nonstream/p3-code-rust` | 123 | 2964 | 2841 | 434 |
-| `ds-pro/stream/p4-long-vi` | 152 | 2993 | 2841 | 1460 |
-| `ds-pro/nonstream/p4-long-vi` | 152 | 2993 | 2841 | -1015 |
-| `ds-pro/stream/p5-echo-system` | 125 | 2966 | 2841 | 418 |
-| `ds-pro/stream/p6-identity` | 64 | 2905 | 2841 | 39 |
+| alias/mode/prompt | rsrouter (n, giá trị) | 9router (n, giá trị) | Δ median | Δ min…max | mixed |
+|---|---|---|---|---|---|
+| `ds-flash/stream/p1-short-vi` | 2: 105/105 | 2: 2946/2946 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p1-short-vi` | 2: 105/105 | 2: 2946/2946 | 2841 | hằng số | không |
+| `ds-flash/stream/p2-reason-math` | 2: 177/177 | 2: 3018/3018 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p2-reason-math` | 2: 177/177 | 2: 3018/3018 | 2841 | hằng số | không |
+| `ds-flash/stream/p3-code-rust` | 2: 123/123 | 2: 2964/2964 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p3-code-rust` | 2: 123/123 | 2: 2964/2964 | 2841 | hằng số | không |
+| `ds-flash/stream/p4-long-vi` | 2: 152/152 | 2: 2993/2993 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p4-long-vi` | 2: 152/152 | 2: 2993/2993 | 2841 | hằng số | không |
+| `ds-flash/stream/p5-echo-system` | 1: 125 | 1: 2966 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p5-echo-system` | 1: 125 | 1: 2966 | 2841 | hằng số | không |
+| `ds-flash/stream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |
+| `ds-flash/nonstream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |
+| `ds-pro/stream/p1-short-vi` | 2: 105/105 | 2: 2946/2946 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p1-short-vi` | 1: 105 | 2: 2946/2946 | 2841 | hằng số | không |
+| `ds-pro/stream/p2-reason-math` | 2: 177/177 | 2: 3018/3018 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p2-reason-math` | 1: 177 | 2: 3018/3018 | 2841 | hằng số | không |
+| `ds-pro/stream/p3-code-rust` | 2: 123/123 | 2: 2964/2964 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p3-code-rust` | 1: 123 | 2: 2964/2964 | 2841 | hằng số | không |
+| `ds-pro/stream/p4-long-vi` | 2: 152/152 | 2: 2993/2993 | 2841 | hằng số | không |
+| `ds-pro/nonstream/p4-long-vi` | 1: 152 | 2: 2993/2993 | 2841 | hằng số | không |
+| `ds-pro/stream/p5-echo-system` | 1: 125 | 1: 2966 | 2841 | hằng số | không |
+| `ds-pro/stream/p6-identity` | 1: 64 | 1: 2905 | 2841 | hằng số | không |
