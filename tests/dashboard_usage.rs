@@ -2237,7 +2237,10 @@ fn attempt_rows(html: &str) -> Vec<Vec<String>> {
                     // Drop the opening tag's attributes (up to and including its
                     // `>`), then the closing `</td`. Splitting on `>` alone would
                     // eat the `>` of `</td>` and leave it in the value.
-                    let inner = cell.splitn(2, '>').nth(1).unwrap_or_default();
+                    let inner = cell
+                        .split_once('>')
+                        .map(|(_, rest)| rest)
+                        .unwrap_or_default();
                     let text = inner.split("</td").next().unwrap_or_default();
                     text.trim().to_string()
                 })
