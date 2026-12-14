@@ -43,6 +43,11 @@ struct Row<'a> {
     latency_ms: i64,
     ttft_ms: Option<i64>,
     usage_source: &'a str,
+    /// HYP-464: what the upstream itself reported. `None` = it did not say.
+    upstream_cost: Option<i64>,
+    upstream_list_cost: Option<i64>,
+    upstream_allowance: Option<i64>,
+    upstream_source: Option<&'a str>,
 }
 
 impl<'a> Row<'a> {
@@ -66,7 +71,20 @@ impl<'a> Row<'a> {
             latency_ms: 900,
             ttft_ms: None,
             usage_source: "upstream",
+            upstream_cost: None,
+            upstream_list_cost: None,
+            upstream_allowance: None,
+            upstream_source: None,
         }
+    }
+
+    /// A row whose upstream reported its own billing block (HYP-464).
+    fn upstream(mut self, cost: i64, allowance: i64, source: &'a str) -> Self {
+        self.upstream_cost = Some(cost);
+        self.upstream_list_cost = Some(cost + 1);
+        self.upstream_allowance = Some(allowance);
+        self.upstream_source = Some(source);
+        self
     }
 
     fn key_label(mut self, label: &'a str) -> Self {
@@ -109,8 +127,11 @@ where
     sqlx::query(
         "INSERT INTO usage_log (request_id, ts, client_key_id, key_label, alias, provider_name, \
              upstream_model, status_code, outcome, stream, prompt_tokens, completion_tokens, \
-             cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?2)",
+             cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, created_at, \
+             upstream_cost_micro_usd, upstream_list_cost_micro_usd, \
+             upstream_allowance_micro_usd, upstream_billing_source) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?2, \
+             ?18, ?19, ?20, ?21)",
     )
     .bind(&row.request_id)
     .bind(row.ts)
@@ -129,6 +150,10 @@ where
     .bind(row.latency_ms)
     .bind(row.ttft_ms)
     .bind(row.usage_source)
+    .bind(row.upstream_cost)
+    .bind(row.upstream_list_cost)
+    .bind(row.upstream_allowance)
+    .bind(row.upstream_source)
     .execute(executor)
     .await
     .expect("usage row inserts");
@@ -1234,6 +1259,10 @@ async fn csv_export_streams_the_filtered_rows() {
         "latency_ms",
         "ttft_ms",
         "usage_source",
+        "upstream_cost_micro_usd",
+        "upstream_list_cost_micro_usd",
+        "upstream_allowance_micro_usd",
+        "upstream_billing_source",
     ] {
         assert!(
             header.contains(column),
@@ -1945,6 +1974,10 @@ async fn csv_header_matches_the_usage_log_schema() {
         "cached_tokens",
         "cost_micro_usd",
         "usage_source",
+        // HYP-464: reconciling a bill needs both halves of the story.
+        "upstream_cost_micro_usd",
+        "upstream_allowance_micro_usd",
+        "upstream_billing_source",
     ] {
         assert!(exported.contains(&required), "missing {required}");
     }
@@ -2040,5 +2073,122 @@ async fn the_dashboard_warns_when_a_key_crosses_its_effective_warn_ratio() {
         page.body.contains("1 client key"),
         "the banner counts the keys over the threshold: {}",
         page.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-464 — `/usage` shows what the upstream charged next to what we charged
+// ---------------------------------------------------------------------------
+
+/// The two numbers must be **side by side and never merged**: `cost_micro_usd`
+/// is our alias price (the one quota blocks on), the `upstream_*` columns are
+/// what the provider said it billed. A row the provider said nothing about stays
+/// an em dash — rendering a `0` there would look like "this request was free".
+#[tokio::test]
+async fn usage_shows_the_upstream_cost_and_allowance_beside_our_price() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go-key"))
+        .await;
+
+    // Inside the Go allowance: the upstream billed 0 from the balance and 45
+    // micro-USD from the monthly allowance. Our alias price is unrelated.
+    insert(
+        pool,
+        Row::ok("go-1", NOW, key_id, "go-flash")
+            .key_label("go-key")
+            .cost(1_234_567)
+            .upstream(0, 45, "go"),
+    )
+    .await;
+    // A provider that reports no billing block at all.
+    insert(
+        pool,
+        Row::ok("plain-1", NOW - 1_000, key_id, "ds-flash")
+            .key_label("go-key")
+            .cost(10),
+    )
+    .await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("1.234567"),
+        "our own price is still shown: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("0.000000"),
+        "an upstream cost of 0 is a real report and must be shown: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("0.000045"),
+        "the allowance this request consumed: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("list 0.000001 · go"),
+        "list price and billing source on the second line: {}",
+        page.body
+    );
+    // Exactly one row has no upstream numbers, and it says so instead of 0.
+    assert_eq!(
+        page.body.matches("Upstream không báo cost").count(),
+        1,
+        "the row without a billing block gets the label, not a fake 0"
+    );
+    assert_eq!(
+        page.body.matches("Upstream không báo hạn mức").count(),
+        1,
+        "same for the allowance column"
+    );
+}
+
+/// The export carries the same four columns so a bill can be reconciled outside
+/// the dashboard — empty when the upstream reported nothing.
+#[tokio::test]
+async fn csv_export_carries_the_upstream_billing_columns() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go-key"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("go-1", NOW, key_id, "go-flash")
+            .key_label("go-key")
+            .cost(1_234_567)
+            .upstream(0, 45, "go"),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("plain-1", NOW - 1_000, key_id, "ds-flash").key_label("go-key"),
+    )
+    .await;
+
+    let reply = browser.get("/usage/export.csv").await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.body;
+
+    let go = body
+        .lines()
+        .find(|line| line.starts_with("go-1,"))
+        .expect("the Go row is exported");
+    assert!(
+        go.ends_with(",1234567,900,,upstream,0,1,45,go"),
+        "our cost and the upstream's numbers travel together: {go}"
+    );
+
+    let plain = body
+        .lines()
+        .find(|line| line.starts_with("plain-1,"))
+        .expect("the plain row is exported");
+    assert!(
+        plain.ends_with(",upstream,,,,"),
+        "no billing block => four empty fields, never 0: {plain}"
     );
 }

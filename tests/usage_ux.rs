@@ -279,7 +279,7 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
     // The count lives inside the sentinel's `<td>`, which is what makes it legal.
     let sentinel_cell = fragment
         .body
-        .split("<td colspan=\"11\"")
+        .split("<td colspan=\"13\"")
         .nth(1)
         .expect("a sentinel cell");
     assert!(

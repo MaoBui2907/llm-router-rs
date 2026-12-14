@@ -40,7 +40,7 @@ use serde_json::json;
 use sqlx::FromRow;
 
 use crate::client_key::{self, AuthError};
-use crate::cost;
+use crate::cost::{self, UpstreamBilling};
 use crate::proxy::attempts::Plane;
 use crate::proxy::stream::StreamContext;
 use crate::proxy::usage::{Outcome, UsageRecord};
@@ -445,6 +445,8 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
                     tokens: None,
                     prices: failed.target.as_ref().map(|target| target.prices()),
                     cost_micro_usd: 0,
+                    // No winning response, so no billing block to read (HYP-464).
+                    upstream: UpstreamBilling::default(),
                     latency_ms: elapsed_ms(started),
                     ttft_ms: None,
                     error_code: Some(failed.error_code.clone()),
@@ -523,6 +525,10 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
     // (`https://verathos.ai/docs/api.md`). Everything downstream — cost, quota,
     // `usage_log` — is the same code for both.
     let tokens = tokens_for_plane(plane, &upstream.body);
+    // What the upstream says it billed (HYP-464). Read from the same bytes the
+    // client receives verbatim — nothing here rewrites the response, and a
+    // provider that reports no billing block yields four NULLs (`§7`).
+    let billing = cost::billing_from_body(&upstream.body);
     // The cost is the winning target's price (`docs/routing.md §8`), not the
     // alias default and not the price of a target that failed.
     let price = target.prices();
@@ -580,6 +586,7 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
             tokens,
             prices: Some(price),
             cost_micro_usd: charge.micro_usd,
+            upstream: billing.clone(),
             latency_ms: elapsed_ms(started),
             ttft_ms: None,
             error_code: upstream.error_code(),
@@ -600,6 +607,8 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
         stream,
         attempts = attempt_count,
         cost_micro_usd = charge.micro_usd,
+        upstream_cost_micro_usd = ?billing.cost_micro_usd,
+        billing_source = billing.billing_source.as_deref().unwrap_or("-"),
         total_tokens = usage.total_tokens,
         used_micro_usd = window.used_micro_usd,
         "proxied request"
@@ -858,6 +867,8 @@ async fn log_rejection(
             tokens: None,
             prices: None,
             cost_micro_usd: 0,
+            // Rejected before calling upstream: nothing reported a cost.
+            upstream: UpstreamBilling::default(),
             latency_ms: elapsed_ms(started),
             ttft_ms: None,
             error_code: Some(error_code.to_string()),

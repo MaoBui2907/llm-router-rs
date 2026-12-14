@@ -220,6 +220,140 @@ pub fn tokens_from_systemone_body(body: &[u8]) -> Option<TokenUsage> {
     })
 }
 
+/// Longest `opencode.billing_source` persisted. A longer value is truncated, never
+/// rejected: losing the whole `usage_log` row over a cosmetic string would be
+/// worse than losing its tail (`migrations/0007_usage_upstream_cost.sql`, U3).
+pub const MAX_BILLING_SOURCE_CHARS: usize = 32;
+
+/// The billing numbers the **upstream itself** reported for one request
+/// (`docs/schema.md §7`, HYP-464).
+///
+/// Every field is an `Option` on purpose: `None` means "the upstream did not
+/// report this", which is **not** the same as `0`. For a request inside the
+/// OpenCode Go allowance the upstream reports `cost = 0` and a non-zero
+/// `allowance` — collapsing the two would erase exactly the number the operator
+/// wants to see. Nothing here is ever derived from the alias price.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpstreamBilling {
+    /// `usage.cost` — USD deducted from the upstream balance, `0` when the
+    /// request stayed inside the Go allowance.
+    pub cost_micro_usd: Option<i64>,
+    /// `usage.opencode.list_cost` — list price of the same request.
+    pub list_cost_micro_usd: Option<i64>,
+    /// `usage.opencode.allowance` — USD this request consumed from the monthly
+    /// Go allowance.
+    pub allowance_micro_usd: Option<i64>,
+    /// `usage.opencode.billing_source` — `free|balance|go|go-plus|byok` today;
+    /// stored verbatim so a new value is not a lost row.
+    pub billing_source: Option<String>,
+}
+
+impl UpstreamBilling {
+    /// `true` when the upstream reported none of the four fields.
+    pub fn is_empty(&self) -> bool {
+        self.cost_micro_usd.is_none()
+            && self.list_cost_micro_usd.is_none()
+            && self.allowance_micro_usd.is_none()
+            && self.billing_source.is_none()
+    }
+}
+
+/// Read the upstream billing block out of a response body (`§7`).
+///
+/// Returns the all-`None` block for a provider that reports nothing — the caller
+/// then leaves the four columns NULL.
+pub fn billing_from_body(body: &[u8]) -> UpstreamBilling {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(value) => billing_from_usage(&value),
+        Err(_) => UpstreamBilling::default(),
+    }
+}
+
+/// Same extraction from an already-parsed value — the streaming tee reuses the
+/// event it parsed, exactly like [`tokens_from_usage`].
+///
+/// `usage.cost` sits at the top of the `usage` object; the OpenCode-specific
+/// fields sit under `usage.opencode` (`opencode.ai/docs/console/api/inference`
+/// §cost). A provider that reports neither yields an empty block.
+pub fn billing_from_usage(value: &Value) -> UpstreamBilling {
+    let Some(usage) = value.get("usage").and_then(Value::as_object) else {
+        return UpstreamBilling::default();
+    };
+    let opencode = usage.get("opencode").and_then(Value::as_object);
+    let nested = |key: &str| opencode.and_then(|object| object.get(key));
+    UpstreamBilling {
+        cost_micro_usd: usage.get("cost").and_then(usd_to_micro),
+        list_cost_micro_usd: nested("list_cost").and_then(usd_to_micro),
+        allowance_micro_usd: nested("allowance").and_then(usd_to_micro),
+        billing_source: nested("billing_source")
+            .and_then(Value::as_str)
+            .and_then(sanitise_billing_source),
+    }
+}
+
+/// Trim, bound and non-empty-or-`None`. Kept verbatim (case included): the value
+/// is upstream's own vocabulary, not ours to normalise.
+fn sanitise_billing_source(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_BILLING_SOURCE_CHARS).collect())
+}
+
+/// A JSON number in **USD** → integer micro-USD, without ever touching `f64`
+/// (`docs/schema.md`: money is an integer, in every table and every step).
+fn usd_to_micro(value: &Value) -> Option<i64> {
+    match value {
+        // `Number::to_string()` gives back the literal JSON form, so the decimal
+        // digits below are exactly what the provider sent.
+        Value::Number(number) => parse_usd_micro(&number.to_string()),
+        _ => None,
+    }
+}
+
+/// Parse a plain decimal (`0`, `0.000123`, `1.5e-6`) into micro-USD, rounding
+/// **half up** on the seventh decimal. Returns `None` for anything that is not a
+/// non-negative finite JSON number: a negative charge or a string is not evidence
+/// we may bill, and guessing 0 would be worse than NULL.
+fn parse_usd_micro(raw: &str) -> Option<i64> {
+    let raw = raw.trim().strip_prefix('+').unwrap_or(raw.trim());
+    if raw.starts_with('-') {
+        return None;
+    }
+    let (mantissa, exponent) = match raw.find(['e', 'E']) {
+        Some(index) => (&raw[..index], raw[index + 1..].parse::<i32>().ok()?),
+        None => (raw, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits: i128 = format!("{whole}{fraction}").parse().ok()?;
+    // value = digits × 10^(exponent − fraction.len()); micro = value × 10^6.
+    let shift = exponent - i32::try_from(fraction.len()).ok()? + 6;
+    let micro = scale_decimal(digits, shift)?;
+    i64::try_from(micro).ok()
+}
+
+/// `digits × 10^shift`, rounded half up, in `i128`; `None` on overflow.
+fn scale_decimal(digits: i128, shift: i32) -> Option<i128> {
+    if shift >= 0 {
+        let factor = 10_i128.checked_pow(u32::try_from(shift).ok()?)?;
+        digits.checked_mul(factor)
+    } else {
+        let divisor = 10_i128.checked_pow(u32::try_from(-shift).ok()?)?;
+        Some(digits.checked_add(divisor / 2)? / divisor)
+    }
+}
+
 fn json_i64(value: Option<&Value>) -> Option<i64> {
     value.and_then(json_i64_opt)
 }
@@ -412,5 +546,118 @@ mod tests {
         let parsed = tokens_from_body(huge).unwrap();
         assert_eq!(parsed.prompt, MAX_TOKENS_PER_FIELD);
         assert_eq!(parsed.completion, MAX_TOKENS_PER_FIELD);
+    }
+
+    // --- HYP-464: the billing block the upstream reports ---------------------
+
+    #[test]
+    fn go_cost_and_allowance_are_read_from_the_documented_shape() {
+        // `cost: 0` is a real report (inside the Go allowance), not "missing".
+        let body = br#"{"usage":{"prompt_tokens":10,"completion_tokens":4,
+            "cost":0,
+            "opencode":{"list_cost":0.000123,"allowance":0.0000456,
+                          "billing_source":"go","tokens":{"prompt":10}}}}"#;
+        let billing = billing_from_body(body);
+        assert_eq!(
+            billing.cost_micro_usd,
+            Some(0),
+            "0 USD deducted from balance"
+        );
+        assert_eq!(billing.list_cost_micro_usd, Some(123));
+        assert_eq!(billing.allowance_micro_usd, Some(46), "rounded half up");
+        assert_eq!(billing.billing_source.as_deref(), Some("go"));
+        assert!(!billing.is_empty());
+        // Tokens come from the same block, through the existing extractor.
+        assert_eq!(tokens_from_body(body).unwrap(), usage(10, 4, 0));
+    }
+
+    #[test]
+    fn a_balance_charged_request_keeps_its_cost_and_source() {
+        let body = br#"{"usage":{"prompt_tokens":1,"cost":1.234567,
+            "opencode":{"list_cost":1.234567,"allowance":0,"billing_source":"balance"}}}"#;
+        let billing = billing_from_body(body);
+        assert_eq!(billing.cost_micro_usd, Some(1_234_567));
+        assert_eq!(billing.allowance_micro_usd, Some(0), "0 into the allowance");
+        assert_eq!(billing.billing_source.as_deref(), Some("balance"));
+    }
+
+    #[test]
+    fn a_body_without_the_billing_block_is_all_none_never_zero() {
+        let plain = br#"{"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
+        let billing = billing_from_body(plain);
+        assert_eq!(billing, UpstreamBilling::default());
+        assert!(billing.is_empty());
+        assert_eq!(billing.cost_micro_usd, None, "AC-4: no cost reported");
+
+        // No usage block at all, and a non-JSON body: same answer.
+        assert!(billing_from_body(br#"{"choices":[]}"#).is_empty());
+        assert!(billing_from_body(b"not json").is_empty());
+    }
+
+    #[test]
+    fn partial_billing_keeps_the_fields_that_were_reported() {
+        let only_cost = br#"{"usage":{"prompt_tokens":1,"cost":0.5}}"#;
+        let billing = billing_from_body(only_cost);
+        assert_eq!(billing.cost_micro_usd, Some(500_000));
+        assert_eq!(billing.list_cost_micro_usd, None);
+        assert_eq!(billing.allowance_micro_usd, None);
+        assert_eq!(billing.billing_source, None);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_non_negative_number_is_none_not_zero() {
+        for body in [
+            &br#"{"usage":{"cost":"0.5"}}"#[..],
+            &br#"{"usage":{"cost":-0.5}}"#[..],
+            &br#"{"usage":{"cost":null}}"#[..],
+            &br#"{"usage":{"cost":true}}"#[..],
+            &br#"{"usage":{"cost":{}}}"#[..],
+        ] {
+            let billing = billing_from_body(body);
+            assert_eq!(
+                billing.cost_micro_usd,
+                None,
+                "body: {:?}",
+                std::str::from_utf8(body)
+            );
+        }
+    }
+
+    #[test]
+    fn usd_is_scaled_exactly_and_rounded_half_up() {
+        assert_eq!(parse_usd_micro("0"), Some(0));
+        assert_eq!(parse_usd_micro("0.000001"), Some(1));
+        assert_eq!(parse_usd_micro("0.0000005"), Some(1), "half rounds up");
+        assert_eq!(parse_usd_micro("0.0000004"), Some(0));
+        assert_eq!(parse_usd_micro("1.5"), Some(1_500_000));
+        assert_eq!(parse_usd_micro("12"), Some(12_000_000));
+        // Exponent notation survives, in both directions.
+        assert_eq!(parse_usd_micro("1e-6"), Some(1));
+        assert_eq!(parse_usd_micro("2.5E-7"), Some(0));
+        assert_eq!(parse_usd_micro("3e2"), Some(300_000_000));
+        // Out of range / not a number.
+        assert_eq!(parse_usd_micro("1e40"), None);
+        assert_eq!(parse_usd_micro("abc"), None);
+        assert_eq!(parse_usd_micro("."), None);
+    }
+
+    #[test]
+    fn billing_source_is_trimmed_bounded_and_never_blanks_the_row() {
+        let long = "x".repeat(MAX_BILLING_SOURCE_CHARS + 10);
+        let body = format!(r#"{{"usage":{{"opencode":{{"billing_source":"  {long}  "}}}}}}"#);
+        let billing = billing_from_body(body.as_bytes());
+        assert_eq!(
+            billing.billing_source.as_deref().map(str::len),
+            Some(MAX_BILLING_SOURCE_CHARS),
+            "a long source is truncated, not rejected"
+        );
+        let blank = br#"{"usage":{"opencode":{"billing_source":"   "}}}"#;
+        assert_eq!(billing_from_body(blank).billing_source, None);
+        let unknown = br#"{"usage":{"opencode":{"billing_source":"go-teams"}}}"#;
+        assert_eq!(
+            billing_from_body(unknown).billing_source.as_deref(),
+            Some("go-teams"),
+            "a source we have not seen yet is kept verbatim"
+        );
     }
 }

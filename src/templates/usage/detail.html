@@ -58,6 +58,24 @@
           <dt class="col-sm-4 text-body-secondary">Chi phí</dt>
           <dd class="col-sm-8 font-monospace mb-0">{{ row.cost }} USD</dd>
 
+          <dt class="col-sm-4 text-body-secondary">Cost upstream</dt>
+          <dd class="col-sm-8 font-monospace mb-0">
+            {% if !row.upstream_cost.is_empty() %}
+              {{ row.upstream_cost }} USD{% if !row.upstream_note.is_empty() %} <span class="text-body-secondary">{{ row.upstream_note }}</span>{% endif %}
+            {% else %}
+              <span class="text-body-secondary">— upstream không báo</span>
+            {% endif %}
+          </dd>
+
+          <dt class="col-sm-4 text-body-secondary">Hạn mức (request này)</dt>
+          <dd class="col-sm-8 font-monospace mb-0">
+            {% if !row.upstream_allowance.is_empty() %}
+              {{ row.upstream_allowance }} USD
+            {% else %}
+              <span class="text-body-secondary">— upstream không báo</span>
+            {% endif %}
+          </dd>
+
           <dt class="col-sm-4 text-body-secondary">Latency</dt>
           <dd class="col-sm-8 font-monospace mb-0">{{ row.latency }}</dd>
 

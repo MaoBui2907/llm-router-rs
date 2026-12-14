@@ -653,3 +653,81 @@ async fn an_opencode_go_alias_streams_byte_identical_frames_and_logs_the_usage_r
     assert_eq!(row.stream, 1, "the row records that it was a stream");
     assert_eq!(row.status_code, 200);
 }
+
+// ---------------------------------------------------------------------------
+// HYP-464 (HYP-461B) — the billing block in the final usage event
+// ---------------------------------------------------------------------------
+
+/// A stream whose `usage` event carries the billing block OpenCode Go reports,
+/// followed by a `usage` event with **only** token counters: the cost/allowance
+/// already reported must not be wiped by the later, poorer event.
+fn fixture_events_with_billing() -> Vec<Vec<u8>> {
+    vec![
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"chao\"}}]}\n\n"
+            .to_vec(),
+        // The event that reports what was billed (inside the Go allowance: cost 0).
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":10,\"total_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":0},\"cost\":0,\"opencode\":{\"list_cost\":0.000123,\"allowance\":0.0000456,\"billing_source\":\"go\"}}}\n\n"
+            .to_vec(),
+        // A later usage event with tokens only — no billing block at all.
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":10}}\n\n".to_vec(),
+        b"data: [DONE]\n\n".to_vec(),
+    ]
+}
+
+#[tokio::test]
+async fn the_billing_block_in_the_last_usage_event_is_logged() {
+    let plan = SsePlan::sse(fixture_events_with_billing());
+    let upstream = SseUpstream::start(plan.clone()).await;
+    let harness = Harness::start().await;
+    let (key, key_id, _) = seed(&harness, &upstream.base_url, "go-flash").await;
+
+    let reply = stream(&harness, &key, "go-flash").await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body(),
+        plan.wire_body(),
+        "AC-2: the frames are forwarded byte for byte, billing block included"
+    );
+
+    let rows = usage_rows_when(&harness, 1).await;
+    let row = &rows[0];
+    assert_eq!(row.cost_micro_usd, 10, "our price still decides the charge");
+    assert_eq!(
+        row.upstream_cost_micro_usd,
+        Some(0),
+        "0 USD from the balance is a report, not 'missing'"
+    );
+    assert_eq!(row.upstream_list_cost_micro_usd, Some(123));
+    assert_eq!(
+        row.upstream_allowance_micro_usd,
+        Some(46),
+        "a later usage event without billing data must not wipe this"
+    );
+    assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
+
+    // Quota still settles on our own number only.
+    let window = harness
+        .window(key_id, "month")
+        .await
+        .expect("the month window exists");
+    assert_eq!(window.used_micro_usd, 10);
+    assert_eq!(window.pending_micro_usd, 0);
+}
+
+/// A stream that never reports a billing block keeps the four columns NULL.
+#[tokio::test]
+async fn a_stream_without_a_billing_block_leaves_them_null() {
+    let plan = SsePlan::sse(fixture_events());
+    let upstream = SseUpstream::start(plan).await;
+    let harness = Harness::start().await;
+    let (key, _, _) = seed(&harness, &upstream.base_url, "ds-flash").await;
+
+    let reply = stream(&harness, &key, "ds-flash").await;
+    assert_eq!(reply.status, 200);
+
+    let rows = usage_rows_when(&harness, 1).await;
+    let row = &rows[0];
+    assert_eq!(row.upstream_cost_micro_usd, None);
+    assert_eq!(row.upstream_allowance_micro_usd, None);
+    assert_eq!(row.upstream_billing_source, None);
+}

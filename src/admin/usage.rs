@@ -54,7 +54,8 @@ pub const CSV_CHANNEL_DEPTH: usize = 8;
 /// (`docs/tasks.md §T6` AC-3).
 pub const CSV_HEADER: &str = "request_id,ts,key_label,alias,provider_name,upstream_model,outcome,\
 stream,status_code,prompt_tokens,completion_tokens,cached_tokens,cost_micro_usd,latency_ms,\
-ttft_ms,usage_source\n";
+ttft_ms,usage_source,upstream_cost_micro_usd,upstream_list_cost_micro_usd,\
+upstream_allowance_micro_usd,upstream_billing_source\n";
 
 /// The `outcome` values `migrations/0001_init.sql` allows.
 pub const OUTCOMES: [&str; 5] = [
@@ -332,11 +333,18 @@ struct UsageRow {
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
     usage_source: String,
+    /// HYP-464: what the upstream reported, NULL when it reported nothing.
+    upstream_cost_micro_usd: Option<i64>,
+    upstream_list_cost_micro_usd: Option<i64>,
+    upstream_allowance_micro_usd: Option<i64>,
+    upstream_billing_source: Option<String>,
 }
 
 const SELECT_COLUMNS: &str = "SELECT id, request_id, ts, client_key_id, key_label, alias, \
      provider_name, upstream_model, outcome, stream, status_code, prompt_tokens, \
-     completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source \
+     completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, \
+     upstream_cost_micro_usd, upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
+     upstream_billing_source \
      FROM usage_log";
 
 fn bind_all<'q, O>(
@@ -387,7 +395,15 @@ pub struct UsageRowView {
     pub prompt: String,
     pub completion: String,
     pub cached: String,
+    /// `cost_micro_usd` — **our** price snapshot × tokens (`docs/schema.md §7.1`).
     pub cost: String,
+    /// `upstream_cost_micro_usd`, formatted; empty = upstream reported no cost
+    /// (the template renders an em dash with a title, never a fake `0`).
+    pub upstream_cost: String,
+    /// Second line of the same cell: list price and billing source, when known.
+    pub upstream_note: String,
+    /// `upstream_allowance_micro_usd`, formatted; empty = not reported.
+    pub upstream_allowance: String,
     pub status: String,
     pub outcome: String,
     /// Bootstrap variant for the outcome badge (`success` / `warning` /
@@ -412,6 +428,25 @@ fn opt_ms(value: Option<i64>) -> String {
         Some(value) => format!("{} ms", view::thousands(value)),
         None => "—".to_string(),
     }
+}
+
+/// A micro-USD amount from the upstream, or an empty string when it reported
+/// none. Empty (not `—`) so the template can add its own label and a `title`.
+fn upstream_usd(value: Option<i64>) -> String {
+    value.map(view::micro_usd).unwrap_or_default()
+}
+
+/// The muted second line of the "upstream" cell: list price and billing source,
+/// whichever the upstream sent. Empty when it sent neither.
+fn upstream_note(list_cost_micro_usd: Option<i64>, billing_source: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(list) = list_cost_micro_usd {
+        parts.push(format!("list {}", view::micro_usd(list)));
+    }
+    if let Some(source) = billing_source {
+        parts.push(source.to_string());
+    }
+    parts.join(" · ")
 }
 
 impl From<UsageRow> for UsageRowView {
@@ -439,6 +474,12 @@ impl From<UsageRow> for UsageRowView {
             completion: opt_tokens(row.completion_tokens),
             cached: opt_tokens(row.cached_tokens),
             cost: view::micro_usd(row.cost_micro_usd),
+            upstream_cost: upstream_usd(row.upstream_cost_micro_usd),
+            upstream_note: upstream_note(
+                row.upstream_list_cost_micro_usd,
+                row.upstream_billing_source.as_deref(),
+            ),
+            upstream_allowance: upstream_usd(row.upstream_allowance_micro_usd),
             status: row
                 .status_code
                 .map(|code| code.to_string())
@@ -817,11 +858,17 @@ struct CsvRow {
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
     usage_source: String,
+    upstream_cost_micro_usd: Option<i64>,
+    upstream_list_cost_micro_usd: Option<i64>,
+    upstream_allowance_micro_usd: Option<i64>,
+    upstream_billing_source: Option<String>,
 }
 
 const CSV_COLUMNS: &str = "SELECT id, ts, request_id, key_label, alias, provider_name, \
      upstream_model, outcome, stream, status_code, prompt_tokens, completion_tokens, \
-     cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source FROM usage_log";
+     cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, \
+     upstream_cost_micro_usd, upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
+     upstream_billing_source FROM usage_log";
 
 /// Quote one CSV field (RFC 4180): double the quotes, wrap when needed.
 fn csv_field(value: &str) -> String {
@@ -857,6 +904,10 @@ fn csv_line(row: &CsvRow) -> String {
         csv_number(row.latency_ms),
         csv_number(row.ttft_ms),
         csv_field(&row.usage_source),
+        csv_number(row.upstream_cost_micro_usd),
+        csv_number(row.upstream_list_cost_micro_usd),
+        csv_number(row.upstream_allowance_micro_usd),
+        csv_field(row.upstream_billing_source.as_deref().unwrap_or("")),
     ];
     let mut line = fields.join(",");
     line.push('\n');
