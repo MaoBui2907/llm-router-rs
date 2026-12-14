@@ -1,16 +1,23 @@
 /**
- * Tests for `scripts/issue-gate.mjs` (HYP-376). No dependency, no network, no
- * real `multica` call: the CLI is a bash shim on PATH that records its argv and
- * replies from a fixture file.
+ * Tests for `scripts/issue-gate.mjs` (HYP-376, CI gate HYP-465). No dependency,
+ * no network, no real `multica`/`gh` call: both CLIs are bash shims on PATH that
+ * record their argv and reply from fixture files.
  *
  *   node --test scripts/
  *
  * Two halves, matching how the gate can fail:
- *   1. the pure decision function — which comment counts as the nearest verdict,
- *      and who is allowed to write one;
+ *   1. the pure decision functions — which comment counts as the nearest verdict,
+ *      who is allowed to write one, and what a `statusCheckRollup` means
+ *      (`scripts/lib/issue-ci.mjs`);
  *   2. the process — exit codes, and the invariant that a blocked run never
  *      calls `multica issue status` (AC-2), plus exactly one write attempt when
  *      the platform refuses (no retry, exit 2).
+ *
+ * The CI half exists because of HYP-464: the gate wrote `done` at 00:34:55 while
+ * PR #59's `fmt + clippy + test` job was still running, and that job died at
+ * 00:35:56 with `error[E0599]`. Verdict QA and verdict CTO were both PASS — both
+ * only ever compiled with the local toolchain. The regression case below is that
+ * exact state: correct verdict, correct head, one red check.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +28,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { REVIEWERS, QA_AGENT_ID, decide, parseVerdicts } from './lib/issue-gate.mjs';
+import { decideCi, findPrForHead, parseHeadSha, resolveHeadSha, summarizeRollup } from './lib/issue-ci.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'issue-gate.mjs');
@@ -54,10 +62,58 @@ exit 64
 `;
 
 /**
- * Run the gate with the shim as its CLI.
+ * A shim `gh`: only `gh pr list` is expected, and it replies from a fixture.
+ * `gh` argv is recorded with a `gh ` prefix so assertions about `multica` calls
+ * keep reading the same way.
+ */
+const GH_SHIM = `#!/usr/bin/env bash
+set -u
+printf 'gh %s\\n' "$*" >> "$GATE_TEST_RECORD"
+if [ "\${1:-} \${2:-}" = "pr list" ]; then
+  if [ -n "\${GATE_TEST_PRS_FILE:-}" ]; then cat "$GATE_TEST_PRS_FILE"; else printf '[]\\n'; fi
+  if [ -n "\${GATE_TEST_GH_STDERR:-}" ]; then printf '%s\\n' "$GATE_TEST_GH_STDERR" >&2; fi
+  exit "\${GATE_TEST_GH_EXIT:-0}"
+fi
+printf 'unexpected gh command: %s\\n' "$*" >&2
+exit 64
+`;
+
+/** Head mà verdict/PR fixture dùng chung — SHA thật của HYP-464 (PR #59). */
+const HEAD = '0f51ce00a3f8aa09c0211907701f5de49ada5315';
+
+/**
+ * Một PR xanh trên `head`. Mặc định của mọi scenario: các test cũ mô tả luật
+ * verdict, không mô tả CI, nên chúng phải chạy trên một PR xanh bình thường.
+ * @param {string} head
+ */
+function greenPr(head = HEAD) {
+  return [
+    {
+      number: 59,
+      headRefOid: head,
+      state: 'OPEN',
+      mergeStateStatus: 'CLEAN',
+      url: 'https://github.com/MaoBui2907/llm-router-rs/pull/59',
+      statusCheckRollup: [
+        { __typename: 'CheckRun', name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'SUCCESS' },
+        {
+          __typename: 'CheckRun',
+          name: 'workflows (actionlint + compose config + image tags)',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+        },
+        { __typename: 'StatusContext', context: 'issue-gate (node --test)', state: 'SUCCESS' },
+      ],
+    },
+  ];
+}
+
+/**
+ * Run the gate with the shims as its CLIs.
  *
  * @param {{comments?: unknown[], args: string[], statusExit?: number, statusStderr?: string,
- *          listExit?: number, useEnvCliPath?: boolean}} scenario
+ *          listExit?: number, useEnvCliPath?: boolean, prs?: unknown[]|null,
+ *          ghExit?: number, ghStderr?: string}} scenario
  */
 function runGate(scenario) {
   const dir = mkdtempSync(join(tmpdir(), 'issue-gate-test-'));
@@ -66,20 +122,29 @@ function runGate(scenario) {
   const shim = join(bin, 'multica');
   writeFileSync(shim, SHIM);
   chmodSync(shim, 0o755);
+  const ghShim = join(bin, 'gh');
+  writeFileSync(ghShim, GH_SHIM);
+  chmodSync(ghShim, 0o755);
 
   const record = join(dir, 'argv.log');
   const commentsFile = join(dir, 'comments.json');
   writeFileSync(record, '');
   writeFileSync(commentsFile, JSON.stringify(scenario.comments ?? []));
+  const prsFile = join(dir, 'prs.json');
+  writeFileSync(prsFile, JSON.stringify(scenario.prs ?? greenPr()));
 
   const env = { ...process.env };
   delete env.MULTICA_CLI_PATH;
+  delete env.ISSUE_GATE_GH;
   env.PATH = `${bin}:${env.PATH}`;
   env.GATE_TEST_RECORD = record;
   env.GATE_TEST_COMMENTS = commentsFile;
+  env.GATE_TEST_PRS_FILE = prsFile;
   env.GATE_TEST_STATUS_EXIT = String(scenario.statusExit ?? 0);
   env.GATE_TEST_STATUS_STDERR = scenario.statusStderr ?? '';
   env.GATE_TEST_LIST_EXIT = String(scenario.listExit ?? 0);
+  env.GATE_TEST_GH_EXIT = String(scenario.ghExit ?? 0);
+  env.GATE_TEST_GH_STDERR = scenario.ghStderr ?? '';
   // The env-var mode must not fall back to PATH: point it at a path that would
   // fail loudly if the gate ignored it.
   if (scenario.useEnvCliPath) env.MULTICA_CLI_PATH = shim;
@@ -100,6 +165,7 @@ function runGate(scenario) {
     argv,
     listCalls: argv.filter((line) => line.startsWith('issue comment list')),
     statusCalls: argv.filter((line) => line.startsWith('issue status')),
+    ghCalls: argv.filter((line) => line.startsWith('gh ')),
   };
 }
 
@@ -288,8 +354,8 @@ test('requireVerdict=false: chỉ đổi quyết định, giữ nguyên verdict 
 // ------------------------------------------------------------------ process
 
 const PASS_FIXTURE = [
-  comment('## Bàn giao — head abc', ENGINEER, '2026-12-04T08:00:00+07:00'),
-  comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00'),
+  comment(`## Bàn giao — head ${HEAD}`, ENGINEER, '2026-12-04T08:00:00+07:00'),
+  comment(`## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`, CTO, '2026-12-04T09:00:00+07:00'),
 ];
 
 const FAIL_FIXTURE = [
@@ -339,6 +405,7 @@ test('AC-1: PASS → exit 0 và gọi `issue status` đúng một lần', () => 
   assert.equal(run.statusCalls.length, 1);
   assert.equal(run.statusCalls[0], `issue status ${ISSUE} done --output json`);
   assert.match(run.stdout, /PASS→allow/);
+  assert.match(run.stdout, /CI→GREEN/, run.stdout);
 });
 
 test('AC-1: --dry-run trên PASS → exit 0, không có lệnh ghi nào', () => {
@@ -468,7 +535,9 @@ test('MULTICA_CLI_PATH được ưu tiên hơn `multica` trên PATH', () => {
 });
 
 test('--allow-qa cho phép verdict QA PASS, nhưng QA không tự mở cổng khi thiếu cờ', () => {
-  const fixture = [comment('## QA — PASS', QA_AGENT_ID, '2026-12-04T09:00:00+07:00')];
+  const fixture = [
+    comment(`## QA — PASS\n\n**Head SHA: \`${HEAD}\`**`, QA_AGENT_ID, '2026-12-04T09:00:00+07:00'),
+  ];
   const without = runGate({ comments: fixture, args: ['done', '--issue', ISSUE] });
   assert.equal(without.code, 1);
   assert.equal(without.statusCalls.length, 0);
@@ -484,7 +553,12 @@ test('CLI: QA FAIL 10:00 + CTO PASS 11:00 ⇒ “bỏ qua” là QA, verdict dù
   const run = runGate({
     comments: [
       comment('## QA — FAIL', QA_AGENT_ID, '2026-12-04T10:00:00+07:00', 'qa-1'),
-      comment('## Duyệt CTO — PASS', CTO, '2026-12-04T11:00:00+07:00', 'cto-1'),
+      comment(
+        `## Duyệt CTO — PASS\n\n**Head SHA: \`${HEAD}\`**`,
+        CTO,
+        '2026-12-04T11:00:00+07:00',
+        'cto-1',
+      ),
     ],
     args: ['done', '--issue', ISSUE, '--dry-run'],
   });
@@ -513,4 +587,293 @@ test('script không chứa secret và không phụ thuộc package ngoài', () =
     assert.ok(specifier.startsWith('node:') || specifier.startsWith('./'), `import lạ: ${specifier}`);
   }
   assert.ok(existsSync(join(HERE, 'lib', 'issue-gate.mjs')));
+});
+
+// ------------------------------------------------- CI gate, pure logic (HYP-465)
+
+/** PR xanh với rollup/field tuỳ ý — dựng fixture ở một chỗ. */
+function prWith(rollup, overrides = {}) {
+  const [pr] = greenPr(overrides.headRefOid ?? HEAD);
+  return [{ ...pr, ...overrides, statusCheckRollup: rollup }];
+}
+
+test('parseHeadSha: nhận đúng các dạng đã có trong issue thật', () => {
+  const cases = [
+    [`**Head SHA: \`${HEAD}\`**`, HEAD],
+    [`Head SHA: ${HEAD}`, HEAD],
+    [`\`Head SHA:\` \`${HEAD}\``, HEAD],
+    [`**Head SHA:** ${HEAD.toUpperCase()}`, HEAD],
+    ['Head SHA: `0f51ce0`', '0f51ce0'],
+  ];
+  for (const [body, expected] of cases) {
+    assert.equal(parseHeadSha(body), expected, body);
+  }
+  // Không có head, hoặc quá ngắn để so được ⇒ null (không đoán bừa).
+  for (const body of ['## Duyệt CTO — PASS', 'head: abc', 'Head SHA: 0f51ce', '']) {
+    assert.equal(parseHeadSha(body), null, body);
+  }
+  assert.equal(parseHeadSha(undefined), null);
+});
+
+test('summarizeRollup: FAILURE/TIMED_OUT/CANCELLED/ERROR là đỏ, chưa xong là vàng', () => {
+  const rollup = [
+    { name: 'green', status: 'COMPLETED', conclusion: 'SUCCESS' },
+    { name: 'skipped', status: 'COMPLETED', conclusion: 'SKIPPED' },
+    { name: 'red', status: 'COMPLETED', conclusion: 'FAILURE' },
+    { name: 'timeout', status: 'COMPLETED', conclusion: 'TIMED_OUT' },
+    { name: 'cancelled', status: 'COMPLETED', conclusion: 'CANCELLED' },
+    { name: 'legacy', state: 'ERROR' },
+    { name: 'running', status: 'IN_PROGRESS', conclusion: null },
+    { name: 'queued', status: 'QUEUED', conclusion: null },
+    { name: 'expected', state: 'PENDING' },
+    { name: 'done-no-conclusion', status: 'COMPLETED', conclusion: null },
+  ];
+  const summary = summarizeRollup(rollup);
+  assert.equal(summary.total, 10);
+  assert.deepEqual(summary.failing.sort(), ['cancelled', 'legacy', 'red', 'timeout']);
+  assert.deepEqual(summary.passing.sort(), ['green', 'skipped']);
+  assert.deepEqual(summary.pending.sort(), ['done-no-conclusion', 'expected', 'queued', 'running']);
+  assert.deepEqual(summarizeRollup(null), { total: 0, passing: [], failing: [], pending: [] });
+});
+
+test('findPrForHead: so khớp headRefOid, ưu tiên PR đang mở', () => {
+  const prs = [
+    { number: 1, headRefOid: 'aaa', state: 'CLOSED' },
+    { number: 7, headRefOid: HEAD, state: 'OPEN' },
+    { number: 9, headRefOid: HEAD, state: 'MERGED' },
+  ];
+  assert.equal(findPrForHead(prs, HEAD).number, 7, 'OPEN thắng MERGED/CLOSED');
+  assert.equal(findPrForHead(prs, '0f51ce0').number, 7, 'SHA ngắn so theo tiền tố');
+  assert.equal(findPrForHead(prs, 'deadbee'), null);
+  assert.equal(findPrForHead(null, HEAD), null);
+});
+
+test('decideCi: --no-ci là allow có cảnh báo; không tìm thấy PR là block', () => {
+  const skipped = decideCi({ headSha: HEAD, prs: [], noCi: true });
+  assert.equal(skipped.outcome, 'allow');
+  assert.equal(skipped.code, 'SKIPPED');
+  assert.match(skipped.note, /--no-ci/);
+
+  const noPr = decideCi({ headSha: HEAD, prs: greenPr('ffffffffffffffffffffffffffffffffffffffff') });
+  assert.equal(noPr.outcome, 'block');
+  assert.equal(noPr.code, 'NO_PR');
+  assert.match(noPr.reason, /không tìm thấy PR/);
+});
+
+test('resolveHeadSha: verdict ghi head thì dùng verdict, không thì rơi về comment mới nhất', () => {
+  const comments = [
+    comment(`## Bàn giao\n\n**Head SHA: \`${HEAD}\`**`, ENGINEER, '2026-12-04T08:00:00+07:00', 'handoff'),
+    comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00', 'cto'),
+  ];
+  const verdict = decide(comments).latest;
+  const resolved = resolveHeadSha(comments, verdict);
+  assert.equal(resolved.sha, HEAD);
+  assert.equal(resolved.source, 'comment');
+  assert.equal(resolved.commentId, 'handoff');
+
+  const pinned = resolveHeadSha(
+    [comment(`## Duyệt CTO — PASS\n\nHead SHA: ${'a'.repeat(40)}`, CTO, '2026-12-04T09:00:00+07:00', 'cto')],
+    { commentId: 'cto', headSha: 'a'.repeat(40) },
+  );
+  assert.equal(pinned.source, 'verdict');
+
+  assert.deepEqual(resolveHeadSha([comment('## Bàn giao — không head', ENGINEER, '2026-12-04T08:00:00+07:00')], null), {
+    sha: null,
+    source: 'none',
+    commentId: null,
+  });
+});
+
+// --------------------------------------------- CI gate, through the CLI (HYP-465)
+
+// Sự cố thật HYP-464: verdict QA + CTO đều PASS đúng head `0f51ce0`, gate ghi
+// `done` lúc 00:34:55, job `fmt + clippy + test` chết lúc 00:35:56 với E0599.
+// Đây chính là trạng thái đó — head khớp, verdict hợp lệ, **một check đỏ**.
+test('HYP-464 hồi quy: verdict PASS đúng head + một check FAILURE ⇒ exit 1, không ghi done', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([
+      { name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' },
+      { name: 'workflows', status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ]),
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(run.statusCalls.length, 0, `đã ghi trạng thái: ${run.statusCalls.join(' | ')}`);
+  assert.match(run.stdout, /CI→RED/);
+  assert.match(run.stderr, /fmt \+ clippy \+ test/);
+  assert.match(run.stderr, /check đỏ/);
+});
+
+test('CI chưa có kết quả: check đang chạy ⇒ exit 1, không ghi', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'IN_PROGRESS', conclusion: null }]),
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→PENDING/);
+  assert.match(run.stderr, /chưa xong/);
+});
+
+test('CI chưa có kết quả: rollup rỗng ⇒ exit 1, không ghi', () => {
+  const run = runGate({ comments: PASS_FIXTURE, prs: prWith([]), args: ['done', '--issue', ISSUE] });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→NO_CHECKS/);
+  assert.match(run.stderr, /chưa có check nào/);
+});
+
+test('PR head lệch `Head SHA:` của verdict ⇒ exit 1, không ghi', () => {
+  const movedHead = 'af2a8873e29e340b2188bb73e6f27311cdce5a6a';
+  const run = runGate({ comments: PASS_FIXTURE, prs: greenPr(movedHead), args: ['done', '--issue', ISSUE] });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→NO_PR/);
+  assert.match(run.stderr, new RegExp(HEAD));
+});
+
+test('PR conflict (mergeStateStatus: DIRTY) ⇒ exit 1, không ghi', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'SUCCESS' }], {
+      mergeStateStatus: 'DIRTY',
+    }),
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→CONFLICT/);
+  assert.match(run.stderr, /conflict/);
+});
+
+test('head khớp + mọi check xanh ⇒ exit 0, ghi done đúng một lần', () => {
+  const run = runGate({ comments: PASS_FIXTURE, args: ['done', '--issue', ISSUE] });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 1);
+  assert.equal(run.statusCalls[0], `issue status ${ISSUE} done --output json`);
+  assert.match(run.stdout, /CI→GREEN/);
+  assert.match(run.stdout, /3 xanh, 0 đỏ, 0 chưa xong/);
+  assert.equal(run.ghCalls.length, 1, run.ghCalls.join(' | '));
+  assert.match(run.ghCalls[0], /^gh pr list --state all --json /);
+});
+
+test('`--no-ci` bỏ qua CI (repo không có CI/PR), in cảnh báo, không gọi gh', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['done', '--issue', ISSUE, '--no-ci'],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 1);
+  assert.equal(run.ghCalls.length, 0, '--no-ci không được đọc PR');
+  assert.match(run.stdout, /CI→SKIPPED/);
+  assert.match(run.stderr, /cảnh báo: --no-ci/);
+});
+
+test('`in_review` không cần CI: CI đỏ vẫn bàn giao được, và không gọi gh', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['in_review', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.statusCalls.length, 1);
+  assert.equal(run.ghCalls.length, 0);
+  assert.match(run.stdout, /CI→SKIPPED/);
+});
+
+test('`--require-verdict` áp luật CI cho cả status khác done', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    prs: prWith([{ name: 'fmt + clippy + test', status: 'COMPLETED', conclusion: 'FAILURE' }]),
+    args: ['in_review', '--issue', ISSUE, '--require-verdict'],
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→RED/);
+});
+
+test('`Head SHA` ngắn trong verdict vẫn khớp headRefOid đầy đủ', () => {
+  const run = runGate({
+    comments: [
+      comment('## Bàn giao', ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment('## Duyệt CTO — PASS\n\nHead SHA: `0f51ce0`', CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /CI→GREEN/);
+});
+
+test('verdict cũ không ghi Head SHA ⇒ rơi về comment bàn giao, in rõ nguồn', () => {
+  const run = runGate({
+    comments: [
+      comment(`## Bàn giao\n\n**Head SHA: \`${HEAD}\`**`, ENGINEER, '2026-12-04T08:00:00+07:00', 'handoff'),
+      comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00', 'cto-1'),
+    ],
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /Head SHA lấy từ comment handoff/);
+});
+
+test('không có Head SHA ở đâu ⇒ exit 1, chỉ đúng cách sửa', () => {
+  const run = runGate({
+    comments: [
+      comment('## Bàn giao — không có head', ENGINEER, '2026-12-04T08:00:00+07:00'),
+      comment('## Duyệt CTO — PASS', CTO, '2026-12-04T09:00:00+07:00'),
+    ],
+    args: ['done', '--issue', ISSUE],
+  });
+  assert.equal(run.code, 1);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stdout, /CI→NO_HEAD/);
+  assert.match(run.stderr, /Head SHA/);
+  assert.match(run.stderr, /--no-ci/);
+});
+
+test('`gh` lỗi ⇒ exit 2 (không kết luận được), không ghi trạng thái', () => {
+  const run = runGate({
+    comments: PASS_FIXTURE,
+    args: ['done', '--issue', ISSUE],
+    ghExit: 1,
+    ghStderr: 'gh: not logged in',
+  });
+  assert.equal(run.code, 2);
+  assert.equal(run.statusCalls.length, 0);
+  assert.match(run.stderr, /gh: not logged in/);
+  assert.match(run.stderr, /--no-ci/);
+});
+
+test('`gh pr list` trả JSON hỏng ⇒ exit 2, không ghi', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'issue-gate-badgh-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'multica'), SHIM);
+  writeFileSync(join(bin, 'gh'), GH_SHIM);
+  chmodSync(join(bin, 'multica'), 0o755);
+  chmodSync(join(bin, 'gh'), 0o755);
+  const record = join(dir, 'argv.log');
+  writeFileSync(record, '');
+  const commentsFile = join(dir, 'comments.json');
+  writeFileSync(commentsFile, JSON.stringify(PASS_FIXTURE));
+  const prsFile = join(dir, 'prs.json');
+  writeFileSync(prsFile, 'not json');
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    GATE_TEST_RECORD: record,
+    GATE_TEST_COMMENTS: commentsFile,
+    GATE_TEST_PRS_FILE: prsFile,
+  };
+  delete env.MULTICA_CLI_PATH;
+  delete env.ISSUE_GATE_GH;
+  const result = spawnSync(process.execPath, [SCRIPT, 'done', '--issue', ISSUE], { encoding: 'utf8', env });
+  const argv = readFileSync(record, 'utf8').split('\n').filter(Boolean);
+  rmSync(dir, { recursive: true, force: true });
+  assert.equal(result.status, 2);
+  assert.equal(argv.filter((line) => line.startsWith('issue status')).length, 0);
+  assert.match(result.stderr, /không phải JSON/);
 });
