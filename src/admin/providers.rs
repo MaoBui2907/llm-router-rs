@@ -1760,9 +1760,9 @@ async fn dialog_for_row(
         display_name: row.display_name.clone(),
         enabled: row.enabled == 1,
         provider_id: row.id,
-        // The key card is the same markup the detail page uses; it posts with
-        // `back=<slug>` so every action returns to this dialog instead of
-        // navigating to `/providers/{id}`.
+        // The key card is the same markup the detail page uses, and every key
+        // action answers with that card — so the dialog never navigates away
+        // from the pool it is showing.
         key_pool: load_key_rows(state, row.id).await?,
         keyless: row.auth_kind == "none",
         key_error: String::new(),
