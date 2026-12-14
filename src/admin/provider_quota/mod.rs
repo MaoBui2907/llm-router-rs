@@ -40,13 +40,26 @@ pub const QUOTA_TIMEOUT: Duration = Duration::from_secs(8);
 /// upstream liên tục; số liệu quota cũng không cần tươi từng giây.
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// Một dòng số liệu hiển thị được: nhãn, giá trị đã format sẵn, và thời điểm reset
-/// (rỗng = upstream không công bố).
+/// Ngưỡng "gần hạn mức" của thanh tiến trình: từ **80 %** trở lên đổi màu cảnh
+/// báo, từ **100 %** trở lên là vượt hạn mức. Một hằng chung cho mọi adapter:
+/// upstream công bố hạn mức nhưng không công bố ngưỡng, và provider không có
+/// trường cấu hình ngưỡng (khác `warn_ratio_pct` của client key — bên đó admin tự
+/// đặt cho từng key).
+pub const NEAR_LIMIT_PERCENT: u32 = 80;
+
+/// Một dòng số liệu hiển thị được: nhãn, giá trị đã format sẵn, thời điểm reset
+/// (rỗng = upstream không công bố), và — khi metric có **mẫu số thật** — phần
+/// trăm đã dùng để vẽ thanh tiến trình (HYP-468).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaMetric {
     pub label: String,
     pub value: String,
     pub reset_at: String,
+    /// Phần trăm đã dùng theo đơn vị **1/100 %** (basis point), hoặc `None` khi
+    /// metric không có mẫu số (số dư tiền, "không giới hạn", nhãn gói…). Số
+    /// nguyên thay vì `f64` để `QuotaMetric` vẫn so sánh được (`Eq`) và ngưỡng
+    /// màu là so sánh số nguyên, không phải so dấu phẩy động.
+    percent_bp: Option<u32>,
 }
 
 impl QuotaMetric {
@@ -55,6 +68,7 @@ impl QuotaMetric {
             label: label.into(),
             value: value.into(),
             reset_at: String::new(),
+            percent_bp: None,
         }
     }
 
@@ -62,6 +76,74 @@ impl QuotaMetric {
         self.reset_at = reset_at.into();
         self
     }
+
+    /// Gắn phần trăm đã dùng do **upstream công bố** (vd meter `percent` của gói
+    /// thuê bao). `NaN`/vô cực/âm là body hỏng ⇒ không có thanh, không bịa 0 %.
+    /// Giá trị > 100 được giữ nguyên ở đây: nó là chuyện thật (đã vượt hạn mức),
+    /// chỉ riêng độ rộng thanh là bị kẹp ở [`QuotaMetric::bar_percent`].
+    pub fn with_percent(mut self, percent: f64) -> Self {
+        self.percent_bp = basis_points(percent);
+        self
+    }
+
+    /// Gắn phần trăm đã dùng tính từ `used / limit` (vd `used/cap` của một
+    /// window, `usage/limit` của một key). `limit` 0/âm/không hữu hạn ⇒ metric
+    /// **không** có thanh: không có mẫu số thì không có tỉ lệ.
+    pub fn with_ratio(mut self, used: f64, limit: f64) -> Self {
+        if limit.is_finite() && limit > 0.0 && used.is_finite() && used >= 0.0 {
+            self.percent_bp = basis_points(used / limit * 100.0);
+        }
+        self
+    }
+
+    /// `false` ⇒ template không vẽ thanh, chỉ hiện chữ như trước HYP-468.
+    pub fn has_percent(&self) -> bool {
+        self.percent_bp.is_some()
+    }
+
+    /// Số nguyên % cho `aria-valuenow` và độ rộng thanh: luôn trong `0..=100`.
+    /// Con số **thật** (kể cả 137 %) vẫn nằm trong [`QuotaMetric::value`] — kẹp
+    /// độ rộng không được phép giấu việc đã vượt hạn mức.
+    pub fn bar_percent(&self) -> u32 {
+        match self.percent_bp {
+            Some(bp) => (bp / 100).min(100),
+            None => 0,
+        }
+    }
+
+    pub fn is_over_limit(&self) -> bool {
+        self.percent_bp.is_some_and(|bp| bp >= 100 * 100)
+    }
+
+    pub fn is_near_limit(&self) -> bool {
+        self.percent_bp
+            .is_some_and(|bp| bp >= NEAR_LIMIT_PERCENT * 100)
+    }
+
+    /// Phần class thêm vào `.progress-bar` (rỗng = bình thường). Chỉ dùng token
+    /// Bootstrap có sẵn như `keys/table.html`, không thêm CSS mới.
+    pub fn bar_tone(&self) -> &'static str {
+        if self.is_over_limit() {
+            " bg-danger"
+        } else if self.is_near_limit() {
+            " bg-warning"
+        } else {
+            ""
+        }
+    }
+}
+
+/// `f64` % → basis point, từ chối mọi giá trị không phải số thực hữu hạn ≥ 0.
+fn basis_points(percent: f64) -> Option<u32> {
+    if !percent.is_finite() || percent < 0.0 {
+        return None;
+    }
+    let bp = (percent * 100.0).round();
+    // Trần hợp lý: 42 949 672 % — cao hơn thế là body rác, không phải số liệu.
+    if bp >= f64::from(u32::MAX) {
+        return None;
+    }
+    Some(bp as u32)
 }
 
 /// Kết quả đọc quota của **một** đối tượng (provider hoặc một key trong pool).
@@ -444,6 +526,73 @@ mod tests {
             "unsupported"
         );
         assert_eq!(QuotaOutcome::Failed("x".into()).status(), "error");
+    }
+
+    fn metric_with(value: &str) -> QuotaMetric {
+        QuotaMetric::new("Hạn mức", value)
+    }
+
+    #[test]
+    fn a_metric_without_a_denominator_never_draws_a_bar() {
+        assert!(!metric_with("không giới hạn").has_percent());
+        assert!(!metric_with("110").has_percent());
+        assert_eq!(metric_with("110").bar_percent(), 0);
+        // No denominator on purpose: a bar would invent a proportion.
+        assert_eq!(metric_with("110").bar_tone(), "");
+    }
+
+    #[test]
+    fn percent_is_kept_as_integer_basis_points() {
+        assert_eq!(metric_with("30%").with_percent(30.0).bar_percent(), 30);
+        assert_eq!(
+            metric_with("12.50%").with_percent(12.5).bar_percent(),
+            12,
+            "thanh tiến trình làm tròn xuống, không phóng đại mức đã dùng"
+        );
+        assert_eq!(metric_with("0%").with_percent(0.0).bar_percent(), 0);
+        assert!(metric_with("0%").with_percent(0.0).has_percent());
+    }
+
+    #[test]
+    fn a_percent_above_one_hundred_keeps_the_number_and_clamps_the_bar() {
+        let metric = metric_with("137%").with_percent(137.0);
+        assert_eq!(metric.bar_percent(), 100, "độ rộng bị kẹp");
+        assert_eq!(metric.value, "137%", "số thật vẫn hiện");
+        assert_eq!(metric.bar_tone(), " bg-danger");
+    }
+
+    #[test]
+    fn tone_thresholds_are_normal_near_and_over() {
+        assert_eq!(metric_with("79%").with_percent(79.0).bar_tone(), "");
+        assert_eq!(
+            metric_with("80%").with_percent(80.0).bar_tone(),
+            " bg-warning"
+        );
+        assert_eq!(
+            metric_with("99.99%").with_percent(99.99).bar_tone(),
+            " bg-warning"
+        );
+        assert_eq!(
+            metric_with("100%").with_percent(100.0).bar_tone(),
+            " bg-danger"
+        );
+    }
+
+    #[test]
+    fn a_ratio_needs_a_usable_denominator() {
+        assert_eq!(metric_with("3/10").with_ratio(3.0, 10.0).bar_percent(), 30);
+        for (used, limit) in [(3.0, 0.0), (3.0, -1.0), (f64::NAN, 10.0), (-1.0, 10.0)] {
+            let metric = metric_with("x").with_ratio(used, limit);
+            assert!(!metric.has_percent(), "{used}/{limit} không có tỉ lệ");
+        }
+    }
+
+    #[test]
+    fn a_broken_percent_is_no_percent_not_zero() {
+        for percent in [f64::NAN, f64::INFINITY, -1.0] {
+            let metric = metric_with("x").with_percent(percent);
+            assert!(!metric.has_percent(), "{percent}");
+        }
     }
 
     #[test]

@@ -260,8 +260,13 @@
 
     // HYP-435: a quota fragment that landed in the dialog is summarised before
     // the dialog opens, so the operator never sees a provider block claiming
-    // "available" above a list of failed keys.
-    if (landedInDialog) summarizeQuota(document.getElementById('provider-dialog-body'));
+    // "available" above a list of failed keys. HYP-468: the same body carries the
+    // progress tracks whose width this file paints (`quota.html` may not).
+    if (landedInDialog) {
+      var landedBody = document.getElementById('provider-dialog-body');
+      paintQuotaBars(landedBody);
+      summarizeQuota(landedBody);
+    }
 
     // Content is in place first, then the dialog opens: opening before the swap
     // is what made the dialog flicker in the old UI, and `hx-trigger="load"`
@@ -526,6 +531,22 @@
 
     if (failed > 0) {
       body.insertBefore(quotaBanner('warning', 'status', QUOTA_SOME_KEYS_FAILED), root);
+    }
+  }
+
+  // HYP-468 — width of a quota progress track. `quota.html` may not carry
+  // `style=` (AC-1: templates are markup, this file is behaviour), so the
+  // fragment publishes the **clamped** percentage in `data-quota-bar` and this
+  // paints it. The number the upstream reported stays visible as text next to the
+  // track, so the bar is an addition and never the only evidence: a fragment read
+  // without this file is still correct, just flat.
+  function paintQuotaBars(body) {
+    if (!body) return;
+    var bars = body.querySelectorAll('[data-quota-bar]');
+    for (var i = 0; i < bars.length; i += 1) {
+      var percent = parseInt(bars[i].getAttribute('data-quota-bar'), 10);
+      if (isNaN(percent)) continue;
+      bars[i].style.width = Math.max(0, Math.min(100, percent)) + '%';
     }
   }
 

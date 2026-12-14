@@ -10,6 +10,13 @@
     no ciphertext, and the message of a failed read is our own sentence (status
     code only), never the upstream body.
 
+    HYP-468: a metric that has a **denominator** (a percentage upstream published,
+    or `used/cap`, or `usage/limit`) also carries a Bootstrap progress track. The
+    track is markup only: templates may not carry `style=` (AC-1, `ui-gate`), so
+    `app.js` paints the width from `data-quota-bar`, and the number itself always
+    stays visible as text — the bar is an addition, never the only evidence of how
+    much is used. A metric without a denominator keeps exactly the old rendering.
+
     HYP-453: this fragment is swapped into `#provider-dialog-body`, i.e. straight
     into the dialog's `.modal-content`, so it brings its own `.modal-body` —
     without it the block would sit flush against the frame (the mount used to
@@ -37,6 +44,13 @@
         <div class="col">
           <dt class="fw-normal text-body-secondary mb-0">{{ metric.label }}</dt>
           <dd class="mb-0 font-monospace text-break" data-quota-metric="{{ metric.label }}">{{ metric.value }}
+            {% if metric.has_percent() %}
+              <div class="progress mt-1" role="progressbar"
+                   aria-valuenow="{{ metric.bar_percent() }}" aria-valuemin="0" aria-valuemax="100"
+                   aria-label="{{ metric.label }}">
+                <div class="progress-bar{{ metric.bar_tone() }}" data-quota-bar="{{ metric.bar_percent() }}"></div>
+              </div>
+            {% endif %}
             {% if !metric.reset_at.is_empty() %}
               <span class="d-block text-body-secondary" data-quota-reset>reset: {{ metric.reset_at }}</span>
             {% endif %}

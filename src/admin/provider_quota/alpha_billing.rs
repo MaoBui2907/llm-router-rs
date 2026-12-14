@@ -104,7 +104,10 @@ impl QuotaAdapter for Adapter {
             let mut metric = QuotaMetric::new(
                 label,
                 format!("{}/{}", format_amount(used), format_amount(cap)),
-            );
+            )
+            // `used/cap` is a real ratio, so this window gets a bar. A window
+            // without `cap` never reaches here (no denominator ⇒ no metric).
+            .with_ratio(used, cap);
             if let Some(reset) = window.get("resetAt").and_then(text_of) {
                 metric = metric.with_reset(reset);
             }

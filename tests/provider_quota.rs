@@ -63,6 +63,17 @@ fn balance_endpoint_ignores_the_version_prefix() {
     );
 }
 
+/// HYP-468 AC-3: a balance is an absolute amount with no denominator, so no
+/// metric of this adapter may carry a bar (a bar would invent a proportion).
+#[test]
+fn a_balance_has_no_denominator_so_no_metric_gets_a_bar() {
+    let body: serde_json::Value = serde_json::from_str(BALANCE_FIXTURE).unwrap();
+    let metrics = balance::Adapter.parse(&body).unwrap();
+    assert!(!metrics.is_empty());
+    assert!(metrics.iter().all(|m| !m.has_percent()), "{metrics:?}");
+    assert!(metrics.iter().all(|m| m.bar_percent() == 0));
+}
+
 #[test]
 fn key_usage_adapter_reads_the_documented_payload() {
     let body: serde_json::Value = serde_json::from_str(KEY_FIXTURE).unwrap();
@@ -84,6 +95,37 @@ fn an_unlimited_key_is_never_rendered_as_zero() {
     assert_eq!(metrics[0].value, "không giới hạn");
     assert_eq!(metrics[1].label, "Đã dùng");
     assert_eq!(metrics[2].value, "free tier");
+}
+
+/// HYP-468: in this block only `Đã dùng` has both parts of a ratio
+/// (`usage / limit`), so it is the only metric with a bar. `Credit còn lại` and
+/// `Hạn mức` are absolute amounts and keep the text-only rendering.
+#[test]
+fn key_usage_gives_a_bar_only_where_a_denominator_exists() {
+    let body: serde_json::Value = serde_json::from_str(KEY_FIXTURE).unwrap();
+    let metrics = key_usage::Adapter.parse(&body).unwrap();
+    let with_bar: Vec<&str> = metrics
+        .iter()
+        .filter(|m| m.has_percent())
+        .map(|m| m.label.as_str())
+        .collect();
+    assert_eq!(with_bar, vec!["Đã dùng"]);
+    // 25.5 / 100 = 25.5 % → thanh 25 % (làm tròn xuống), chữ vẫn là "25.50".
+    assert_eq!(metrics[2].bar_percent(), 25);
+    assert_eq!(metrics[2].bar_tone(), "");
+
+    // `effective_budget` is a denominator too: spend_usd / limit_usd = 65 %.
+    let budget = json!({"data": {"effective_budget": {
+        "limit_usd": 50, "remaining_usd": 17.5, "spend_usd": 32.5
+    }}});
+    let metrics = key_usage::Adapter.parse(&budget).unwrap();
+    assert_eq!(metrics[2].label, "Đã dùng");
+    assert_eq!(metrics[2].bar_percent(), 65);
+
+    // No ceiling ⇒ no ratio ⇒ no bar anywhere in the block.
+    let unlimited = json!({"data": {"usage": 3.25, "limit": null}});
+    let metrics = key_usage::Adapter.parse(&unlimited).unwrap();
+    assert!(metrics.iter().all(|m| !m.has_percent()), "{metrics:?}");
 }
 
 #[test]
@@ -136,6 +178,48 @@ fn alpha_billing_adapter_skips_a_window_upstream_left_empty() {
         .parse_all(&[whoami, credits, serde_json::json!({})])
         .unwrap();
     assert!(metrics.is_empty(), "{metrics:?}");
+}
+
+/// HYP-468: a window is `used/cap` — a real denominator, so it gets a bar. A
+/// window whose `cap` is 0 has no usable denominator and must stay text-only.
+#[test]
+fn alpha_billing_windows_carry_a_bar_and_a_zero_cap_draws_none() {
+    let whoami: serde_json::Value = serde_json::from_str(WHOAMI_FIXTURE).unwrap();
+    let credits = json!({"credits": {}, "windowLimits": {
+        "fiveHour": {"used": 3, "cap": 10},
+        "weekly": {"used": 7, "cap": 0}
+    }});
+    let metrics = alpha_billing::Adapter
+        .parse_all(&[whoami, credits, json!({})])
+        .unwrap();
+    let labels: Vec<&str> = metrics.iter().map(|m| m.label.as_str()).collect();
+    assert_eq!(labels, vec!["Window 5 giờ", "Window tuần"]);
+    assert!(metrics[0].has_percent());
+    assert_eq!(metrics[0].bar_percent(), 30);
+    assert!(
+        !metrics[1].has_percent(),
+        "cap 0 ⇒ không tỉ lệ, không thanh"
+    );
+}
+
+/// HYP-468: the metrics that carry `used/cap` get a bar; the credit amounts and
+/// the plan label (no denominator) stay exactly as before.
+#[test]
+fn alpha_billing_windows_carry_a_bar_and_credits_do_not() {
+    let bodies: Vec<serde_json::Value> = [WHOAMI_FIXTURE, CREDITS_FIXTURE, SUBS_FIXTURE]
+        .iter()
+        .map(|fixture| serde_json::from_str(fixture).unwrap())
+        .collect();
+    let metrics = alpha_billing::Adapter.parse_all(&bodies).unwrap();
+    let with_bar: Vec<&str> = metrics
+        .iter()
+        .filter(|m| m.has_percent())
+        .map(|m| m.label.as_str())
+        .collect();
+    assert_eq!(with_bar, vec!["Window 5 giờ", "Window tuần"]);
+    assert_eq!(metrics[3].bar_percent(), 30); // 3 / 10
+    assert_eq!(metrics[4].bar_percent(), 30); // 21.5 / 70 = 30.71 % → 30
+    assert!(metrics.iter().skip(5).all(|m| !m.has_percent()));
 }
 
 // ---------------------------------------------------------------------------
@@ -206,6 +290,34 @@ fn go_usage_adapter_refuses_to_invent_a_meter() {
         "monthly": {"status": "ok", "percent": 20}
     }});
     assert!(go_usage::Adapter.parse(&no_percent).is_err());
+}
+
+/// HYP-468: every meter of this adapter publishes `percent`, so every meter gets
+/// a bar. A number above 100 is real (the plan is overspent): the **width** is
+/// clamped to 100 but the text keeps the real figure — the bar must never hide
+/// that the limit was crossed.
+#[test]
+fn go_usage_meters_carry_a_bar_and_only_the_width_is_clamped() {
+    let body: serde_json::Value = serde_json::from_str(GO_USAGE_FIXTURE).unwrap();
+    let metrics = go_usage::Adapter.parse(&body).unwrap();
+    assert!(metrics.iter().all(|m| m.has_percent()));
+    let bars: Vec<u32> = metrics.iter().map(|m| m.bar_percent()).collect();
+    assert_eq!(bars, vec![30, 100, 50]);
+    assert_eq!(metrics[0].bar_tone(), "");
+    assert_eq!(metrics[1].bar_tone(), " bg-danger");
+    assert_eq!(metrics[2].bar_tone(), "");
+
+    let overspent = json!({"usage": {
+        "rolling": {"status": "ok", "percent": 137},
+        "weekly": {"status": "ok", "percent": 80},
+        "monthly": {"status": "ok", "percent": 79.4}
+    }});
+    let metrics = go_usage::Adapter.parse(&overspent).unwrap();
+    assert_eq!(metrics[0].value, "137%");
+    assert_eq!(metrics[0].bar_percent(), 100, "độ rộng bị kẹp");
+    assert_eq!(metrics[0].bar_tone(), " bg-danger");
+    assert_eq!(metrics[1].bar_tone(), " bg-warning", "đúng ngưỡng 80 %");
+    assert_eq!(metrics[2].bar_tone(), "");
 }
 
 // ---------------------------------------------------------------------------
