@@ -9,7 +9,7 @@ Dữ liệu thô (commit trong repo):
 | lần chạy | thư mục | nội dung |
 |---|---|---|
 | chính | `scripts/qa/results/bench-20261214/` | 2 alias × 2 endpoint × 2 mode, 10 mẫu/ô (warm-up 1 vòng đủ 6 prompt), 80 request |
-| probe nội dung | `scripts/qa/results/probe-echo-20261214/` | `p5-echo-system`, `p6-identity`, `max_tokens=1500`, full text |
+| probe nội dung | `scripts/qa/results/probe-echo-20261214/` | `p5-echo-system`, `p6-identity`, `max_tokens=1500`, full text, **3 mẫu/ô, warm-up 0** (12 request) |
 | chạy lại 1 ô | `scripts/qa/results/bench-20261214-rerun-dspro/` | `ds-pro/nonstream` chạy lại sau khi ô gốc bị lỗi DB (xem D1) |
 | **sau hotfix — T1** | `scripts/qa/results/bench-20261214-posthotfix-t1/` | đúng ô từng hỏng nặng nhất (`ds-pro/nonstream`, 10 mẫu/ô, 20 request) — xem §P1 |
 | **sau hotfix — T2** | `scripts/qa/results/bench-20261214-posthotfix/` | đo A/B đầy đủ 80 request (2 alias × 2 endpoint × 2 mode, 10 mẫu/ô) trên bản đã vá — xem §P1 |
@@ -364,7 +364,8 @@ một `COMMIT` lỗi — tức là tái hiện bằng code, không bằng tải.
 export RSROUTER_BASE_URL=... RSROUTER_API_KEY=... NINEROUTER_BASE_URL=... NINEROUTER_API_KEY=...
 node scripts/qa/bench-compare-router.mjs --samples 10 --mode both --out scripts/qa/results/bench-$(date +%Y%m%d)
 node scripts/qa/bench-compare-router.mjs --mode nonstream --prompts p5-echo-system,p6-identity \
-  --samples 3 --max-tokens 1500 --full-text --out scripts/qa/results/probe-echo-$(date +%Y%m%d)
+  --samples 3 --warmup 0 --max-tokens 1500 --full-text \
+  --out scripts/qa/results/probe-echo-$(date +%Y%m%d)
 
 # sau hotfix HYP-473 (14/12 tối) — §P1
 node scripts/qa/bench-compare-router.mjs --aliases ds-pro --mode nonstream \

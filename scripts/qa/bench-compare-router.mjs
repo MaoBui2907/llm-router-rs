@@ -58,8 +58,10 @@ const ENDPOINTS = [
   },
 ];
 
-let samplesPerCell = Number(arg('--samples', '10'));
-let warmupPerCell = Number(arg('--warmup', '1'));
+const samplesPerCellArg = Number(arg('--samples', '10'));
+const warmupPerCellArg = Number(arg('--warmup', '1'));
+let samplesPerCell = samplesPerCellArg;
+let warmupPerCell = warmupPerCellArg;
 const aliases = arg('--aliases', 'ds-flash,ds-pro').split(',').map((s) => s.trim()).filter(Boolean);
 const modeArg = arg('--mode', 'both'); // stream | nonstream | both | probe
 const outDirArg = arg('--out', '');
@@ -385,6 +387,10 @@ if (recomputePaths.length) {
   // re-aggregated from its own raw samples and written back into itself.
   if (recomputePaths.length > 1 && !outDirArg) {
     for (const path of recomputePaths) {
+      // QA Q-19: reset per directory — module-level `let`s carried the previous dir's
+      // values into a dir that has no committed `summary.json` to restore them from.
+      samplesPerCell = samplesPerCellArg;
+      warmupPerCell = warmupPerCellArg;
       const dir = path.endsWith('.jsonl') ? dirname(path) : path;
       const recs = readRecords(path);
       const meta = committedMeta(dir);
@@ -401,6 +407,8 @@ if (recomputePaths.length) {
     );
     process.exit(0);
   }
+  samplesPerCell = samplesPerCellArg;
+  warmupPerCell = warmupPerCellArg;
   for (const path of recomputePaths) records.push(...readRecords(path));
   const meta = committedMeta(outDir);
   startedAt = meta.startedAt ?? records[0]?.ts ?? startedAt;
@@ -739,6 +747,31 @@ function aggregateAndWrite(records, outDir, sourceLabel, startedAt, { writeRaw }
 
   mkdirSync(outDir, { recursive: true });
   const jsonl = records.map((r) => mask(JSON.stringify(r))).join('\n') + '\n';
+  /**
+   * CTO-required guard: this class of defect (a header claiming a run configuration its
+   * own rows contradict) has now appeared three times — Q-15, Q-18, Q-19. So the declared
+   * `samplesPerCell` is checked against the raw data on every aggregation: the largest
+   * number of rows any single cell actually holds. A mismatch is recorded in the summary
+   * (`metadataMismatch`) instead of being silently printed, so a reader cannot be misled
+   * by a header that no longer describes the rows underneath it.
+   */
+  const observedPerCell = Math.max(0, ...[...grouped.values()].map((rows) => rows.length));
+  const metadataMismatch =
+    observedPerCell === samplesPerCell
+      ? null
+      : {
+          declaredSamplesPerCell: samplesPerCell,
+          observedMaxSamplesPerCell: observedPerCell,
+          rawRows: records.length,
+          cells: grouped.size,
+          hint: 'header (`samplesPerCell`) không khớp dữ liệu — sửa metadata từ commit live rồi --recompute lại',
+        };
+  if (metadataMismatch) {
+    console.warn(
+      `WARN metadata mismatch in ${outDir}: declared ${samplesPerCell} samples/cell, raw data has at most ${observedPerCell} per cell (${records.length} rows / ${grouped.size} cells)`,
+    );
+  }
+
   const summary = {
     startedAt,
     source: sourceLabel,
@@ -748,6 +781,7 @@ function aggregateAndWrite(records, outDir, sourceLabel, startedAt, { writeRaw }
     aliases: axisAliases,
     mode: axisModes.join(','),
     endpoints: ENDPOINTS.map((e) => ({ id: e.id, baseUrl: e.baseUrl, keyVar: e.keyVar })),
+    ...(metadataMismatch ? { metadataMismatch } : {}),
     cells,
     paired,
     promptTokenDelta,

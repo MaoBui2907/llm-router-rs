@@ -2,8 +2,8 @@
   "startedAt": "2026-12-14T08:31:05.594Z",
   "source": "live",
   "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
-  "samplesPerCell": 10,
-  "warmupPerCell": 1,
+  "samplesPerCell": 3,
+  "warmupPerCell": 0,
   "aliases": [
     "ds-flash",
     "ds-pro"
