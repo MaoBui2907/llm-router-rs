@@ -120,10 +120,20 @@ Mặt phẳng **decision** của Go (`/go/systemone/v1`) **không** thuộc pres
 router ghép `/systemone` lên đó, nên không thể phục vụ cả chat (`/go/openai/v1`) và decision
 (`/go/systemone/v1`) bằng một card — mở issue riêng khi cần.
 
-**Quota của gói Go không có API số dư.** Console chỉ có usage export CSV (cần key Console riêng quyền
-`Usage › Read`), còn `go.monthly_usage` trong catalogue là dữ liệu tĩnh theo plan (`go` / `go-plus` /
-`go-teams`). Vì vậy provider này rơi vào nhánh "không có adapter đọc quota qua API key" như mọi upstream
-không công bố số dư; usage **nội bộ** (đã dùng bao nhiêu, tốn bao nhiêu) vẫn đếm bình thường trong
+**Quota của gói Go đọc được bằng chính key chat** (đính chính HYP-463 — kết luận "không có API số dư"
+trước đây là **sai**). `GET https://opencode.ai/inference/go/v1/usage` với `Authorization: Bearer
+<key oc_sk_… dùng cho Go>` trả ba meter hạn mức (`rolling` 5 giờ, `weekly` reset thứ 2 00:00 UTC,
+`monthly`), mỗi meter là `status` (`ok` / `rate-limited`), `percent` (0–100) và `resetsAt`. Endpoint
+nằm **cạnh** version prefix của chat (`…/inference/go/v1/usage`, không phải `{base_url}/usage`) và
+dùng đúng key trong pool — **không** cần key Console riêng. Dialog quota của provider `opencode-go`
+vì vậy hiện ba dòng số liệu (adapter `go-usage`, §6) thay vì `unsupported`.
+
+Mức bằng chứng của contract này **không đồng đều**, ghi rõ: *route* đo trên dịch vụ thật
+(không key → `401 AuthError`; key ngoài gói → `403 EntitlementError` "OpenCode Go subscription
+required") ⇒ route tồn tại và chặn bằng đúng auth header; *shape body* 2xx lấy từ docs chính thức
+(`opencode.ai/docs/console/go#usage`) — **chưa** ai đọc 200 bằng một key thật trong gói. `403` map
+thành `unsupported` với câu "gói Go không bao gồm key này", không phải lỗi hạ tầng; `401`/timeout
+là `error`. Usage **nội bộ** (đã dùng bao nhiêu, tốn bao nhiêu) vẫn đếm bình thường trong
 `usage_log` và hiện trên dashboard.
 
 **Free-tier của OpenCode không dùng được từ client ngoài** (chat model free trả `403` khi không phải
@@ -408,6 +418,7 @@ cách đọc body + mức bằng chứng; phần gọi mạng, timeout, cache v�
 | `balance` | DeepSeek | `GET {origin}/user/balance` (gốc host, **không** nằm dưới `/v1`) | bearer | verified against docs | `is_available`, `total_balance` / `granted_balance` / `topped_up_balance` theo `currency` |
 | `key-usage` | OpenRouter | `GET {base_url}/key` | bearer | verified against docs | `usage`, `limit`, `limit_remaining` (fallback `effective_budget`), `limit_reset` / `resets_at`, `is_free_tier` |
 | `alpha-billing` | Command Code | 3 call tuần tự trên **gốc host**: `GET {origin}/alpha/whoami?limits=1` → `org.id`, rồi `GET {origin}/alpha/billing/credits?orgId=` và `GET {origin}/alpha/billing/subscriptions?orgId=` | bearer | route probe **verified against real service**; body **stub only** | `credits.monthlyCredits` / `purchasedCredits` / `freeCredits`; `windowLimits.fiveHour` / `weekly` → `used/cap` + `resetAt`; `data.planId` (nhãn), `data.currentPeriodEnd` |
+| `go-usage` | OpenCode Go | `GET {origin}/inference/go/v1/usage` (cạnh version prefix của chat, **không** dưới `base_url`) | bearer | route **verified against real service** (401/403); body **verified against docs** (chưa có 200 thật) | `usage.rolling` / `weekly` / `monthly` → `percent` (0–100), `status` (`rate-limited` hiện kèm giá trị), `resetsAt` |
 
 Ghi chú từng quyết định:
 
@@ -429,6 +440,20 @@ Ghi chú từng quyết định:
   hard-code; cap chỉ lấy từ `windowLimits` do upstream tự khai, field vắng thì không hiện metric
   đó (không suy ra 0). Call 2 và 3 dùng `orgId` của call 1; thiếu `org.id` ⇒ `error`, không gọi
   tiếp.
+- **OpenCode Go** — sửa lại kết luận của §2b (kết luận cũ "không có API số dư" là **sai** cho
+trường hợp này). `GET /inference/go/v1/usage` đo trên host thật ngày 13/12/2026: không key →
+`401 {"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}`; key không thuộc
+gói → `403 EntitlementError` "OpenCode Go subscription required" ⇒ route tồn tại, chặn bằng
+`Authorization: Bearer` của **key chat trong pool** (không cần key Console riêng). Shape body 2xx
+(`{"usage":{rolling,weekly,monthly}}`, mỗi meter `status`/`percent`/`resetsAt`) lấy từ docs chính
+thức — **mức bằng chứng của body là "verified against docs"**, khác mức của route, và chưa ai đọc
+200 bằng key thật trong gói. Endpoint nằm **cạnh** version prefix của chat nên adapter dựng URL từ
+`origin_of(base_url)`, không nối vào `base_url` (`base_url` của row là mặt phẳng chat
+`…/inference/go/openai/v1`). Ba meter là **cố định** theo contract: thiếu meter nào ⇒ `error`, không
+suy ra 0% cho meter đó; meter `rate-limited` vẫn hiện giá trị kèm trạng thái (người dùng cần thấy
+nó đã chạm hạn mức). `403` được map riêng thành `unsupported` ("gói Go không bao gồm key này") vì
+đó là chuyện entitlement, không phải lỗi đọc số — cơ chế là hook `refusal_outcome` của adapter,
+`401`/timeout vẫn đi map chung.
 - Upstream chưa có adapter ⇒ `unsupported` (adapter `none`), không phải lỗi.
 
 **Bất biến an toàn.** Plaintext key chỉ là biến cục bộ của đúng một request và chỉ dùng làm

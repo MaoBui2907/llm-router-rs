@@ -11,7 +11,9 @@ mod common;
 use std::time::Duration;
 
 use common::{Browser, Harness, UPSTREAM_KEY};
-use llm_router::admin::provider_quota::{alpha_billing, balance, key_usage, QuotaAdapter};
+use llm_router::admin::provider_quota::{
+    alpha_billing, balance, go_usage, key_usage, QuotaAdapter,
+};
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -24,6 +26,10 @@ const KEY_FIXTURE: &str = include_str!("fixtures/openrouter_key.json");
 const WHOAMI_FIXTURE: &str = include_str!("fixtures/commandcode_whoami.json");
 const CREDITS_FIXTURE: &str = include_str!("fixtures/commandcode_credits.json");
 const SUBS_FIXTURE: &str = include_str!("fixtures/commandcode_subscriptions.json");
+const GO_USAGE_FIXTURE: &str = include_str!("fixtures/opencode_go_usage.json");
+
+/// The Go plan usage endpoint, as documented: sibling of the chat version prefix.
+const GO_USAGE_PATH: &str = "/inference/go/v1/usage";
 
 // ---------------------------------------------------------------------------
 // adapters: contract shape, from the documented examples
@@ -130,6 +136,76 @@ fn alpha_billing_adapter_skips_a_window_upstream_left_empty() {
         .parse_all(&[whoami, credits, serde_json::json!({})])
         .unwrap();
     assert!(metrics.is_empty(), "{metrics:?}");
+}
+
+// ---------------------------------------------------------------------------
+// HYP-463 — the Go plan usage adapter (three limit meters)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn go_usage_adapter_reads_the_documented_payload() {
+    let body: serde_json::Value = serde_json::from_str(GO_USAGE_FIXTURE).unwrap();
+    let metrics = go_usage::Adapter.parse(&body).unwrap();
+    let pairs: Vec<(&str, &str)> = metrics
+        .iter()
+        .map(|metric| (metric.label.as_str(), metric.value.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("Hạn mức 5 giờ (rolling)", "30%"),
+            // A meter already at its limit still shows its number and its state.
+            ("Hạn mức tuần (weekly)", "100% · rate-limited"),
+            ("Hạn mức tháng (monthly)", "50%"),
+        ]
+    );
+    // `resetsAt` is upstream's ISO 8601, verbatim.
+    assert_eq!(metrics[0].reset_at, "2026-11-21T15:00:00.000Z");
+    assert_eq!(metrics[1].reset_at, "2026-11-23T00:00:00.000Z");
+    assert_eq!(metrics[2].reset_at, "2026-12-01T00:00:00.000Z");
+}
+
+#[test]
+fn go_usage_endpoint_is_the_usage_plane_not_the_chat_plane() {
+    // AC-2: the chat base_url must not be treated as the quota parent path.
+    assert_eq!(
+        go_usage::Adapter
+            .endpoint("https://opencode.ai/inference/go/openai/v1")
+            .unwrap(),
+        "https://opencode.ai/inference/go/v1/usage"
+    );
+    // Nor is it {base_url}/usage on any other shape of the same origin.
+    assert_eq!(
+        go_usage::Adapter
+            .endpoint("https://opencode.ai/inference/go/anthropic/v1")
+            .unwrap(),
+        "https://opencode.ai/inference/go/v1/usage"
+    );
+    assert!(!go_usage::Adapter
+        .endpoint("https://opencode.ai/inference/go/openai/v1")
+        .unwrap()
+        .ends_with("/openai/v1/usage"));
+}
+
+#[test]
+fn go_usage_adapter_refuses_to_invent_a_meter() {
+    // A 200 body missing one of the three meters is an error, not a fake 0%.
+    let two_meters = json!({"usage": {
+        "rolling": {"status": "ok", "percent": 10},
+        "monthly": {"status": "ok", "percent": 20}
+    }});
+    assert!(go_usage::Adapter.parse(&two_meters).is_err());
+    assert!(go_usage::Adapter
+        .parse(&json!({"usage": {"rolling": {"status": "ok", "percent": 10}}}))
+        .is_err());
+    assert!(go_usage::Adapter.parse(&json!({"data": {}})).is_err());
+    // A meter without `percent` has no number to show either.
+    let no_percent = json!({"usage": {
+        "rolling": {"status": "ok"},
+        "weekly": {"status": "ok", "percent": 10},
+        "monthly": {"status": "ok", "percent": 20}
+    }});
+    assert!(go_usage::Adapter.parse(&no_percent).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -428,6 +504,202 @@ async fn the_key_usage_adapter_is_reached_through_the_versioned_base_url() {
     assert!(reply.body.contains("74.50"), "{}", reply.body);
     assert!(reply.body.contains("monthly"), "{}", reply.body);
     assert!(!reply.body.contains(UPSTREAM_KEY));
+}
+
+/// A Go-plan row stores the **chat** base_url; the quota endpoint is a sibling of
+/// that version prefix, so the mock only answers on the usage path.
+async fn mount_go_usage(upstream: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path(GO_USAGE_PATH))
+        .and(header("authorization", format!("Bearer {UPSTREAM_KEY}")))
+        .respond_with(response)
+        .mount(upstream)
+        .await;
+}
+
+#[tokio::test]
+async fn the_go_usage_fragment_shows_the_three_limit_meters() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    mount_go_usage(&upstream, fixture_body(GO_USAGE_FIXTURE)).await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/inference/go/openai/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-adapter="go-usage""#),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(r#"data-quota-status="available""#),
+        "{}",
+        reply.body
+    );
+    // Three meters, three rows.
+    assert_eq!(
+        reply.body.matches("data-quota-metric=").count(),
+        3,
+        "{}",
+        reply.body
+    );
+    for (percent, reset) in [
+        ("30%", "2026-11-21T15:00:00.000Z"),
+        ("100%", "2026-11-23T00:00:00.000Z"),
+        ("50%", "2026-12-01T00:00:00.000Z"),
+    ] {
+        assert!(reply.body.contains(percent), "{percent}: {}", reply.body);
+        assert!(reply.body.contains(reset), "{reset}: {}", reply.body);
+    }
+    // A used-up meter is still shown, with its state next to the number.
+    assert!(reply.body.contains("rate-limited"), "{}", reply.body);
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+
+    // The call went to the usage plane, authenticated with the pool key.
+    let seen: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(seen, vec![GO_USAGE_PATH.to_string()]);
+}
+
+#[tokio::test]
+async fn a_key_the_go_plan_does_not_cover_is_unsupported_not_an_error() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    mount_go_usage(
+        &upstream,
+        ResponseTemplate::new(403).set_body_json(json!({
+            "type": "error",
+            "error": {
+                "type": "EntitlementError",
+                "message": "OpenCode Go subscription required."
+            }
+        })),
+    )
+    .await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/inference/go/openai/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    // A key outside the plan is a normal state, not a transport failure.
+    assert!(
+        reply.body.contains(r#"data-quota-status="unsupported""#),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Gói Go không bao gồm key này"),
+        "{}",
+        reply.body
+    );
+    // Neither the key nor the upstream error body reaches the fragment.
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+    assert!(
+        !reply.body.contains("OpenCode Go subscription required"),
+        "upstream body must not be echoed: {}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn a_bad_key_on_the_go_usage_endpoint_is_a_displayable_error() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    mount_go_usage(
+        &upstream,
+        ResponseTemplate::new(401).set_body_json(json!({
+            "type": "error",
+            "error": {"type": "AuthError", "message": "Unauthorized"}
+        })),
+    )
+    .await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/inference/go/openai/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(
+        reply.status, 200,
+        "a refused read is never a 5xx: {}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("401"), "{}", reply.body);
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_go_body_without_all_three_meters_is_an_error_not_a_zero() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    mount_go_usage(
+        &upstream,
+        ResponseTemplate::new(200).set_body_json(json!({"usage": {
+            "rolling": {"status": "ok", "percent": 10},
+            "monthly": {"status": "ok", "percent": 20}
+        }})),
+    )
+    .await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "opencode-go",
+            &format!("{}/inference/go/openai/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("10%"),
+        "no partial meter set is rendered: {}",
+        reply.body
+    );
 }
 
 /// The three calls of the chain, in order, each carrying its own stub.

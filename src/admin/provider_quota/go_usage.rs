@@ -32,9 +32,7 @@
 //! Bất biến: body thiếu meter nào thì **lỗi**, không suy ra 0 cho meter đó; meter
 //! `rate-limited` vẫn hiện (trạng thái đi kèm giá trị, không thay giá trị).
 
-use super::{
-    format_amount, number_of, origin_of, QuotaAdapter, QuotaMetric, QuotaOutcome,
-};
+use super::{format_amount, number_of, origin_of, QuotaAdapter, QuotaMetric, QuotaOutcome};
 
 /// Ba meter của contract, theo đúng thứ tự hiển thị: (khoá trong body, nhãn).
 const METERS: [(&str, &str); 3] = [
@@ -133,8 +131,10 @@ mod tests {
     use super::*;
 
     fn fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!("../../../tests/fixtures/opencode_go_usage.json"))
-            .expect("fixture is valid JSON")
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/opencode_go_usage.json"
+        ))
+        .expect("fixture is valid JSON")
     }
 
     #[test]
@@ -218,7 +218,9 @@ mod tests {
 
     #[test]
     fn a_key_outside_the_subscription_is_unsupported_not_an_error() {
-        let outcome = Adapter.refusal_outcome(403).expect("403 has its own meaning");
+        let outcome = Adapter
+            .refusal_outcome(403)
+            .expect("403 has its own meaning");
         assert_eq!(outcome.status(), "unsupported");
         assert!(outcome.message().contains("Gói Go"));
         // 401 (bad/missing key) keeps the shared mapping.
