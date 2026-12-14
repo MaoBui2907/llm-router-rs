@@ -48,6 +48,10 @@ struct Row<'a> {
     upstream_list_cost: Option<i64>,
     upstream_allowance: Option<i64>,
     upstream_source: Option<&'a str>,
+    /// HYP-471: attempts taken, and the JSON trail of the failures before the
+    /// winning one. `1` / `None` on every other test — the DDL default.
+    attempt_count: i64,
+    attempt_trail: Option<String>,
 }
 
 impl<'a> Row<'a> {
@@ -75,6 +79,8 @@ impl<'a> Row<'a> {
             upstream_list_cost: None,
             upstream_allowance: None,
             upstream_source: None,
+            attempt_count: 1,
+            attempt_trail: None,
         }
     }
 
@@ -138,6 +144,12 @@ impl<'a> Row<'a> {
         self.usage_source = "missing";
         self
     }
+    /// HYP-471: a request that retried — `count` attempts, `trail` as stored.
+    fn attempts(mut self, count: i64, trail: &str) -> Self {
+        self.attempt_count = count;
+        self.attempt_trail = Some(trail.to_string());
+        self
+    }
 }
 
 /// Insert one row through any executor (pool, or a transaction for bulk).
@@ -150,9 +162,10 @@ where
              upstream_model, status_code, outcome, stream, prompt_tokens, completion_tokens, \
              cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, created_at, \
              upstream_cost_micro_usd, upstream_list_cost_micro_usd, \
-             upstream_allowance_micro_usd, upstream_billing_source) \
+             upstream_allowance_micro_usd, upstream_billing_source, \
+             attempt_count, attempt_trail) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?2, \
-             ?18, ?19, ?20, ?21)",
+             ?18, ?19, ?20, ?21, ?22, ?23)",
     )
     .bind(&row.request_id)
     .bind(row.ts)
@@ -175,6 +188,8 @@ where
     .bind(row.upstream_list_cost)
     .bind(row.upstream_allowance)
     .bind(row.upstream_source)
+    .bind(row.attempt_count)
+    .bind(row.attempt_trail.as_deref())
     .execute(executor)
     .await
     .expect("usage row inserts");
@@ -2496,5 +2511,218 @@ async fn csv_export_carries_the_upstream_billing_columns() {
     assert!(
         plain.ends_with(",upstream,,,,"),
         "no billing block => four empty fields, never 0: {plain}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// HYP-471 — the request dialog shows how many attempts it took, and why the
+// earlier ones failed. The data was already in `usage_log`; only the read path
+// was missing it.
+// ---------------------------------------------------------------------------
+
+/// A trail shaped exactly like `routing::trail_json` writes it
+/// (`src/routing/mod.rs:46`), with two failed attempts.
+const TWO_FAILURES: &str = r#"[{"n":1,"target_id":7,"provider":"deepseek","key_hint":"9f3c",
+    "model":"deepseek-chat","status":429,"class":"key_rate_limited","latency_ms":120,
+    "cooldown_ms":4000},{"n":2,"target_id":8,"provider":"deepseek-eu","key_hint":"1a2b",
+    "model":"deepseek/deepseek-chat","status":503,"class":"upstream_unavailable",
+    "latency_ms":250,"cooldown_ms":0}]"#;
+
+/// The `<td>` texts of the dialog's retry table, row by row.
+fn attempt_rows(html: &str) -> Vec<Vec<String>> {
+    let Some(start) = html.find("<tbody>") else {
+        return Vec::new();
+    };
+    let body = &html[start..html.find("</tbody>").expect("a closed tbody")];
+    body.split("<tr>")
+        .skip(1)
+        .map(|row| {
+            row.split("<td")
+                .skip(1)
+                .map(|cell| {
+                    // Drop the opening tag's attributes (up to and including its
+                    // `>`), then the closing `</td`. Splitting on `>` alone would
+                    // eat the `>` of `</td>` and leave it in the value.
+                    let inner = cell
+                        .split_once('>')
+                        .map(|(_, rest)| rest)
+                        .unwrap_or_default();
+                    let text = inner.split("</td").next().unwrap_or_default();
+                    text.trim().to_string()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// AC-1: one attempt is stated in words and mounts no empty table — "no retry
+/// recorded" and "retried and lost the trail" must not look the same.
+#[tokio::test]
+async fn usage_dialog_says_no_retry_when_the_first_attempt_succeeded() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("attempt-once"))
+        .await;
+    insert(
+        pool,
+        Row::ok("at-1", NOW, key_id, "ds-flash").stream(Some(120)),
+    )
+    .await;
+
+    let dialog = browser.get("/usage/at-1/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains("1 lần thử — không retry"),
+        "the dialog states the single attempt: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("<tbody>") && !dialog.body.contains("thử thất bại"),
+        "no retry => no table at all: {}",
+        dialog.body
+    );
+    // The fields the operator opened the dialog for are untouched.
+    assert!(dialog.body.contains("900 ms"), "latency stays");
+    assert!(dialog.body.contains("120 ms"), "ttft stays");
+}
+
+/// AC-2: three attempts with a two-entry trail renders every field of every
+/// entry, in order, next to latency and ttft.
+#[tokio::test]
+async fn usage_dialog_lists_every_failed_attempt_with_its_numbers() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("attempt-three"))
+        .await;
+    insert(
+        pool,
+        Row::ok("at-3", NOW, key_id, "ds-flash")
+            .outcome("ok")
+            .attempts(3, TWO_FAILURES),
+    )
+    .await;
+
+    let dialog = browser.get("/usage/at-3/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains("3 lần thử"),
+        "the attempt count is the count, not the trail length: {}",
+        dialog.body
+    );
+
+    let rows = attempt_rows(&dialog.body);
+    assert_eq!(rows.len(), 2, "one row per trail entry: {}", dialog.body);
+    assert_eq!(
+        rows[0],
+        vec![
+            "#1",       // n
+            "deepseek", // provider
+            "deepseek-chat",
+            "9f3c", // key_hint, 4 chars — never the key
+            "429",
+            "key_rate_limited",
+            "120 ms",
+            "4\u{202f}000 ms", // cooldown_ms grouped
+        ],
+        "first failure, every field: {}",
+        dialog.body
+    );
+    assert_eq!(
+        rows[1],
+        vec![
+            "#2",
+            "deepseek-eu",
+            "deepseek/deepseek-chat",
+            "1a2b",
+            "503",
+            "upstream_unavailable",
+            "250 ms",
+            "—", // 0 = no cooldown, not "0 ms"
+        ],
+        "second failure, every field: {}",
+        dialog.body
+    );
+}
+
+/// AC-3: a trail that is not JSON we understand must not 500 the read path and
+/// must not hide the latency the dialog exists for.
+#[tokio::test]
+async fn usage_dialog_survives_an_unreadable_trail() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("attempt-broken"))
+        .await;
+    insert(
+        pool,
+        Row::ok("at-broken", NOW, key_id, "ds-flash").attempts(2, "{not json at all"),
+    )
+    .await;
+    // A well-formed JSON document of the wrong shape is the other half of the
+    // same failure: an array is required, so an object is unreadable too.
+    insert(
+        pool,
+        Row::ok("at-object", NOW - 1_000, key_id, "ds-flash").attempts(2, r#"{"n":1}"#),
+    )
+    .await;
+
+    for id in ["at-broken", "at-object"] {
+        let dialog = browser.get(&format!("/usage/{id}/dialog")).await;
+        assert_eq!(dialog.status, 200, "{id}: {}", dialog.body);
+        assert!(
+            dialog.body.contains("trail không đọc được"),
+            "{id}: the summary says so instead of lying with a count: {}",
+            dialog.body
+        );
+        assert!(
+            dialog.body.contains("sai định dạng"),
+            "{id}: the note explains it: {}",
+            dialog.body
+        );
+        assert!(
+            !dialog.body.contains("<tbody>"),
+            "{id}: no half-parsed table: {}",
+            dialog.body
+        );
+        assert!(
+            dialog.body.contains("900 ms"),
+            "{id}: latency still renders: {}",
+            dialog.body
+        );
+        assert!(
+            dialog.body.contains("2 lần thử"),
+            "{id}: the stored attempt count is still shown: {}",
+            dialog.body
+        );
+    }
+}
+
+/// AC-4 (regression): the retry columns ride along in the shared `SELECT` for the
+/// list rows too, and neither the CSV shape nor the list page gained a column.
+#[tokio::test]
+async fn the_retry_columns_stay_out_of_the_list_and_the_csv() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("attempt-csv"))
+        .await;
+    insert(
+        pool,
+        Row::ok("at-csv", NOW, key_id, "ds-flash").attempts(2, TWO_FAILURES),
+    )
+    .await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(rendered_rows(&page.body), vec!["at-csv"]);
+
+    let header = browser.get("/usage/export.csv").await;
+    assert_eq!(header.status, 200, "{}", header.body);
+    let header = header.body.lines().next().unwrap_or_default().to_string();
+    assert!(
+        !header.contains("attempt"),
+        "the export shape is unchanged: {header}"
     );
 }
