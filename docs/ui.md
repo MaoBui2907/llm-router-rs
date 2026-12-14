@@ -743,14 +743,21 @@ HTML về đắp vào một chỗ", chỉ khác là chỗ đó là thân hộp t
   mọi POST từ trong hộp thoại redirect về đây và người dùng thấy lại đúng chỗ
   mình vừa thao tác. Vì vậy form key mang thêm `<input type="hidden" name="back"
   value="{slug}">`.
-- Fragment trả về **chỉ là thân hộp thoại**, không có `<html>`: header
-  (`.dialog-card-head` với tên + nút đóng `.dialog-close`), rồi 2 cột
-  (`.dialog-grid`, 1 cột ≤1024px) chia "Kết nối" và "Key upstream".
-- Preset chưa cấu hình: banner + `dl` giá trị mặc định + form
-  `POST /providers/preset/{slug}/enable` ngay trong hộp thoại.
-- Preset đã cấu hình: base URL, `auth_kind`, tên header phụ, alias đang bật, nút
-  Test, và **pool key đầy đủ** — hộp thoại `{% include "providers/keys.html" %}`
-  nên thêm/sửa/tắt/xoá/di chuyển key đều làm được tại chỗ.
+- Fragment trả về **chỉ là thân hộp thoại**, không có `<html>`: `.modal-header`
+  (tên + slug + badge bật/tắt + nút đóng), `.modal-body` **một cột**, và
+  `.modal-footer`.
+- **Phạm vi nội dung: key + strategy, không gì khác** (HYP-462). Hộp thoại
+  **không** in base URL, `auth_kind`, mặt phẳng, tên header phụ, alias đang bật,
+  `note` của preset, **và không in số lượng key** — bảng key tự nói số lượng.
+  Giá trị `base_url` chỉ còn là `<input type="hidden">` của form strategy.
+- Preset chưa cấu hình: banner "chưa được cấu hình" + fieldset "Key đầu tiên"
+  (tuỳ chọn) + form `POST /providers/preset/{slug}/enable`, nút **Bật provider**
+  ở `.modal-footer` (gắn bằng `form="provider-enable-form"`).
+- Preset đã cấu hình: **pool key đầy đủ** — hộp thoại
+  `{% include "providers/keys.html" %}` nên thêm/sửa/tắt/xoá/di chuyển key và
+  đổi strategy đều làm được tại chỗ. Cửa duy nhất sang phần kết nối là link
+  **Trang cấu hình đầy đủ** ở `.modal-footer` → `/providers/{id}`; trang đó giữ
+  nguyên base URL, header phụ, tên hiển thị.
 - `.provider-dialog::backdrop` dùng `--ink-1` alpha; `Esc` đóng theo hành vi
   native của `<dialog>`. **Click ra ngoài (backdrop) phải tự nối**, vì spec chỉ
   đóng `<dialog>` khi `Esc` hoặc `close()` tường minh: template đặt

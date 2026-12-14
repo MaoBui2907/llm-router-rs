@@ -12,6 +12,11 @@
     exactly this card — no page reload, no scroll jump, and the dialog stays open
     with the pool already re-rendered.
 
+    HYP-462: the card never states *how many* keys there are. The table is the
+    count — a `badge`/`caption` number was one more figure to read and the user
+    asked for the dialog to be keys + strategy only. Same markup on the detail
+    page, so the count is gone there too, on purpose.
+
     Hard rules kept from T8:
       * a key is entered here and only ever shown back as `••••` + last4;
       * the add form is `type=password` + `autocomplete=new-password` so a browser
@@ -21,7 +26,7 @@
 {% import "macros.html" as ui %}
 <div class="card" id="provider-keys" data-keys-card>
   <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
-    <h2 class="h6 mb-0">Upstream keys <span class="badge text-bg-secondary">{{ key_count }}</span></h2>
+    <h2 class="h6 mb-0">Upstream keys</h2>
     <span class="small text-body-secondary">Router dùng key theo thứ tự dưới đây</span>
   </div>
 
@@ -40,7 +45,7 @@
     {% else %}
       <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0" id="provider-keys-table">
-          <caption class="small text-body-secondary">{{ key_count }} key · thứ tự là thứ tự thử; key tắt/archive vẫn giữ lịch sử usage</caption>
+          <caption class="small text-body-secondary">Thứ tự là thứ tự thử; key tắt/archive vẫn giữ lịch sử usage</caption>
           <thead>
             <tr>
               <th scope="col">Nhãn</th>

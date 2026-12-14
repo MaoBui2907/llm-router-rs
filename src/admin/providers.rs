@@ -1010,7 +1010,6 @@ struct FormTemplate {
     /// (`providers/keys.html` is included, not embedded as a nested template, so
     /// the card always shares this page's `base`/CSRF context).
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1140,7 +1139,6 @@ impl FormTemplate {
             live_aliases: 0,
             has_pool: false,
             key_pool: Vec::new(),
-            key_count: 0,
             keyless: false,
             key_error: String::new(),
             key_notice: String::new(),
@@ -1374,7 +1372,6 @@ struct KeysTemplate {
     display_name: String,
     base_url: String,
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1400,7 +1397,6 @@ impl KeysTemplate {
             display_name: row.display_name.clone(),
             base_url: row.base_url.clone(),
             key_pool: load_key_rows(state, row.id).await?,
-            key_count: row.live_keys as usize,
             keyless: row.auth_kind == "none",
             key_error: error,
             key_notice: notice,
@@ -1664,15 +1660,19 @@ pub fn provider_cards(rows: &[ProviderRow]) -> Vec<ProviderCard> {
 
 /// The dialog fragment (`providers/dialog.html`).
 ///
-/// Carries exactly what the card cannot: the connection settings the preset
-/// supplies, the **names** of the static headers (never their values), and the
-/// whole key pool of this provider. There is no ciphertext and no plaintext key
-/// field on this struct, so no rendering path can leak one (`T8 AC-6`).
+/// Carries exactly what the card cannot: the whole key pool of this provider
+/// plus the routing strategy. There is no ciphertext and no plaintext key field
+/// on this struct, so no rendering path can leak one (`T8 AC-6`).
+///
+/// HYP-462 shrank this to keys + strategy: the connection block (base URL, auth
+/// kind, capability, header names, live alias count) and the preset `note` are
+/// gone from the dialog, so their fields are gone from here too. `base_url`
+/// stays because the included key card posts a whole provider row back on the
+/// strategy form — it is a hidden input value, never printed.
 ///
 /// Flattened on purpose: `providers/keys.html` is *included* into this template
 /// (askama resolves an included file against the including template's context),
-/// so a nested struct would make the key card's `key_pool`/`key_count` fields
-/// invisible to it.
+/// so a nested struct would make the key card's `key_pool` field invisible to it.
 #[derive(Template)]
 #[template(path = "providers/dialog.html")]
 struct DialogTemplate {
@@ -1680,16 +1680,8 @@ struct DialogTemplate {
     /// The card's slug — the preset slug for a preset, the row's name otherwise.
     slug: String,
     display_name: String,
+    /// Hidden field value for the strategy form only; the dialog never prints it.
     base_url: String,
-    auth_kind: String,
-    auth_label: String,
-    /// Capability label (`0005`), shown in the dialog's "Kết nối" block: the
-    /// dialog is where the admin checks what this connection can serve before
-    /// creating an alias for it.
-    capability_label: String,
-    extra_header_names: String,
-    note: String,
-    live_aliases: i64,
     /// Mirrors the card's switch. The dialog is the only place that shows the
     /// pool while the provider is off, so it has to say so — otherwise the key
     /// list looks live when nothing is being served.
@@ -1702,7 +1694,6 @@ struct DialogTemplate {
     // --- what the included `providers/keys.html` reads ---
     name: String,
     key_pool: Vec<KeyRow>,
-    key_count: usize,
     keyless: bool,
     key_error: String,
     key_notice: String,
@@ -1719,22 +1710,11 @@ impl DialogTemplate {
             slug: preset.slug.to_string(),
             display_name: preset.display_name.to_string(),
             base_url: preset.base_url.to_string(),
-            auth_kind: preset.auth_kind.to_string(),
-            auth_label: if preset.auth_kind == "bearer" {
-                "bearer".to_string()
-            } else {
-                "không dùng key".to_string()
-            },
-            capability_label: preset.capabilities.label().to_string(),
-            extra_header_names: "—".to_string(),
-            note: preset.note.to_string(),
-            live_aliases: 0,
             // No row means nothing is being served: the enable form is the point.
             enabled: false,
             provider_id: 0,
             name: preset.slug.to_string(),
             key_pool: Vec::new(),
-            key_count: 0,
             keyless: preset.auth_kind == "none",
             key_error: String::new(),
             key_notice: String::new(),
@@ -1792,14 +1772,6 @@ async fn dialog_for_row(
         slug: row.name.clone(),
         display_name: row.display_name.clone(),
         base_url: row.base_url.clone(),
-        auth_kind: row.auth_kind.clone(),
-        auth_label: row.auth_label().to_string(),
-        capability_label: row.capabilities().label().to_string(),
-        extra_header_names: row.header_names(),
-        note: row_preset(row)
-            .map(|slug| preset_by_slug(slug).note.to_string())
-            .unwrap_or_default(),
-        live_aliases: row.live_aliases,
         enabled: row.enabled == 1,
         provider_id: row.id,
         // The key card is the same markup the detail page uses; it posts with
@@ -1807,7 +1779,6 @@ async fn dialog_for_row(
         // navigating to `/providers/{id}`.
         name: row.name.clone(),
         key_pool: load_key_rows(state, row.id).await?,
-        key_count: row.live_keys as usize,
         keyless: row.auth_kind == "none",
         key_error: String::new(),
         key_notice: String::new(),
@@ -2199,7 +2170,6 @@ async fn form_error(
                 live_aliases: row.live_aliases,
                 has_pool: row.total_keys > 0,
                 key_pool: load_key_rows(state, row.id).await?,
-                key_count: row.live_keys as usize,
                 keyless: row.auth_kind == "none",
                 key_error: String::new(),
                 key_notice: String::new(),
@@ -2263,7 +2233,6 @@ async fn form_error(
                 live_aliases: 0,
                 has_pool: false,
                 key_pool: Vec::new(),
-                key_count: 0,
                 keyless: false,
                 key_error: String::new(),
                 key_notice: String::new(),
@@ -2327,7 +2296,6 @@ async fn edit_form(
         live_aliases: row.live_aliases,
         has_pool: row.total_keys > 0,
         key_pool: load_key_rows(&state, row.id).await?,
-        key_count: row.live_keys as usize,
         keyless: row.auth_kind == "none",
         key_error: String::new(),
         key_notice: key_flash(&query),

@@ -361,22 +361,52 @@ async fn a_card_opens_a_dialog_without_navigating() {
         glue.body
     );
 
-    // The fragment carries the connection facts, the header *name*, and the key
-    // pool — all of it inside the dialog, with no navigation.
+    // HYP-462: the fragment is the key pool + the strategy, nothing else. The
+    // connection block (base URL, auth kind, plane, header names, alias count)
+    // and the key-count badge are gone — the card grid already answers "is it on
+    // / which plane / how many aliases", and the user asked for the dialog to be
+    // keys + strategy only.
     let dialog = browser.get("/providers/dialog?preset=openrouter").await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
-    for expected in [
-        "https://openrouter.ai/api/v1",
-        "HTTP-Referer",
-        "••••1111",
-        "Upstream keys",
-    ] {
+    for expected in ["••••1111", "Upstream keys", "fill_first", "round_robin"] {
         assert!(
             dialog.body.contains(expected),
             "the dialog shows {expected:?}: {}",
             dialog.body
         );
     }
+    for gone in [
+        "https://openrouter.ai/api/v1", // the base URL value (HYP-458 kept it here)
+        "Base URL",
+        "HTTP-Referer", // header *name* — the whole connection block is gone
+        "Mặt phẳng",
+        "Header phụ",
+        "Alias đang bật",
+        "Kết nối",
+    ] {
+        assert!(
+            !dialog.body.contains(gone),
+            "the configuration dialog no longer prints {gone:?}: {}",
+            dialog.body
+        );
+    }
+    // No key *count* either — neither the header badge nor the table caption.
+    // The table itself is the count.
+    let after_heading = dialog
+        .body
+        .split("Upstream keys")
+        .nth(1)
+        .expect("the key card heads the dialog");
+    assert!(
+        after_heading.trim_start().starts_with("</h2>"),
+        "no count badge next to the key card heading: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("key ·"),
+        "no \"N key ·\" caption above the table: {}",
+        dialog.body
+    );
     for leaked in [
         "https://router.example.test", // header *value*
         upstream_key.as_str(),
@@ -391,19 +421,25 @@ async fn a_card_opens_a_dialog_without_navigating() {
         );
     }
 
-    // An unconfigured preset still answers with its dialog (enable form).
+    // An unconfigured preset still answers with its dialog (enable form) — and
+    // it too no longer prints the preset defaults (HYP-462).
     let dialog = browser.get("/providers/dialog?preset=ollama").await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        dialog.body.contains("http://localhost:11434/v1"),
-        "an unconfigured dialog shows the preset defaults: {}",
+        !dialog.body.contains("http://localhost:11434/v1"),
+        "an unconfigured dialog no longer shows the preset base URL: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("Base URL") && !dialog.body.contains("<dl"),
+        "nor the defaults list that carried it: {}",
         dialog.body
     );
     assert!(
         dialog
             .body
             .contains("action=\"/providers/preset/ollama/enable\""),
-        "and the form that provisions it: {}",
+        "but it keeps the form that provisions it: {}",
         dialog.body
     );
 
@@ -1360,10 +1396,12 @@ async fn enabling_the_opencode_go_card_creates_a_bearer_row_with_a_sealed_key() 
     );
 }
 
-/// HYP-458 AC-1: the upstream address is printed in exactly one place — the
-/// provider dialog. The grid card and the dashboard table no longer repeat it.
+/// HYP-458 AC-1 + HYP-462 AC-1: the upstream address is printed on the full
+/// provider page and nowhere else. HYP-458 removed it from the grid card and the
+/// dashboard table; HYP-462 removed it from the configuration dialog too, which
+/// is now keys + strategy only.
 #[tokio::test]
-async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
+async fn the_upstream_base_url_is_not_printed_in_the_configuration_dialog() {
     const ADDRESS: &str = "https://quiet-upstream.example/v1";
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
@@ -1392,9 +1430,24 @@ async fn the_upstream_base_url_is_printed_only_in_the_provider_dialog() {
     let dialog = browser.get(&format!("/providers/dialog?id={id}")).await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        dialog.body.contains(ADDRESS),
-        "the dialog is where the admin still checks the address: {}",
+        !dialog.body.contains(ADDRESS),
+        "HYP-462: the configuration dialog is keys + strategy, not the connection: {}",
         dialog.body
+    );
+    assert!(
+        !dialog.body.contains("Base URL"),
+        "and it no longer names the field either: {}",
+        dialog.body
+    );
+
+    // The full page keeps it — that is the one door to the connection now, and
+    // the dialog links to it in the footer.
+    let page = browser.get(&format!("/providers/{id}")).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains(ADDRESS),
+        "the full configuration page still shows the upstream address: {}",
+        page.body
     );
 }
 
