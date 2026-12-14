@@ -179,6 +179,10 @@ fn estimate(
 }
 
 /// Ensure the window of `key`'s current period exists and reserve `est_cost`.
+///
+/// The write lock is taken up front and the transaction is retried while the lock
+/// is held elsewhere (`db::begin_immediate`), and the connection is closed rather
+/// than pooled if the transaction cannot be closed — the HYP-473 leak.
 pub async fn reserve(
     pool: &SqlitePool,
     key: &KeyRow,
@@ -189,10 +193,7 @@ pub async fn reserve(
     let period = key.quota_period;
     let (period_start, period_end) = period.bounds(now_ms);
 
-    let mut conn = pool.acquire().await?;
-    // `BEGIN IMMEDIATE` takes the write lock up front (`docs/schema.md §7.4`), so
-    // two concurrent admissions cannot both read "one slot left" and both fit.
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut conn = crate::db::begin_immediate(pool).await?;
 
     let outcome = reserve_in(
         &mut conn,
@@ -207,11 +208,11 @@ pub async fn reserve(
     .await;
     match outcome {
         Ok(state) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
+            crate::db::commit(conn).await?;
             Ok(state)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            crate::db::abort(&mut conn).await;
             Err(error)
         }
     }

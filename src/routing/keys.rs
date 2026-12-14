@@ -94,20 +94,22 @@ pub async fn select(
     now_ms: i64,
     exclude: &[i64],
 ) -> Result<Candidate, SelectError> {
-    let mut conn = state.pool.acquire().await?;
     // One short write transaction: read the pool, decide, stamp the choice. The
     // alternative — read outside a transaction and update after — lets two
-    // concurrent requests pick the same key.
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    // concurrent requests pick the same key. `db::begin_immediate` retries while
+    // another writer holds the lock and closes the connection if it cannot close
+    // the transaction, so a failed stamp can never leave the lock on the pool
+    // (HYP-473).
+    let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
     let outcome = select_in(&mut conn, pool, now_ms, exclude).await;
     match outcome {
         Ok(candidate) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
+            crate::db::commit(conn).await?;
             Ok(candidate)
         }
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            crate::db::abort(&mut conn).await;
             Err(error)
         }
     }

@@ -651,16 +651,12 @@ async fn append_target(
     let mut attempt = 0;
     loop {
         attempt += 1;
-        // A dedicated pooled connection, because the transaction has to be spelled
-        // out by hand: sqlx has no `BEGIN IMMEDIATE` transaction helper.
-        let mut conn = state.pool.acquire().await?;
-        if let Err(err) = sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
-            if is_busy(&err) && attempt < APPEND_ATTEMPTS {
-                tracing::debug!(alias_id, attempt, "append target: database stayed locked");
-                continue;
-            }
-            return Err(err);
-        }
+        // `db::begin_immediate` owns the retry while the lock is held elsewhere
+        // and closes the connection if the transaction cannot be closed.
+        let mut conn = match crate::db::begin_immediate(&state.pool).await {
+            Ok(conn) => conn,
+            Err(err) => return Err(err),
+        };
 
         let inserted = sqlx::query(
             "INSERT INTO model_alias_target \
@@ -687,8 +683,8 @@ async fn append_target(
         let result = match inserted {
             Ok(result) => result,
             Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                if is_busy(&err) && attempt < APPEND_ATTEMPTS {
+                crate::db::abort(&mut conn).await;
+                if crate::db::is_busy(&err) && attempt < APPEND_ATTEMPTS {
                     tracing::debug!(alias_id, attempt, "append target lost a contention race");
                     continue;
                 }
@@ -696,23 +692,11 @@ async fn append_target(
             }
         };
 
-        match sqlx::query("COMMIT").execute(&mut *conn).await {
+        match crate::db::commit(conn).await {
             Ok(_) => return Ok(result),
-            Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                return Err(err);
-            }
+            Err(err) => return Err(err),
         }
     }
-}
-
-/// `SQLITE_BUSY` / `SQLITE_LOCKED` (and their extended codes): another writer
-/// held the lock, so the transaction must be re-run. A unique violation is not
-/// busy and must never be retried.
-fn is_busy(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .and_then(|db| db.code())
-        .is_some_and(|code| matches!(&*code, "5" | "6"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2064,25 +2048,52 @@ async fn move_target(
     desired.swap(index, destination as usize);
 
     let now = now_ms();
-    let mut conn = state.pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
+    // The body is its own function so every `?` inside it lands in the `Err` arm
+    // below: a read or write that fails mid-transaction is rolled back before the
+    // connection goes back to the pool (`HYP-473` AC-2 — an early return here used
+    // to pool a connection still holding the write lock).
+    match move_target_in(&mut conn, id, target_id, delta, &desired, now).await {
+        Ok(()) => {
+            if let Err(err) = crate::db::commit(conn).await {
+                return Err(err.into());
+            }
+        }
+        Err(err) => {
+            crate::db::abort(&mut conn).await;
+            return Err(err);
+        }
+    }
+
+    tracing::info!(alias_id = id, target_id, delta, "alias target moved");
+    Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
+}
+
+/// The transactional half of [`move_target`]: rewrite the priorities, read the
+/// order back, and refuse to commit a move that did not take.
+///
+/// Every error returned here is rolled back by the caller — the statements are
+/// written with plain `?` on purpose, so a new statement cannot reintroduce the
+/// "connection inside a transaction" leak.
+async fn move_target_in(
+    conn: &mut sqlx::SqliteConnection,
+    id: i64,
+    target_id: i64,
+    delta: i64,
+    desired: &[i64],
+    now: i64,
+) -> Result<(), AdminError> {
     // Write the whole sequence back as `0, 10, 20…`, so the stored order is exactly
     // the order just computed — no tie can survive and no tie can be created.
     for (position, row_id) in desired.iter().enumerate() {
         let priority = position as i64 * PRIORITY_STEP;
-        let written = sqlx::query(
-            "UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1",
-        )
-        .bind(row_id)
-        .bind(priority)
-        .bind(now)
-        .execute(&mut *conn)
-        .await;
-        if let Err(err) = written {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(err.into());
-        }
+        sqlx::query("UPDATE model_alias_target SET priority = ?2, updated_at = ?3 WHERE id = ?1")
+            .bind(row_id)
+            .bind(priority)
+            .bind(now)
+            .execute(&mut *conn)
+            .await?;
     }
 
     // Read the order back before committing: a write that reported success but did
@@ -2098,7 +2109,6 @@ async fn move_target(
     .await?;
 
     if stored != desired {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         tracing::warn!(
             alias_id = id,
             target_id,
@@ -2114,13 +2124,7 @@ async fn move_target(
         ));
     }
 
-    if let Err(err) = sqlx::query("COMMIT").execute(&mut *conn).await {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-        return Err(err.into());
-    }
-
-    tracing::info!(alias_id = id, target_id, delta, "alias target moved");
-    Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
+    Ok(())
 }
 
 /// `POST /models/{id}/targets/{target_id}/toggle` — refuse to turn off the last

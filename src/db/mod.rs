@@ -18,8 +18,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{ConnectOptions, SqlitePool};
+use sqlx::{ConnectOptions, Sqlite, SqlitePool};
 
 /// Busy timeout, milliseconds (`§7.4`).
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
@@ -375,6 +376,120 @@ pub async fn ping(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .fetch_one(pool)
         .await
         .map(|_| ())
+}
+
+/// Attempts for one write transaction that keeps losing the lock race (HYP-473).
+///
+/// Each attempt can wait up to [`BUSY_TIMEOUT_MS`] inside SQLite, so the budget is
+/// a handful of 5 s windows, not a busy loop.
+pub const TX_ATTEMPTS: u32 = 4;
+
+/// `SQLITE_BUSY` / `SQLITE_LOCKED` and their extended codes: another writer held
+/// the lock, so the transaction must be re-run. A unique violation is not busy.
+pub fn is_busy(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| matches!(&*code, "5" | "6"))
+}
+
+/// Taking the write lock is the only thing on the request path that waits for
+/// another writer, and a saturated pool looks the same to the caller.
+fn is_contended(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::PoolTimedOut) || is_busy(error)
+}
+
+/// Backoff before attempt `attempt + 1`: 50, 100, 200 ms.
+fn backoff(attempt: u32) -> Duration {
+    Duration::from_millis(50u64 << (attempt - 1).min(4))
+}
+
+/// Take the write lock on a pooled connection (`BEGIN IMMEDIATE`, never deferred:
+/// `admin/models.rs:632` explains why), retrying while SQLite reports the database
+/// busy.
+///
+/// Two separate failures are handled here, both measured on SQLite 3.4x through
+/// `sqlx` 0.8.2 (`HYP-473`):
+///
+/// * **The lock is held past [`BUSY_TIMEOUT_MS`].** A single `BEGIN IMMEDIATE` then
+///   gives up at 5 s, which used to reach the client as a 500 at the 5 s mark. It
+///   is now retried up to [`TX_ATTEMPTS`] busy windows with a short backoff.
+/// * **A failed `BEGIN IMMEDIATE` can leave the connection inside a transaction.**
+///   A later `BEGIN` on that connection answers `cannot start a transaction within
+///   a transaction` even after the lock is free — the poisoned-pool symptom from the
+///   incident. [`abort`] cleans or discards such a connection
+///   before it goes back to the pool.
+pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut conn = match pool.acquire().await {
+            Ok(conn) => conn,
+            Err(error) => {
+                if attempt < TX_ATTEMPTS && is_contended(&error) {
+                    tracing::debug!(attempt, error = %error, "write transaction: no connection yet");
+                    tokio::time::sleep(backoff(attempt)).await;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+        match sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
+            Ok(_) => return Ok(conn),
+            Err(error) => {
+                let retry = attempt < TX_ATTEMPTS && is_contended(&error);
+                tracing::debug!(
+                    attempt,
+                    error = %error,
+                    retry,
+                    "write transaction: BEGIN IMMEDIATE failed"
+                );
+                abort(&mut conn).await;
+                if !retry {
+                    return Err(error);
+                }
+                tokio::time::sleep(backoff(attempt)).await;
+            }
+        }
+    }
+}
+
+/// Close out whatever transaction `conn` is in, so the connection goes back to the
+/// pool **outside** one. This is the `ROLLBACK` every error path after
+/// [`begin_immediate`] must use: a bare `let _ = ROLLBACK` that fails leaves the
+/// write lock on the pooled connection, which is the `HYP-473` outage.
+///
+/// Measured on `sqlx` 0.8.2: after a `BEGIN IMMEDIATE` that gave up on a busy
+/// database the connection can still report a transaction, and every later `BEGIN`
+/// on it answers `cannot start a transaction within a transaction` — the poisoned
+/// pool behind the incident. `ROLLBACK` clears that state; when there is nothing to
+/// clear SQLite says `no transaction is active`, which is the normal case. Any
+/// other failure means the connection cannot be trusted, so it is closed.
+pub async fn abort(conn: &mut PoolConnection<Sqlite>) {
+    match sqlx::query("ROLLBACK").execute(&mut **conn).await {
+        Ok(_) => tracing::debug!("write transaction rolled back"),
+        Err(error) if error.to_string().contains("no transaction is active") => {}
+        Err(error) => {
+            tracing::warn!(error = %error, "cannot roll back the write transaction — closing the connection");
+            conn.close_on_drop();
+        }
+    }
+}
+
+/// `COMMIT` the transaction on `conn`, taking the connection back either way.
+///
+/// A rejected `COMMIT` leaves the transaction open, so it is rolled back before
+/// the error is returned; if even the rollback fails the connection is closed,
+/// because a pooled connection that still holds a write lock is exactly the
+/// `cannot start a transaction within a transaction` of `HYP-473`.
+pub async fn commit(mut conn: PoolConnection<Sqlite>) -> Result<(), sqlx::Error> {
+    match sqlx::query("COMMIT").execute(&mut *conn).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            abort(&mut conn).await;
+            Err(error)
+        }
+    }
 }
 
 /// Create the parent directory of the database file if it does not exist.
