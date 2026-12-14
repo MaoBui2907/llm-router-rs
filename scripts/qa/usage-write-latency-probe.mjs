@@ -131,6 +131,10 @@ let routerLogPath = '';
 function startRouter(name, dbPath, extraEnv) {
   routerLogPath = path.join(OUT, `router-${name}.log`);
   const out = fs.createWriteStream(routerLogPath);
+  // The child's stdout/stderr are piped into this file and the exit handler below
+  // writes one last line; a second run reuses the name, so a late write must not
+  // become an unhandled stream error.
+  out.on('error', () => {});
   router = spawn(BIN, [], {
     env: {
       ...process.env,
@@ -150,7 +154,9 @@ function startRouter(name, dbPath, extraEnv) {
   });
   router.stdout.pipe(out);
   router.stderr.pipe(out);
-  router.on('exit', (code) => out.write(`\n[probe] router exited code=${code}\n`));
+  router.on('exit', (code) => {
+    if (out.writable) out.write(`\n[probe] router exited code=${code}\n`);
+  });
 }
 
 async function stopRouter() {
