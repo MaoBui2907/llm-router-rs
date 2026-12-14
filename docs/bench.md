@@ -219,8 +219,11 @@ một `COMMIT` lỗi — tức là tái hiện bằng code, không bằng tải.
 
 ## Gap còn lại (chưa chạy được từ runner)
 
-- **Đối chiếu với `usage_log` của rsrouter** (AC G1 bullet 3): không chạy được — runner không có đường vào file DB của
-  host `rsrouter.maobui.com` (`127.0.0.1:8099/health` không có gì). Harness đã có sẵn cờ; chạy **trên host**:
+- **Đối chiếu với `usage_log` của rsrouter** (AC G1 bullet 3): **chưa chạy được trên host thật** — runner không có đường
+  vào file DB của host `rsrouter.maobui.com` (`127.0.0.1:8099/health` không có gì). Phần **code** thì đã chạy thử: dựng
+  một SQLite tổng hợp có bảng `usage_log` (5 dòng) rồi chạy `--recompute … --usage-db …` → `rowsFromDb: 5`, median
+  `ttft_ms` = 1810 đúng như dữ liệu đưa vào ⇒ SQL + thống kê không còn là đường chưa thực thi; chỉ còn thiếu **DB thật**.
+  Chạy **trên host**:
   `node scripts/qa/bench-compare-router.mjs --usage-db /path/data/router.db --samples 10 --mode stream` → in ra
   TTFT/latency lấy từ `usage_log` để so với số harness đo (`summary.json` → `usageDbCheck`).
 - **Chi phí theo `usage.opencode.allowance`** (gói Go): rsrouter trả số này, 9Router không ⇒ chưa so được mức tiêu hạn
