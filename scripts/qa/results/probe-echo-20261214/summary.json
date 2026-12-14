@@ -1,7 +1,9 @@
 {
-  "startedAt": "2026-12-14T08:31:05.594Z",
-  "samplesPerCell": 3,
-  "warmupPerCell": 0,
+  "startedAt": "2026-12-14T08:31:13.817Z",
+  "source": "recompute từ `scripts/qa/results/probe-echo-20261214`",
+  "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
+  "samplesPerCell": 10,
+  "warmupPerCell": 1,
   "aliases": [
     "ds-flash",
     "ds-pro"
@@ -30,16 +32,24 @@
       "statuses": [
         200
       ],
-      "ttftMs": null,
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
       "latencyMs": {
         "n": 3,
         "min": 6429.2,
         "max": 11567.9,
         "mean": 8739.3,
         "median": 8220.7,
-        "p95": 11567.9
+        "p95": 11233.2
       },
-      "tokensPerSec": null,
+      "endToEndTps": {
+        "n": 3,
+        "min": 53.7,
+        "max": 72.3,
+        "mean": 65.2,
+        "median": 69.6,
+        "p95": 72
+      },
       "promptTokens": {
         "n": 3,
         "min": 64,
@@ -54,8 +64,18 @@
         "max": 836,
         "mean": 584.3,
         "median": 572,
-        "p95": 836
+        "p95": 809.6
       },
+      "reasoningTokens": {
+        "n": 3,
+        "min": 322,
+        "max": 759,
+        "mean": 531.7,
+        "median": 514,
+        "p95": 734.5
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
       "model": [
         "deepseek-v4.1-flash"
       ]
@@ -70,16 +90,24 @@
       "statuses": [
         200
       ],
-      "ttftMs": null,
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
       "latencyMs": {
         "n": 3,
         "min": 3647,
         "max": 7687.7,
         "mean": 5710.7,
         "median": 5797.4,
-        "p95": 7687.7
+        "p95": 7498.7
       },
-      "tokensPerSec": null,
+      "endToEndTps": {
+        "n": 3,
+        "min": 36.9,
+        "max": 57.5,
+        "mean": 44.7,
+        "median": 39.8,
+        "p95": 55.7
+      },
       "promptTokens": {
         "n": 3,
         "min": 2905,
@@ -94,8 +122,18 @@
         "max": 442,
         "mean": 267,
         "median": 214,
-        "p95": 442
+        "p95": 419.2
       },
+      "reasoningTokens": {
+        "n": 3,
+        "min": 53,
+        "max": 168,
+        "mean": 109.7,
+        "median": 108,
+        "p95": 162
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
       "model": [
         "deepseek-v4.1-flash"
       ]
@@ -110,16 +148,24 @@
       "statuses": [
         200
       ],
-      "ttftMs": null,
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
       "latencyMs": {
         "n": 3,
         "min": 6169.1,
         "max": 21221.9,
         "mean": 13810.4,
         "median": 14040.1,
-        "p95": 21221.9
+        "p95": 20503.7
       },
-      "tokensPerSec": null,
+      "endToEndTps": {
+        "n": 3,
+        "min": 49.1,
+        "max": 70.7,
+        "mean": 63.3,
+        "median": 70.2,
+        "p95": 70.6
+      },
       "promptTokens": {
         "n": 3,
         "min": 64,
@@ -134,8 +180,18 @@
         "max": 1500,
         "mean": 929.7,
         "median": 986,
-        "p95": 1500
+        "p95": 1448.6
       },
+      "reasoningTokens": {
+        "n": 3,
+        "min": 294,
+        "max": 1500,
+        "mean": 900.7,
+        "median": 908,
+        "p95": 1440.8
+      },
+      "zeroContentSamples": 1,
+      "reasoningCapHits": 1,
       "model": [
         "deepseek-v4.1-flash"
       ]
@@ -150,16 +206,24 @@
       "statuses": [
         200
       ],
-      "ttftMs": null,
+      "firstByteTtftMs": null,
+      "contentTtftMs": null,
       "latencyMs": {
         "n": 3,
         "min": 2645.9,
         "max": 10492.1,
         "mean": 6648.8,
         "median": 6808.4,
-        "p95": 10492.1
+        "p95": 10123.7
       },
-      "tokensPerSec": null,
+      "endToEndTps": {
+        "n": 3,
+        "min": 18.1,
+        "max": 58.9,
+        "mean": 39.5,
+        "median": 41.6,
+        "p95": 57.2
+      },
       "promptTokens": {
         "n": 3,
         "min": 2905,
@@ -174,11 +238,107 @@
         "max": 618,
         "mean": 316.3,
         "median": 283,
-        "p95": 618
+        "p95": 584.5
       },
+      "reasoningTokens": {
+        "n": 3,
+        "min": 33,
+        "max": 139,
+        "mean": 85.7,
+        "median": 85,
+        "p95": 133.6
+      },
+      "zeroContentSamples": 0,
+      "reasoningCapHits": 0,
       "model": [
         "deepseek-v4.1-flash"
       ]
+    }
+  ],
+  "paired": [
+    {
+      "key": "ds-flash/nonstream/p5-echo-system",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 70.9,
+        "9router": 47.2
+      },
+      "endToEndDeltaPctVs9Router": 50.2,
+      "completionTokens": {
+        "rsrouter": 704,
+        "9router": 328
+      }
+    },
+    {
+      "key": "ds-flash/nonstream/p6-identity",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 53.7,
+        "9router": 39.8
+      },
+      "endToEndDeltaPctVs9Router": 34.9,
+      "completionTokens": {
+        "rsrouter": 345,
+        "9router": 145
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p5-echo-system",
+      "n": {
+        "rsrouter": 2,
+        "9router": 2
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 70.5,
+        "9router": 50.2
+      },
+      "endToEndDeltaPctVs9Router": 40.4,
+      "completionTokens": {
+        "rsrouter": 1243,
+        "9router": 450.5
+      }
+    },
+    {
+      "key": "ds-pro/nonstream/p6-identity",
+      "n": {
+        "rsrouter": 1,
+        "9router": 1
+      },
+      "firstByteTtftMs": {
+        "rsrouter": null,
+        "9router": null
+      },
+      "firstByteDeltaPctVs9Router": null,
+      "endToEndTps": {
+        "rsrouter": 49.1,
+        "9router": 18.1
+      },
+      "endToEndDeltaPctVs9Router": 171.3,
+      "completionTokens": {
+        "rsrouter": 303,
+        "9router": 48
+      }
     }
   ],
   "promptTokenDelta": {

@@ -24,7 +24,7 @@
  * (`docs/ci.md`). Keys are read from env only, masked out of every artefact
  * before it is written, and the run aborts if a key would have leaked.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -72,6 +72,18 @@ const promptFilter = arg('--prompts', '')
   .map((s) => s.trim())
   .filter(Boolean);
 const fullText = flag('--full-text');
+/**
+ * Re-aggregate **committed** raw samples instead of calling the network:
+ *
+ *   node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20261214
+ *
+ * Added after QA Q-1/Q-2: the G1 numbers can and must be recomputed from the
+ * committed `results.jsonl`, with no new live run and no changed raw data.
+ */
+const recomputePaths = arg('--recompute', '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 const TEXT_KEEP = 600; // chars of response kept in the committed JSONL
 
 /**
@@ -165,12 +177,32 @@ const assertClean = (payload, where) => {
 
 const now = () => Number(process.hrtime.bigint()) / 1e6; // ms, monotonic
 
+/**
+ * Percentiles by linear interpolation (`idx = (n-1)·p/100`).
+ *
+ * QA Q-5: the previous nearest-rank rule returned `v[n-1]` for p95 whenever
+ * n ≤ 20, i.e. every published "p95" was in fact the sample **max**. The max is
+ * still reported on its own line, so nothing is hidden; p95 is now a p95.
+ */
+const PERCENTILE_METHOD = 'linear interpolation, idx = (n-1)·p/100';
 const stats = (values) => {
   const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
   if (!v.length) return null;
-  const at = (p) => v[Math.min(v.length - 1, Math.max(0, Math.ceil((p / 100) * v.length) - 1))];
+  const pct = (p) => {
+    const idx = ((v.length - 1) * p) / 100;
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    return v[lo] + (v[hi] - v[lo]) * (idx - lo);
+  };
   const sum = v.reduce((a, b) => a + b, 0);
-  return { n: v.length, min: +v[0].toFixed(1), max: +v[v.length - 1].toFixed(1), mean: +(sum / v.length).toFixed(1), median: +at(50).toFixed(1), p95: +at(95).toFixed(1) };
+  return {
+    n: v.length,
+    min: +v[0].toFixed(1),
+    max: +v[v.length - 1].toFixed(1),
+    mean: +(sum / v.length).toFixed(1),
+    median: +pct(50).toFixed(1),
+    p95: +pct(95).toFixed(1),
+  };
 };
 
 /* ----------------------------------------------------------------- one call */
@@ -299,20 +331,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* -------------------------------------------------------------------- main */
 
 const oneMode = (m) => (m === 'both' ? ['stream', 'nonstream'] : [m]);
-for (const endpoint of ENDPOINTS) {
-  if (!endpoint.apiKey) {
-    console.error(`missing ${endpoint.keyVar} (set the key in the environment, never in a file in the repo)`);
-    process.exit(2);
-  }
-}
 
 const records = [];
 const cells = [];
-const startedAt = new Date().toISOString();
-console.log(`# bench ${startedAt}  samples/cell=${samplesPerCell} warmup=${warmupPerCell} mode=${modeArg}`);
-for (const e of ENDPOINTS) console.log(`# ${e.id} -> ${e.baseUrl} (key from ${e.keyVar})`);
+let startedAt = new Date().toISOString();
 
-for (const mode of oneMode(modeArg)) {
+if (recomputePaths.length) {
+  for (const path of recomputePaths) {
+    const file = path.endsWith('.jsonl') ? path : join(path, 'results.jsonl');
+    for (const line of readFileSync(file, 'utf8').split('\n')) if (line.trim()) records.push(JSON.parse(line));
+  }
+  startedAt = records[0]?.ts ?? startedAt;
+  console.log(`# recompute ${recomputePaths.length} file(s) → ${records.length} samples (no network call)`);
+} else {
+  for (const endpoint of ENDPOINTS) {
+    if (!endpoint.apiKey) {
+      console.error(`missing ${endpoint.keyVar} (set the key in the environment, never in a file in the repo)`);
+      process.exit(2);
+    }
+  }
+  console.log(`# bench ${startedAt}  samples/cell=${samplesPerCell} warmup=${warmupPerCell} mode=${modeArg}`);
+  for (const e of ENDPOINTS) console.log(`# ${e.id} -> ${e.baseUrl} (key from ${e.keyVar})`);
+}
+
+for (const mode of (recomputePaths.length ? [] : oneMode(modeArg))) {
   const stream = mode === 'stream';
   for (const alias of aliases) {
     for (const endpoint of ENDPOINTS) {
@@ -320,16 +362,29 @@ for (const mode of oneMode(modeArg)) {
       const planned = [];
       // Rotate the prompt set so that N samples per cell cover every prompt evenly.
       for (let i = 0; i < samplesPerCell; i += 1) planned.push(PROMPT_SET[i % PROMPT_SET.length]);
-      const warm = PROMPT_SET.slice(0, Math.min(warmupPerCell, PROMPT_SET.length));
-      for (const prompt of warm) {
-        const r = await call(endpoint, buildBody(prompt, alias, stream));
-        console.log(`  warmup ${label} ${prompt.id} ${r.ok ? `${r.latencyMs}ms` : `ERR ${r.status}`}`);
-        await sleep(gapMs);
+      // QA Q-6: `--warmup N` is N **full cycles** over the prompt set, so every
+      // prompt is warmed — not just p1, which left p2..p6 cold.
+      for (let cycle = 0; cycle < warmupPerCell; cycle += 1) {
+        for (const prompt of PROMPT_SET) {
+          const r = await call(endpoint, buildBody(prompt, alias, stream));
+          console.log(`  warmup ${label} ${prompt.id} ${r.ok ? `${r.latencyMs}ms` : `ERR ${r.status}`}`);
+          await sleep(gapMs);
+        }
       }
       for (const prompt of planned) {
-        const r = await call(endpoint, buildBody(prompt, alias, stream));
+        const body = buildBody(prompt, alias, stream);
+        const r = await call(endpoint, body);
         const completion = r.usage?.completion_tokens ?? null;
-        const afterTtft = r.ttftMs !== null ? (r.latencyMs - r.ttftMs) / 1000 : null;
+        const cap = body.max_tokens ?? null;
+        // QA Q-2: the old `tokensPerSec` divided completion tokens (**including**
+        // reasoning) by `latency − ttftContent` (**excluding** the reasoning
+        // phase) — the two halves of the fraction measured different things.
+        // Two honest metrics now:
+        //   endToEndTps — completion tokens ÷ whole latency; comparable when the
+        //                 two sides generate different amounts of text;
+        //   genTps      — completion tokens ÷ time after the first byte (reasoning
+        //                 included); only exists when a first byte exists.
+        const afterFirstByte = r.ttftAnyMs !== null ? (r.latencyMs - r.ttftAnyMs) / 1000 : null;
         const rec = {
           ts: new Date().toISOString(),
           endpoint: endpoint.id,
@@ -339,6 +394,10 @@ for (const mode of oneMode(modeArg)) {
           promptKind: prompt.kind,
           ok: r.ok,
           status: r.status,
+          // QA Q-1: `ttftMs` is time-to-first-**content**; a sample that spent its
+          // whole budget on `reasoning_content` has no content byte and is null,
+          // which silently shrank that cell's n. `ttftAnyMs` (first delta of any
+          // kind) is the comparable one and is present for every stream sample.
           ttftMs: r.ttftMs ?? null,
           ttftAnyMs: r.ttftAnyMs ?? null,
           latencyMs: r.latencyMs,
@@ -349,7 +408,13 @@ for (const mode of oneMode(modeArg)) {
           cached_tokens:
             r.usage?.prompt_tokens_details?.cached_tokens ?? r.usage?.prompt_cache_hit_tokens ?? null,
           total_tokens: r.usage?.total_tokens ?? null,
-          tokensPerSec: completion !== null && afterTtft ? +(completion / afterTtft).toFixed(2) : null,
+          reasoning_tokens: r.usage?.completion_tokens_details?.reasoning_tokens ?? null,
+          max_tokens_cap: cap,
+          endToEndTps: completion !== null ? +(completion / (r.latencyMs / 1000)).toFixed(2) : null,
+          genTps: completion !== null && afterFirstByte ? +(completion / afterFirstByte).toFixed(2) : null,
+          // QA Q-3 evidence: reasoning ate the entire budget before any content
+          // byte. A behavioural difference between the two sides, not transport.
+          hitReasoningCap: cap !== null && completion !== null && r.content.length === 0 && completion >= cap,
           model: r.model,
           usage: r.usage,
           error: r.error,
@@ -359,7 +424,7 @@ for (const mode of oneMode(modeArg)) {
         };
         records.push(rec);
         console.log(
-          `  ${label} ${prompt.id} ${r.ok ? 'ok' : 'ERR'} ttft=${rec.ttftMs ?? '-'} lat=${rec.latencyMs} out=${rec.completion_tokens ?? '-'} tps=${rec.tokensPerSec ?? '-'}${r.error ? ` ${String(r.error).slice(0, 120)}` : ''}`,
+          `  ${label} ${prompt.id} ${r.ok ? 'ok' : 'ERR'} ttftAny=${rec.ttftAnyMs ?? '-'} ttftContent=${rec.ttftMs ?? '-'} lat=${rec.latencyMs} out=${rec.completion_tokens ?? '-'} e2e=${rec.endToEndTps ?? '-'}${r.error ? ` ${String(r.error).slice(0, 120)}` : ''}`,
         );
         await sleep(gapMs);
       }
@@ -368,6 +433,23 @@ for (const mode of oneMode(modeArg)) {
 }
 
 /* --------------------------------------------------------------- aggregate */
+
+/** Axes taken from the data, so `--recompute` works without the original flags. */
+const axisAliases = [...new Set(records.map((r) => r.alias))].sort();
+const axisModes = [...new Set(records.map((r) => r.mode))];
+const axisPrompts = [...new Set(records.map((r) => r.prompt))];
+
+/** Recompute-safe accessors: old raw rows predate these fields. */
+const effReasoning = (r) => r.reasoning_tokens ?? r.usage?.completion_tokens_details?.reasoning_tokens ?? null;
+const effE2e = (r) =>
+  r.endToEndTps ?? (Number.isFinite(r.completion_tokens) ? +(r.completion_tokens / (r.latencyMs / 1000)).toFixed(2) : null);
+const effCap = (r) =>
+  r.max_tokens_cap ?? (maxTokensOverride ? Number(maxTokensOverride) : (PROMPTS.find((p) => p.id === r.prompt)?.max_tokens ?? null));
+const effReasoningCap = (r) => {
+  if (typeof r.hitReasoningCap === 'boolean') return r.hitReasoningCap;
+  const cap = effCap(r);
+  return cap !== null && Number.isFinite(r.completion_tokens) && (r.textChars ?? 0) === 0 && r.completion_tokens >= cap;
+};
 
 const cellKey = (r) => `${r.endpoint}/${r.alias}/${r.mode}`;
 const grouped = new Map();
@@ -386,20 +468,60 @@ for (const [key, rows] of grouped) {
     samples: rows.length,
     errors: rows.length - ok.length,
     statuses: [...new Set(rows.map((r) => r.status))],
-    ttftMs: stats(ok.map((r) => r.ttftMs)),
+    // `n` is per statistic, and it is printed (QA Q-4): TTFT dropouts stay visible.
+    firstByteTtftMs: stats(ok.map((r) => r.ttftAnyMs)),
+    contentTtftMs: stats(ok.map((r) => r.ttftMs)),
     latencyMs: stats(ok.map((r) => r.latencyMs)),
-    tokensPerSec: stats(ok.map((r) => r.tokensPerSec)),
+    endToEndTps: stats(ok.map(effE2e)),
     promptTokens: stats(ok.map((r) => r.prompt_tokens)),
     completionTokens: stats(ok.map((r) => r.completion_tokens)),
+    reasoningTokens: stats(ok.map(effReasoning)),
+    zeroContentSamples: ok.filter((r) => (r.textChars ?? 0) === 0).length,
+    reasoningCapHits: ok.filter(effReasoningCap).length,
     model: [...new Set(rows.map((r) => r.model).filter(Boolean))],
   });
 }
 
+/**
+ * QA Q-1/Q-2: the only like-for-like view — same prompt, same alias, same mode
+ * on both endpoints. Sign of `*DeltaPctVs9Router`: negative = rsrouter lower
+ * (faster for latency, fewer tokens/s for throughput).
+ */
+const paired = [];
+const med = (xs) => stats(xs)?.median ?? null;
+const pct = (mine, theirs) => (mine !== null && theirs ? +(((mine - theirs) / theirs) * 100).toFixed(1) : null);
+for (const alias of axisAliases) {
+  for (const mode of axisModes) {
+    for (const prompt of axisPrompts) {
+      const pick = (endpoint) =>
+        records.filter(
+          (r) => r.endpoint === endpoint && r.alias === alias && r.mode === mode && r.prompt === prompt && r.ok,
+        );
+      const a = pick('rsrouter');
+      const b = pick('9router');
+      if (!a.length || !b.length) continue;
+      const fbA = med(a.map((r) => r.ttftAnyMs));
+      const fbB = med(b.map((r) => r.ttftAnyMs));
+      const e2A = med(a.map(effE2e));
+      const e2B = med(b.map(effE2e));
+      paired.push({
+        key: `${alias}/${mode}/${prompt}`,
+        n: { rsrouter: a.length, '9router': b.length },
+        firstByteTtftMs: { rsrouter: fbA, '9router': fbB },
+        firstByteDeltaPctVs9Router: pct(fbA, fbB),
+        endToEndTps: { rsrouter: e2A, '9router': e2B },
+        endToEndDeltaPctVs9Router: pct(e2A, e2B),
+        completionTokens: { rsrouter: med(a.map((r) => r.completion_tokens)), '9router': med(b.map((r) => r.completion_tokens)) },
+      });
+    }
+  }
+}
+
 /** Per-prompt `prompt_tokens` on both endpoints → insertion detection. */
 const promptTokenDelta = {};
-for (const alias of aliases) {
+for (const alias of axisAliases) {
   for (const p of PROMPT_SET) {
-    for (const mode of oneMode(modeArg)) {
+    for (const mode of axisModes) {
       const pick = (endpoint) =>
         records.find((r) => r.endpoint === endpoint && r.alias === alias && r.prompt === p.id && r.mode === mode && r.ok);
       const a = pick('rsrouter');
@@ -453,18 +575,41 @@ if (usageDb) {
 
 /* ------------------------------------------------------------------- report */
 
-const fmt = (s, unit) => (s ? `${s.median}${unit} (p95 ${s.p95}, n=${s.n})` : '—');
+const fmt = (s, unit) => (s ? `${s.median}${unit} (p95 ${s.p95}, max ${s.max}, n=${s.n})` : '—');
+const sourceLabel = recomputePaths.length ? `recompute từ \`${recomputePaths.join(', ')}\`` : 'live';
 const md = [];
 md.push(`# Bench rsrouter vs 9Router — ${startedAt}`);
 md.push('');
-md.push(`Samples/cell: ${samplesPerCell} (+${warmupPerCell} warm-up bỏ) · aliases: ${aliases.join(', ')} · mode: ${modeArg}`);
+md.push(
+  `Nguồn: **${sourceLabel}** · samples/cell: ${samplesPerCell} (+${warmupPerCell} vòng warm-up, mỗi vòng đủ ${PROMPT_SET.length} prompt) · percentile: ${PERCENTILE_METHOD}`,
+);
 for (const e of ENDPOINTS) md.push(`- \`${e.id}\` → \`${e.baseUrl}\` (key từ \`${e.keyVar}\`)`);
 md.push('');
-md.push('| cell | samples | lỗi | TTFT | latency tổng | out tok/s | prompt_tokens | completion_tokens | model trả về |');
-md.push('|---|---|---|---|---|---|---|---|---|');
+md.push('> `TTFT byte đầu` = ms tới **delta đầu tiên** (content *hoặc* reasoning) — so sánh được, đủ n/ô.');
+md.push(
+  '> `TTFT content` = ms tới byte **content** đầu tiên — **rơi mẫu** khi reasoning ăn hết `max_tokens`; giữ lại để thấy mức rơi, **không** dùng để so.',
+);
+md.push(
+  '> `out tok/s` = completion_tokens ÷ toàn bộ latency (gồm cả reasoning) — so sánh được khi hai bên sinh lượng token khác nhau.',
+);
+md.push('');
+md.push(
+  '| cell | n | lỗi | TTFT byte đầu | TTFT content (rơi mẫu) | latency tổng | out tok/s | completion tok | reasoning tok | zero-content | reasoningCap | prompt_tokens | model |',
+);
+md.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 for (const c of cells) {
   md.push(
-    `| \`${c.cell}\` | ${c.samples} | ${c.errors} | ${fmt(c.ttftMs, ' ms')} | ${fmt(c.latencyMs, ' ms')} | ${fmt(c.tokensPerSec, '')} | ${fmt(c.promptTokens, '')} | ${fmt(c.completionTokens, '')} | ${c.model.join(',') || '—'} |`,
+    `| \`${c.cell}\` | ${c.samples} | ${c.errors} | ${fmt(c.firstByteTtftMs, ' ms')} | ${fmt(c.contentTtftMs, ' ms')} | ${fmt(c.latencyMs, ' ms')} | ${fmt(c.endToEndTps, '')} | ${fmt(c.completionTokens, '')} | ${fmt(c.reasoningTokens, '')} | ${c.zeroContentSamples} | ${c.reasoningCapHits} | ${fmt(c.promptTokens, '')} | ${c.model.join(',') || '—'} |`,
+  );
+}
+md.push('');
+md.push('## So khớp theo từng prompt (mỗi prompt có 1-2 mẫu mỗi bên)');
+md.push('');
+md.push('| alias/mode/prompt | n (rs/9R) | TTFT byte đầu rs vs 9R (ms) | Δ% | out tok/s rs vs 9R | Δ% |');
+md.push('|---|---|---|---|---|---|');
+for (const p of paired) {
+  md.push(
+    `| \`${p.key}\` | ${p.n.rsrouter}/${p.n['9router']} | ${p.firstByteTtftMs.rsrouter ?? '—'} vs ${p.firstByteTtftMs['9router'] ?? '—'} | ${p.firstByteDeltaPctVs9Router ?? '—'} | ${p.endToEndTps.rsrouter ?? '—'} vs ${p.endToEndTps['9router'] ?? '—'} | ${p.endToEndDeltaPctVs9Router ?? '—'} |`,
   );
 }
 md.push('');
@@ -487,17 +632,35 @@ const report = mask(md.join('\n'));
 
 mkdirSync(outDir, { recursive: true });
 const jsonl = records.map((r) => mask(JSON.stringify(r))).join('\n') + '\n';
-const summary = { startedAt, samplesPerCell, warmupPerCell, aliases, mode: modeArg, endpoints: ENDPOINTS.map((e) => ({ id: e.id, baseUrl: e.baseUrl, keyVar: e.keyVar })), cells, promptTokenDelta, usageDbCheck };
+const summary = {
+  startedAt,
+  source: sourceLabel,
+  percentileMethod: PERCENTILE_METHOD,
+  samplesPerCell,
+  warmupPerCell,
+  aliases: axisAliases,
+  mode: axisModes.join(','),
+  endpoints: ENDPOINTS.map((e) => ({ id: e.id, baseUrl: e.baseUrl, keyVar: e.keyVar })),
+  cells,
+  paired,
+  promptTokenDelta,
+  usageDbCheck,
+};
 const summaryJson = mask(JSON.stringify(summary, null, 2));
 
-assertClean(jsonl, 'results.jsonl');
 assertClean(summaryJson, 'summary.json');
 assertClean(report, 'report.md');
 
-writeFileSync(join(outDir, 'results.jsonl'), jsonl);
+// `--recompute` never rewrites raw samples: the committed `results.jsonl` is evidence.
+if (!recomputePaths.length) {
+  assertClean(jsonl, 'results.jsonl');
+  writeFileSync(join(outDir, 'results.jsonl'), jsonl);
+}
 writeFileSync(join(outDir, 'summary.json'), summaryJson);
 writeFileSync(join(outDir, 'report.md'), report);
 
 console.log('');
 console.log(report);
-console.log(`\n# wrote ${outDir}/{results.jsonl,summary.json,report.md}  (${records.length} samples, ${records.filter((r) => !r.ok).length} lỗi)`);
+console.log(
+  `\n# wrote ${outDir}/{${recomputePaths.length ? 'summary.json,report.md' : 'results.jsonl,summary.json,report.md'}}  (${records.length} samples, ${records.filter((r) => !r.ok).length} lỗi)`,
+);

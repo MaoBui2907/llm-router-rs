@@ -30,7 +30,7 @@ Thiếu một trong hai key → exit `2`, không gọi gì.
 | Cờ | Mặc định | Ý nghĩa |
 |---|---|---|
 | `--samples N` | `10` | số mẫu **mỗi ô** (endpoint × alias × mode), đã bỏ warm-up |
-| `--warmup N` | `1` | số request warm-up mỗi ô, **không** tính vào thống kê |
+| `--warmup N` | `1` | số **vòng** warm-up mỗi ô; 1 vòng = **đủ 6 prompt** (mỗi prompt được làm nóng), không tính vào thống kê |
 | `--aliases a,b` | `ds-flash,ds-pro` | alias cần đo |
 | `--mode` | `both` | `stream` \| `nonstream` \| `both` |
 | `--gap-ms N` | `200` | nghỉ giữa hai request (tránh dồn hàng ở upstream) |
@@ -40,6 +40,7 @@ Thiếu một trong hai key → exit `2`, không gọi gì.
 | `--usage-db <path>` | — | đối chiếu với `usage_log` của rsrouter (SQLite, mở **read-only**) |
 | `--out <dir>` | `scripts/qa/results/bench-<ts>` | nơi ghi kết quả |
 | `--full-text` | tắt | ghi **toàn bộ** text trả lời vào JSONL (mặc định cắt 600 ký tự) |
+| `--recompute <dir[,dir]>` | — | **không gọi mạng**: tính lại `summary.json` + `report.md` từ `results.jsonl` đã commit (raw data **không** bị ghi lại) |
 
 ### Bộ prompt (cố định, trong file)
 
@@ -57,20 +58,43 @@ theo từng prompt.
 
 Ghi ra `<out>/`:
 
-- `results.jsonl` — 1 dòng / sample: `endpoint, alias, mode, prompt, ok, status, ttftMs, latencyMs,
-  prompt_tokens, completion_tokens, cached_tokens, tokensPerSec, model, usage, text` (đã cắt), `error`.
-- `summary.json` — thống kê theo ô + bảng Δ `prompt_tokens`.
+- `results.jsonl` — 1 dòng / sample: `endpoint, alias, mode, prompt, ok, status, ttftMs, ttftAnyMs, latencyMs,
+  prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, max_tokens_cap, endToEndTps, genTps,
+  hitReasoningCap, model, usage, text` (đã cắt), `error`.
+- `summary.json` — thống kê theo ô, bảng `paired` (so khớp từng prompt) + bảng Δ `prompt_tokens` + `usageDbCheck`.
 - `report.md` — bảng markdown của cả hai.
 
-Thống kê dùng **median + p95 + min/max** (không chỉ mean) vì phân phối latency lệch phải; `n` = số mẫu
-thành công của ô.
+### Đại lượng nào so sánh được (quan trọng)
+
+Bản đầu của harness có ba lỗi đo đã bị QA bắt (`docs/bench.md §G1`); đừng lặp lại:
+
+| đại lượng | dùng để so? | lý do |
+|---|---|---|
+| `ttftAnyMs` → **TTFT byte đầu** | **có** | delta đầu tiên (content *hoặc* reasoning); có ở 10/10 mẫu stream |
+| `ttftMs` → TTFT content | **không** | `null` khi reasoning ăn hết `max_tokens` ⇒ rơi mẫu, đẩy median lệch |
+| `endToEndTps` = completion ÷ **toàn bộ** latency | **có** | hai bên sinh khác lượng token vẫn so được |
+| `genTps` = completion ÷ (latency − ttftAny) | tham khảo | chỉ có khi có byte đầu |
+| `latencyMs` một mình | **không** | phụ thuộc lượng output; luôn in kèm `completion_tokens` |
+
+Thống kê: **median + p95 + min/max**, percentile nội suy tuyến tính (`idx = (n−1)·p/100`) — nearest-rank
+làm `p95 == max` với mọi `n ≤ 20`, tức không phải p95. `n` là **per-stat** (in kèm từng ô).
 
 **Phát hiện chèn prompt:** so Δ `prompt_tokens` của cùng một prompt giữa hai endpoint.
 Δ **hằng số** trên mọi prompt ⇒ một bên chèn một khối cố định. Δ **biến thiên theo prompt** ⇒ khác
 tokenizer/param, không phải chèn. Δ = 0 ⇒ cùng prompt.
 
 **TTFT chỉ có ở `--mode stream`** (non-stream không có mốc "byte đầu tiên của câu trả lời"); với
-non-stream chỉ đọc `latencyMs` tổng.
+non-stream chỉ đọc `latencyMs` tổng — và chỉ so khi lượng output tương đương, tốt nhất là dùng `endToEndTps`.
+
+### Tính lại từ dữ liệu đã commit
+
+```bash
+node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20261214
+# nhiều thư mục: --recompute dir1,dir2   (mỗi dir chứa results.jsonl)
+```
+
+Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng). Dùng khi tranh luận
+một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì chạy lại bài đo.
 
 ## Ghi chú độ tin cậy (flaky)
 

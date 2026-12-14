@@ -8,69 +8,111 @@ Dữ liệu thô (commit trong repo):
 
 | lần chạy | thư mục | nội dung |
 |---|---|---|
-| chính | `scripts/qa/results/bench-20261214/` | 2 alias × 2 endpoint × 2 mode, 10 mẫu/ô + 1 warm-up (80 request) |
+| chính | `scripts/qa/results/bench-20261214/` | 2 alias × 2 endpoint × 2 mode, 10 mẫu/ô (warm-up 1 vòng đủ 6 prompt), 80 request |
 | probe nội dung | `scripts/qa/results/probe-echo-20261214/` | `p5-echo-system`, `p6-identity`, `max_tokens=1500`, full text |
 | chạy lại 1 ô | `scripts/qa/results/bench-20261214-rerun-dspro/` | `ds-pro/nonstream` chạy lại sau khi ô gốc bị lỗi DB (xem D1) |
 
 ## TL;DR
 
-1. **9Router chèn prompt — CÓ, xác nhận bằng số.** Trên **22/22** cặp đo (2 alias × 2 mode × 6 prompt, kể cả
-   prompt không có system message), `usage.prompt_tokens` của 9Router **luôn** lớn hơn rsrouter đúng **+2841 token**.
+1. **9Router chèn prompt — CÓ, xác nhận bằng số.** Trên **22/22** cặp đo của lần chạy chính (2 alias × 2 mode × 6 prompt,
+   kể cả prompt không có system message; **32/32** nếu tính cả ô chạy lại + probe nội dung), `usage.prompt_tokens` của
+   9Router **luôn** lớn hơn rsrouter đúng **+2841 token**.
    Δ hằng số trên mọi prompt ⇒ một khối cố định bị chèn, không phải khác tokenizer.
 2. **Nội dung chèn: system prompt của một coding agent** (reverse engineering/REA, phong cách trả lời, "lazy senior
    developer", ưu tiên stdlib…). Model từ chối in nguyên văn theo đúng kiểu prompt đó nhưng tóm tắt được (trích ở §G2).
    Đây chính là "9router có vài prompt và xử lý sâu hơn" mà user cảm nhận — có thật, và nó **đội token mọi request**.
-3. **Tốc độ:** median của rsrouter **cao hơn** ở cả 4 ô (+5 % … +60 %), TTFT +27 % / +49 %. Nhưng spread trong
-   từng ô rất lớn (p95 12–14 s) nên chỉ ô `ds-flash` là chênh lệch vượt nhiễu; `ds-pro/nonstream` không phân biệt được.
+3. **Tốc độ: không có bằng chứng rsrouter chậm hơn ở phần transport.** Đo lại theo đại lượng so sánh được (§G1):
+   rsrouter tới **byte đầu tiên nhanh hơn 33,1 % / 18,2 %** (`ds-flash` / `ds-pro` stream, n=10/ô) và throughput
+   end-to-end chênh **−2,9 % / −4,6 %** — trong nhiễu; nonstream flash **+6,2 %**, ô chạy lại `ds-pro` **+26,5 %**
+   (rsrouter nhanh hơn). Con số "+49 %/+60 %" ở bản trước là **artefact đo** (TTFT content rơi mẫu + median latency so
+   hai lượng output khác nhau) — xem "Vì sao bản trước sai" trong §G1.
 4. **Ổn định: rsrouter trả 500** `internal error` ở **6/10** request của ô `ds-pro/nonstream` (mỗi request chết sau
    ~5,0 s). Khớp đúng log server user gửi (`database is locked`, `cannot start a transaction within a transaction`)
    → **D1**, defect nghiêm trọng nhất tìm được. Chạy lại ô đó sau 15 phút: 0/10 lỗi ⇒ lỗi **chập chờn**, không phải hỏng vĩnh viễn.
-5. **Verdict: CHƯA đủ để bỏ 9Router.** Không phải vì 9Router tốt hơn, mà vì rsrouter còn **D1** (500 khi tranh khoá SQLite).
+5. **Verdict: CHƯA đủ để bỏ 9Router — vì D1, không vì tốc độ.** Không phải vì 9Router tốt hơn, mà vì rsrouter còn **D1**
+   (500 khi tranh khoá SQLite). Tốc độ **không** phải rào cản: rsrouter nhanh hơn ở byte đầu và không chậm hơn ở throughput.
    Ngược lại, việc 9Router chèn prompt là lý do **nên** bỏ nó (token + tiền + hành vi bị đổi sau lưng client), và rsrouter
    không có lỗi đó — đúng như spec dự án ("không chèn prompt").
 
 ## G1 — số đo thời gian
 
-Mỗi ô: 10 mẫu (sau 1 warm-up), bộ prompt cố định 6 prompt, chạy **tuần tự** (không song song). Đơn vị ms.
+Mỗi ô: 10 mẫu, bộ prompt cố định 6 prompt, chạy **tuần tự**, warm-up **một vòng đủ 6 prompt** rồi mới tính.
+Mọi số dưới đây **tính lại từ chính `results.jsonl` đã commit** (`--recompute`, không gọi mạng, raw data không đổi),
+phương pháp percentile: nội suy tuyến tính `idx = (n−1)·p/100`; `n` ghi kèm **theo từng thống kê**.
 
-| ô | n | lỗi | TTFT median (p95) | latency median (p95) | out tok/s | prompt_tokens | completion tok | reasoning tok |
-|---|---|---|---|---|---|---|---|---|
-| `ds-flash/stream` rsrouter | 10 | 0 | **2788,8** (10752,1) | **4310,9** (12752,4) | 349,9 | 123 | 149 | 112 |
-| `ds-flash/stream` 9Router | 10 | 0 | **1876,8** (8594,7) | **2687,6** (13516,2) | 203,7 | **2964** | 131 | 66 |
-| `ds-pro/stream` rsrouter | 10 | 0 | **2528,4** (9781,3) | **3711,2** (13219,0) | 213,1 | 123 | 145 | 102 |
-| `ds-pro/stream` 9Router | 10 | 0 | **1990,0** (8791,6) | **2593,9** (13487,3) | 153,7 | **2964** | 133 | 56 |
-| `ds-flash/nonstream` rsrouter | 10 | 0 | — | **4239,9** (13545,3) | — | 123 | 154 | 80 |
-| `ds-flash/nonstream` 9Router | 10 | 0 | — | **2843,5** (14215,0) | — | **2964** | 133 | 67 |
-| `ds-pro/nonstream` rsrouter | **4** | **6** | — | **6412,0** (24812,9) | — | 123 | 152 | 74 |
-| `ds-pro/nonstream` 9Router | 10 | 0 | — | **3839,0** (13678,8) | — | **2964** | 134 | 80 |
-| `ds-pro/nonstream` rsrouter *(chạy lại)* | 10 | 0 | — | **4108,5** (14403,1) | — | 123 | 185 | — |
-| `ds-pro/nonstream` 9Router *(chạy lại)* | 10 | 0 | — | **3911,0** (14548,4) | — | **2964** | 124 | — |
+Ba điểm phương pháp — đúng những chỗ bản trước sai:
 
-### Chênh lệch (rsrouter so với 9Router, median)
+- `TTFT byte đầu` = ms tới **delta đầu tiên**, content *hoặc* reasoning → có mặt ở **10/10** mẫu stream mỗi bên.
+- `TTFT content` = ms tới byte **content** đầu tiên → **null** khi reasoning ăn hết `max_tokens`, nên nó **rơi mẫu**
+  (n = 8 / 7 ở các ô rsrouter stream). Bản trước lấy chính số rơi-mẫu này để so ⇒ **sai chiều**. Số content vẫn nằm
+  trong `summary.json` (`contentTtftMs`) để thấy mức rơi, nhưng **không** dùng để so sánh.
+- `latency tổng` một mình **không** so được khi hai bên sinh lượng token khác nhau; đại lượng so được là
+  `out tok/s` = completion_tokens ÷ **toàn bộ** latency (gồm cả reasoning). Con số `tok/s` cũ (chia cho
+  `latency − ttftContent`) đã bị bỏ: tử số tính cả reasoning, mẫu số bỏ hẳn pha reasoning.
 
-| cặp | TTFT | latency tổng | có ngoài biên nhiễu? |
-|---|---|---|---|
-| `ds-flash` stream | 2788,8 vs 1876,8 → **+48,6 %** | 4310,9 vs 2687,6 → **+60,4 %** | có (cùng chiều, cả 2 lần chạy) |
-| `ds-pro` stream | 2528,4 vs 1990,0 → **+27,1 %** | 3711,2 vs 2593,9 → **+43,1 %** | có, biên thấp |
-| `ds-flash` nonstream | — | 4239,9 vs 2843,5 → **+49,1 %** | có |
-| `ds-pro` nonstream *(chạy lại)* | — | 4108,5 vs 3911,0 → **+5,1 %** | **không** — nằm trong nhiễu |
+| ô | n (lỗi) | TTFT byte đầu | out tok/s | latency tổng | completion tok | reasoning tok | zero-content = cắt ở `max_tokens` |
+|---|---|---|---|---|---|---|---|
+| `ds-flash/stream` rsrouter | 10 (0) | **1502,0** (p95 2671,0 · max 2837,4) | 54,0 (p95 73,1) | 4546,8 | 274,5 | 188,5 | 2 |
+| `ds-flash/stream` 9Router | 10 (0) | 2244,3 (p95 11003,9 · max 13232,7) | 55,6 (p95 71,2) | 2720,0 | 155,5 | 72,5 | 1 |
+| `ds-pro/stream` rsrouter | 10 (0) | **1631,2** (p95 2664,7 · max 2941,9) | 49,7 (p95 72,4) | 3781,4 | 198,5 | 111,0 | 3 |
+| `ds-pro/stream` 9Router | 10 (0) | 1994,5 (p95 6840,6 · max 8719,2) | 52,1 (p95 67,7) | 3307,9 | 184,0 | 57,0 | 0 |
+| `ds-flash/nonstream` rsrouter | 10 (0) | — | 51,0 (p95 57,4) | 4276,6 | 188,0 | 85,0 | 3 |
+| `ds-flash/nonstream` 9Router | 10 (0) | — | 48,0 (p95 68,9) | 3825,8 | 185,0 | 99,0 | 0 |
+| `ds-pro/nonstream` rsrouter | **4 (6)** | — | **không dùng được** (D1) | 7322,6 | 276,0 | 200,5 | 0 |
+| `ds-pro/nonstream` 9Router | 10 (0) | — | 51,2 (p95 61,1) | 4056,6 | 197,5 | 82,5 | 2 |
+| `ds-pro/nonstream` rsrouter *(chạy lại)* | 10 (0) | — | 47,3 (p95 56,5) | 5549,9 | 292,5 | 225,0 | 3 |
+| `ds-pro/nonstream` 9Router *(chạy lại)* | 10 (0) | — | 37,4 (p95 55,7) | 3988,6 | 143,5 | 42,5 | 0 |
+
+### Chênh lệch — chỉ trên đại lượng so sánh được
+
+| cặp | TTFT byte đầu | out tok/s (end-to-end) | completion tok | đọc |
+|---|---|---|---|---|
+| `ds-flash` stream | 1502,0 vs 2244,3 → **rsrouter −33,1 %** | 54,0 vs 55,6 → **−2,9 %** | 274,5 vs 155,5 (+76,5 %) | byte đầu nhanh hơn; throughput chênh trong nhiễu |
+| `ds-pro` stream | 1631,2 vs 1994,5 → **−18,2 %** | 49,7 vs 52,1 → **−4,6 %** | 198,5 vs 184,0 (+7,9 %) | như trên, mức chênh nhỏ hơn |
+| `ds-flash` nonstream | — | 51,0 vs 48,0 → **+6,2 %** | 188,0 vs 185,0 (+1,6 %) | trong nhiễu |
+| `ds-pro` nonstream *(chạy lại, 0 lỗi)* | — | 47,3 vs 37,4 → **+26,5 %** | 292,5 vs 143,5 (+103,8 %) | rsrouter nhanh hơn rõ |
+
+So khớp theo **từng prompt** (cùng prompt, cùng alias — mỗi bên 1-2 mẫu; bảng đầy đủ ở
+`scripts/qa/results/bench-20261214/report.md` mục "So khớp theo từng prompt" và `summary.json → paired`):
+rsrouter tới byte đầu **nhanh hơn ở 8/12 cặp stream**, và 8 cặp đó là những cặp 9Router chậm **+0,6 s … +9,1 s**
+(p4 dài: 10,8 s vs 1,6 s; p5: 7,0 s vs 1,5 s); 9Router chỉ nhanh hơn ở 4 cặp prompt ngắn, chênh **+0,07 s … +0,5 s**.
+Throughput: rsrouter cao hơn ở **10/12** cặp.
 
 Đọc đúng con số này:
 
-- **Chiều thì nhất quán** (rsrouter chậm hơn ở 4/4 ô), nhưng **độ lớn không ổn định** (5 % → 60 %), vì
-  (a) upstream live lúc nhanh lúc chậm, p95 12–14 s trong *mỗi* ô; (b) lần chạy chính của `ds-pro/nonstream` bị
-  D1 làm nhiễu (6 request chết ở 5 s, kéo n=4 và median lên 6,4 s).
-- **Không được kết luận "rsrouter chậm hơn 60 %".** Kết luận đúng: *có overhead đo được, cỡ hàng trăm ms tới ~1,5 s
-  trên request này, nhưng với n=10/ô và upstream live thì chỉ `ds-flash` là phân biệt được rõ.* Muốn chốt con số cần
-  nhiều mẫu hơn trên cùng một khung giờ (xem "Việc nên làm tiếp").
-- 9Router có prompt **to gấp 24 lần** nhưng không chậm hơn — vì khối chèn của nó **giống hệt nhau ở mọi request** nên
-  được prompt-cache: `cached_tokens` median **896** (rsrouter: 0, prompt 123 token nằm dưới ngưỡng cache). Nghĩa là
-  phần "to" của 9Router rẻ và nhanh hơn vẻ ngoài của nó — đừng dùng prompt_tokens để suy ra latency.
+- **Bản trước kết luận sai chiều.** "+48,6 % TTFT / +60,4 % latency" là artefact của hai lỗi vừa nêu: (a) TTFT content
+  rơi 2-3 mẫu rsrouter (mẫu reasoning ăn hết budget) nên median của rsrouter bị đẩy lên; (b) median latency so hai lượng
+  output khác nhau — rsrouter sinh **274,5 vs 155,5** completion token ở `ds-flash/stream` (+76,5 %), nên latency cao hơn
+  gần đúng theo tỉ lệ token, **không** phải overhead của router.
+- **Kết luận đúng:** *không có bằng chứng rsrouter chậm hơn ở phần transport.* Byte đầu nhanh hơn (18-33 % ở mức ô,
+  8/12 ở mức prompt); throughput end-to-end chênh **−4,6 % … +26,5 %**, tức trong nhiễu hoặc rsrouter nhanh hơn.
+  Với n=10/ô và upstream live (p95 12-14 s mỗi ô, dao động giữa các lần gọi cùng một prompt) thì đây là mức phân giải
+  tối đa của bài đo này — **không** nên trích bất kỳ % nào ở đây như một hằng số.
+- **p95 giờ không còn là max**: p95 in kèm `max` ở bảng trên; bản trước dùng nearest-rank nên với n ≤ 20 thì p95 = max
+  ở mọi ô (đã sửa trong harness, Q-5).
+- Lần chạy chính của `ds-pro/nonstream` **không dùng để so**: 6/10 request 500 do D1, n=4 còn lại bị chọn lệch
+  (4 mẫu đó đều nằm ở đuôi chậm), nên chỉ dùng bản chạy lại 0 lỗi.
+
+### Vì sao 9Router không chậm hơn dù prompt +2841 token
+
+Hai nguyên nhân **đo được**, tách bạch:
+
+1. **Prompt cache (chi phí + phần đọc prompt).** Khối chèn giống hệt nhau ở mọi request nên được cache:
+   `cached_tokens` median **896** (giá trị 768/896) ở 9Router, **0** ở rsrouter (prompt 123 token nằm dưới ngưỡng cache).
+   Phần "to" của 9Router rẻ và nhanh hơn vẻ ngoài của nó.
+2. **Ức chế reasoning (hành vi) — phần lớn chênh lệch nằm ở đây.** `reasoning_tokens` median **72,5 / 57** ở 9Router so
+   với **188,5 / 111** ở rsrouter (`ds-flash` / `ds-pro` stream), output cũng ngắn hơn (p1 — lời chào ngắn:
+   `4/14/14/14/14/14/14` vs `14/43/48/52/54/64/64` completion token, median **14 vs 52**). Trong **11** mẫu ok có content
+   rỗng ở lần chạy chính (**8** của rsrouter, **3** của 9Router), **cả 11** đều dừng đúng ở `max_tokens` **trong
+   reasoning** ⇒ khác biệt hành vi giữa hai bên, không phải transport.
+
+**Chưa chứng minh:** "9Router không có overhead transport". Bài đo chỉ nói được: overhead đó **nhỏ hơn** nhiễu của
+upstream live ở cỡ mẫu này, và mọi chênh lệch lớn đều giải thích được bằng (1) và (2).
 
 ## G2 — 9Router chèn prompt gì
 
-Δ `prompt_tokens` (9Router − rsrouter) trên **toàn bộ** 22 cặp đo được: **2841, giống hệt nhau**, gồm cả
-`p5`/`p6` (hai prompt này client **không** gửi system message nào):
+Δ `prompt_tokens` (9Router − rsrouter) trên **toàn bộ** 22 cặp của lần chạy chính (**32** cặp nếu tính cả ô chạy lại +
+probe): **2841, giống hệt nhau**, gồm cả `p5`/`p6` (hai prompt này client **không** gửi system message nào):
 
 | alias/mode | p1 (105) | p2 (177) | p3 (123) | p4 (152) | p5 (125) | p6 (64) |
 |---|---|---|---|---|---|---|
@@ -102,12 +144,13 @@ Hệ quả (đo được, không suy đoán):
 - **Tiền:** +2841 token/request. Theo giá alias trong repo (ds-flash in `$0.2/M`, cached `$0.005/M`): với 896 token
   cached, ~2068 token tính giá thường ⇒ **~+$0,00042/request** (ds-flash), **~+$0,0019/request** (ds-pro, in `$0.9/M`).
   1000 request/ngày ≈ **$0,42/ngày** (flash) — nhỏ nhưng là tiền trả cho prompt không ai yêu cầu.
-- **Hành vi:** `reasoning_tokens` của 9Router thấp hơn hẳn (56–80 vs 80–112 ở rsrouter) và câu trả lời ngắn hơn ở
-  prompt ngắn (p1: 14 vs 55–63 completion token) — khớp với instruction "ngắn gọn, bỏ từ đệm" trong khối chèn. Đây là
-  lý do cảm giác "9router xử lý sâu hơn / khác hơn": **hành vi bị đổi bởi prompt chèn, không phải bởi model.**
-- **Billing block:** rsrouter trả `usage.cost` + `usage.opencode{billing_source,list_cost,allowance}` ở **10/10**
-  response; 9Router **0/10** (chỉ còn `prompt_tokens_details`/`completion_tokens_details`). Muốn thấy chi phí thật thì
-  rsrouter hiện là bên duy nhất cho thấy.
+- **Hành vi:** `reasoning_tokens` của 9Router thấp hơn hẳn — median **72,5 / 57** (`ds-flash` / `ds-pro` stream) so với
+  **188,5 / 111** ở rsrouter — và câu trả lời ngắn hơn ở prompt ngắn (p1: `4/14/14/14/14/14/14` vs `14/43/48/52/54/64/64`
+  completion token, median **14 vs 52**) — khớp với instruction "ngắn gọn, bỏ từ đệm" trong khối chèn. Đây là lý do
+  cảm giác "9router xử lý sâu hơn / khác hơn": **hành vi bị đổi bởi prompt chèn, không phải bởi model.**
+- **Billing block:** trong lần chạy chính, rsrouter trả `usage.cost` + `usage.opencode{billing_source,list_cost,allowance}`
+  ở **34/34** response ok; 9Router **0/40** (chỉ còn `prompt_tokens_details`/`completion_tokens_details`). Muốn thấy chi
+  phí thật thì rsrouter hiện là bên duy nhất cho thấy.
 
 ### Model thực sự trả lời
 
