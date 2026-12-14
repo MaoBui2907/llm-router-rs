@@ -338,13 +338,18 @@ struct UsageRow {
     upstream_list_cost_micro_usd: Option<i64>,
     upstream_allowance_micro_usd: Option<i64>,
     upstream_billing_source: Option<String>,
+    /// HYP-471: how many upstream attempts the request took (≥1, `migrations/0003`).
+    attempt_count: i64,
+    /// HYP-471: JSON trail of the **failed** attempts, `NULL` when the request
+    /// needed only one (`docs/routing.md §7.1`). Written by the proxy, read here.
+    attempt_trail: Option<String>,
 }
 
 const SELECT_COLUMNS: &str = "SELECT id, request_id, ts, client_key_id, key_label, alias, \
      provider_name, upstream_model, outcome, stream, status_code, prompt_tokens, \
      completion_tokens, cached_tokens, cost_micro_usd, latency_ms, ttft_ms, usage_source, \
      upstream_cost_micro_usd, upstream_list_cost_micro_usd, upstream_allowance_micro_usd, \
-     upstream_billing_source \
+     upstream_billing_source, attempt_count, attempt_trail \
      FROM usage_log";
 
 fn bind_all<'q, O>(
@@ -412,8 +417,111 @@ pub struct UsageRowView {
     pub badge_variant: &'static str,
     pub latency: String,
     pub ttft: String,
+    /// HYP-471: `1 lần thử — không retry`, or `N lần thử` when it retried.
+    pub attempt_summary: String,
+    /// The failed attempts that led to the answer, oldest first. Empty when the
+    /// first attempt succeeded — the template then prints no table at all.
+    pub attempts: Vec<AttemptView>,
+    /// The column holds something that is not a trail we understand. Said out
+    /// loud instead of rendering an empty table or failing the dialog: latency
+    /// and ttft are still what the operator opened it for.
+    pub trail_unreadable: bool,
     pub stream: bool,
     pub missing_usage: bool,
+}
+
+/// One failed attempt in the dialog's retry table (HYP-471).
+///
+/// Every field is already display-ready, so the template never formats and can
+/// never print a `0` where the trail recorded nothing. The trail carries no
+/// request body and no key material — `key_hint` is the same four-character
+/// tail `usage_log` already shows (`src/routing/mod.rs:39-83`).
+pub struct AttemptView {
+    pub n: String,
+    pub provider: String,
+    pub model: String,
+    pub key_hint: String,
+    pub status: String,
+    pub class: String,
+    pub latency: String,
+    pub cooldown: String,
+}
+
+/// One entry of `usage_log.attempt_trail`, as [`AttemptEntry`] serialises it
+/// (`src/routing/mod.rs:46`) — but decoded defensively: the column is JSON
+/// written by an older build of this binary, so a missing field must degrade to
+/// a blank, not blank out the whole dialog.
+///
+/// [`AttemptEntry`]: crate::routing::AttemptEntry
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AttemptTrailEntry {
+    n: i64,
+    provider: String,
+    key_hint: Option<String>,
+    model: String,
+    status: Option<i64>,
+    class: String,
+    latency_ms: i64,
+    cooldown_ms: i64,
+}
+
+/// Decode `attempt_count` + `attempt_trail` into the dialog's summary line, its
+/// retry rows, and whether the column was unreadable.
+fn attempt_detail(count: i64, trail: Option<&str>) -> (String, Vec<AttemptView>, bool) {
+    // The DDL allows 1..=20, and `1` is the "no retry" case the operator reads
+    // first: say so in words rather than printing a bare `1`.
+    let summary = if count <= 1 {
+        "1 lần thử — không retry".to_string()
+    } else {
+        format!("{} lần thử", view::thousands(count))
+    };
+
+    let entries: Vec<AttemptTrailEntry> = match trail {
+        Some(raw) if !raw.trim().is_empty() => match serde_json::from_str(raw) {
+            Ok(entries) => entries,
+            // A trail we cannot read is reported, never fatal: the dialog is a
+            // read path and must not answer 500 over one diagnostic column.
+            Err(_) => return (summary, Vec::new(), true),
+        },
+        _ => return (summary, Vec::new(), false),
+    };
+
+    let attempts = entries
+        .iter()
+        .map(|entry| AttemptView {
+            n: format!("#{}", entry.n),
+            provider: non_empty(&entry.provider),
+            model: non_empty(&entry.model),
+            key_hint: entry
+                .key_hint
+                .as_deref()
+                .map(non_empty)
+                .unwrap_or_else(|| "—".to_string()),
+            status: entry
+                .status
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "—".to_string()),
+            class: non_empty(&entry.class),
+            latency: opt_ms(Some(entry.latency_ms)),
+            // `0` means "this failure cooled nothing down", not "0 ms of
+            // cooldown to explain" — an em dash reads that faster.
+            cooldown: if entry.cooldown_ms > 0 {
+                format!("{} ms", view::thousands(entry.cooldown_ms))
+            } else {
+                "—".to_string()
+            },
+        })
+        .collect();
+    (summary, attempts, false)
+}
+
+fn non_empty(value: &str) -> String {
+    if value.is_empty() {
+        "—".to_string()
+    } else {
+        value.to_string()
+    }
 }
 
 fn opt_tokens(value: Option<i64>) -> String {
@@ -456,6 +564,7 @@ impl From<UsageRow> for UsageRowView {
             "client_closed" => "warning",
             _ => "danger",
         };
+        let detail = attempt_detail(row.attempt_count, row.attempt_trail.as_deref());
         Self {
             request_id: row.request_id,
             ts: view::format_ms(row.ts),
@@ -488,6 +597,9 @@ impl From<UsageRow> for UsageRowView {
             badge_variant,
             latency: opt_ms(row.latency_ms),
             ttft: opt_ms(row.ttft_ms),
+            attempt_summary: detail.0,
+            attempts: detail.1,
+            trail_unreadable: detail.2,
             stream: row.stream == 1,
             missing_usage: row.usage_source == "missing",
         }

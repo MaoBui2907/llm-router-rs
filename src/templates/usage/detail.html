@@ -81,7 +81,55 @@
 
           <dt class="col-sm-4 text-body-secondary">TTFT</dt>
           <dd class="col-sm-8 font-monospace mb-0">{{ row.ttft }}</dd>
+
+          <dt class="col-sm-4 text-body-secondary">Số lần thử</dt>
+          <dd class="col-sm-8 mb-0">
+            {{ row.attempt_summary }}
+            {% if row.trail_unreadable %}<span class="text-body-secondary">— trail không đọc được</span>{% endif %}
+          </dd>
         </dl>
+
+        {#- HYP-471: the failures that came before the answer. Nothing renders
+            for a request that succeeded on its first attempt — an empty table
+            would read as "no retries recorded" when there was no retry. -#}
+        {% if row.trail_unreadable %}
+          <p class="small text-body-secondary mt-3 mb-0">
+            Không đọc được trail của các lần thử (<code>attempt_trail</code> sai định dạng):
+            số lần thử, latency và ttft vẫn đúng, nhưng không có chi tiết từng lần thử.
+          </p>
+        {% else if !row.attempts.is_empty() %}
+          <h3 class="h6 mt-3">Các lần thử thất bại trước khi có kết quả</h3>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle small mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Provider</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Key</th>
+                  <th scope="col">HTTP</th>
+                  <th scope="col">Class</th>
+                  <th scope="col" class="text-end">Latency</th>
+                  <th scope="col" class="text-end">Cooldown</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for a in row.attempts %}
+                <tr>
+                  <td class="font-monospace">{{ a.n }}</td>
+                  <td>{{ a.provider }}</td>
+                  <td class="font-monospace text-break">{{ a.model }}</td>
+                  <td class="font-monospace">{{ a.key_hint }}</td>
+                  <td class="font-monospace">{{ a.status }}</td>
+                  <td class="font-monospace">{{ a.class }}</td>
+                  <td class="text-end font-monospace">{{ a.latency }}</td>
+                  <td class="text-end font-monospace">{{ a.cooldown }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
 
         {% if row.missing_usage %}
           <p class="small text-body-secondary mt-3 mb-0">
