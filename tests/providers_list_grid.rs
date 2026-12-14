@@ -376,7 +376,7 @@ async fn a_card_opens_a_dialog_without_navigating() {
     for hidden in [
         "https://openrouter.ai/api/v1", // the upstream address (HYP-462)
         "Base URL",
-        "HTTP-Referer",  // header *name*
+        "HTTP-Referer", // header *name*
         "Alias đang bật",
         "key ·", // the pool's own count in the caption
     ] {
