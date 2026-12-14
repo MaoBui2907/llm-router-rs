@@ -72,6 +72,12 @@ Ba điểm phương pháp — đúng những chỗ bản trước sai:
 | `ds-flash` nonstream | — | 51,0 vs 48,0 → **+6,2 %** | 188,0 vs 185,0 (+1,6 %) | trong nhiễu |
 | `ds-pro` nonstream *(chạy lại, 0 lỗi)* | — | 47,3 vs 37,4 → **+26,5 %** | 292,5 vs 143,5 (+103,8 %) | rsrouter nhanh hơn rõ |
 
+Cột **completion tok** là median **nội suy ở n=10** (với `ds-flash` stream: trung bình cộng của mẫu thứ 5 và 6,
+`(149+400)/2`), **không** phải mẫu quan sát được — và **không** dùng nó để "quy đổi" cột tok/s: hai median lấy từ hai tập
+mẫu khác nhau, ghép lại không thành một phép so đã điều chỉnh token. Khi hai bên sinh lượng output khác nhau thì
+**cả** latency **lẫn** tok/s đều bị ảnh hưởng bởi độ dài output (overhead cố định được chia cho nhiều token hơn), nên
+bảng này chỉ để đọc độ lớn; phép so **like-for-like** là bảng theo từng prompt ngay dưới.
+
 So khớp theo **từng prompt** (cùng prompt, cùng alias — mỗi bên 1-2 mẫu; bảng đầy đủ ở
 `scripts/qa/results/bench-20261214/report.md` mục "So khớp theo từng prompt" và `summary.json → paired`):
 rsrouter tới byte đầu **nhanh hơn ở 8/12 cặp stream**, và 8 cặp đó là những cặp 9Router chậm **+0,6 s … +9,1 s**
@@ -81,9 +87,12 @@ Throughput: rsrouter cao hơn ở **10/12** cặp.
 Đọc đúng con số này:
 
 - **Bản trước kết luận sai chiều.** "+48,6 % TTFT / +60,4 % latency" là artefact của hai lỗi vừa nêu: (a) TTFT content
-  rơi 2-3 mẫu rsrouter (mẫu reasoning ăn hết budget) nên median của rsrouter bị đẩy lên; (b) median latency so hai lượng
-  output khác nhau — rsrouter sinh **274,5 vs 155,5** completion token ở `ds-flash/stream` (+76,5 %), nên latency cao hơn
-  gần đúng theo tỉ lệ token, **không** phải overhead của router.
+  rơi 2-3 mẫu rsrouter (mẫu reasoning ăn hết budget) nên median của rsrouter bị đẩy lên; (b) **median latency được so giữa
+  hai lượng output khác nhau**. Lưu ý cách **không** được dùng để bào chữa: lấy median completion token của ô
+  (`274,5 vs 155,5` — trung bình cộng hai mẫu giữa ở n=10, tức `(149+400)/2` theo rule nội suy) rồi nói "latency cao đúng
+  theo tỉ lệ token" là **gép hai median từ hai tập mẫu khác nhau** — không phải phép so đã điều chỉnh token. Cách so đúng
+  đã có trong tài liệu này: **so khớp theo từng prompt** (byte đầu 8/12 cặp, throughput end-to-end 10/12 cặp nghiêng về
+  rsrouter) — đó mới là chỗ hai bên nhận cùng một yêu cầu và cùng một độ dài đích.
 - **Kết luận đúng:** *không có bằng chứng rsrouter chậm hơn ở phần transport.* Byte đầu nhanh hơn (18-33 % ở mức ô,
   8/12 ở mức prompt); throughput end-to-end chênh **−4,6 % … +26,5 %**, tức trong nhiễu hoặc rsrouter nhanh hơn.
   Với n=10/ô và upstream live (p95 12-14 s mỗi ô, dao động giữa các lần gọi cùng một prompt) thì đây là mức phân giải
@@ -101,8 +110,8 @@ Hai nguyên nhân **đo được**, tách bạch:
    `cached_tokens` median **896** (giá trị 768/896) ở 9Router, **0** ở rsrouter (prompt 123 token nằm dưới ngưỡng cache).
    Phần "to" của 9Router rẻ và nhanh hơn vẻ ngoài của nó.
 2. **Ức chế reasoning (hành vi) — phần lớn chênh lệch nằm ở đây.** `reasoning_tokens` median **72,5 / 57** ở 9Router so
-   với **188,5 / 111** ở rsrouter (`ds-flash` / `ds-pro` stream), output cũng ngắn hơn (p1 — lời chào ngắn:
-   `4/14/14/14/14/14/14` vs `14/43/48/52/54/64/64` completion token, median **14 vs 52**). Trong **11** mẫu ok có content
+   với **188,5 / 111** ở rsrouter (`ds-flash` / `ds-pro` stream), output cũng ngắn hơn (p1 — lời chào ngắn, 9Router n=8:
+   `4/14/14/14/14/14/14/14` vs rsrouter n=7: `14/43/48/52/54/64/64`, median **14 vs 52**). Trong **11** mẫu ok có content
    rỗng ở lần chạy chính (**8** của rsrouter, **3** của 9Router), **cả 11** đều dừng đúng ở `max_tokens` **trong
    reasoning** ⇒ khác biệt hành vi giữa hai bên, không phải transport.
 
@@ -145,8 +154,8 @@ Hệ quả (đo được, không suy đoán):
   cached, ~2068 token tính giá thường ⇒ **~+$0,00042/request** (ds-flash), **~+$0,0019/request** (ds-pro, in `$0.9/M`).
   1000 request/ngày ≈ **$0,42/ngày** (flash) — nhỏ nhưng là tiền trả cho prompt không ai yêu cầu.
 - **Hành vi:** `reasoning_tokens` của 9Router thấp hơn hẳn — median **72,5 / 57** (`ds-flash` / `ds-pro` stream) so với
-  **188,5 / 111** ở rsrouter — và câu trả lời ngắn hơn ở prompt ngắn (p1: `4/14/14/14/14/14/14` vs `14/43/48/52/54/64/64`
-  completion token, median **14 vs 52**) — khớp với instruction "ngắn gọn, bỏ từ đệm" trong khối chèn. Đây là lý do
+  **188,5 / 111** ở rsrouter — và câu trả lời ngắn hơn ở prompt ngắn (p1, 9Router n=8 `4/14/14/14/14/14/14/14` vs rsrouter n=7
+  `14/43/48/52/54/64/64`, median **14 vs 52**) — khớp với instruction "ngắn gọn, bỏ từ đệm" trong khối chèn. Đây là lý do
   cảm giác "9router xử lý sâu hơn / khác hơn": **hành vi bị đổi bởi prompt chèn, không phải bởi model.**
 - **Billing block:** trong lần chạy chính, rsrouter trả `usage.cost` + `usage.opencode{billing_source,list_cost,allowance}`
   ở **34/34** response ok; 9Router **0/40** (chỉ còn `prompt_tokens_details`/`completion_tokens_details`). Muốn thấy chi
@@ -220,12 +229,18 @@ một `COMMIT` lỗi — tức là tái hiện bằng code, không bằng tải.
 ## Gap còn lại (chưa chạy được từ runner)
 
 - **Đối chiếu với `usage_log` của rsrouter** (AC G1 bullet 3): **chưa chạy được trên host thật** — runner không có đường
-  vào file DB của host `rsrouter.maobui.com` (`127.0.0.1:8099/health` không có gì). Phần **code** thì đã chạy thử: dựng
-  một SQLite tổng hợp có bảng `usage_log` (5 dòng) rồi chạy `--recompute … --usage-db …` → `rowsFromDb: 5`, median
-  `ttft_ms` = 1810 đúng như dữ liệu đưa vào ⇒ SQL + thống kê không còn là đường chưa thực thi; chỉ còn thiếu **DB thật**.
-  Chạy **trên host**:
-  `node scripts/qa/bench-compare-router.mjs --usage-db /path/data/router.db --samples 10 --mode stream` → in ra
-  TTFT/latency lấy từ `usage_log` để so với số harness đo (`summary.json` → `usageDbCheck`).
+  vào file DB của host `rsrouter.maobui.com` (`127.0.0.1:8099/health` không có gì), nên đây là **deviation** cần CTO ghi
+  vào PR. Phần **code** đã chạy thử và đã sửa một lỗi thật (QA Q-8):
+  - Cửa sổ lọc phải là **unix ms** (`usage_log.ts` là ms — `migrations/0001_init.sql:125`); bản trước chia 1000 nên
+    gom **toàn bộ lịch sử** ⇒ median vô nghĩa. Fixture dựng từ chính `migrations/0001_init.sql` với mốc ms: 5 dòng
+    trong cửa sổ + 5 dòng 2026-01-01 (TTFT 30 000 ms / latency 60 000 ms) + 3 dòng alias khác ⇒ **trước khi sửa**
+    `rowsFromDb: 13`, median TTFT **15 910 ms**; **sau khi sửa** `rowsFromDb: 8`, `rowsOutsideWindow: 5`, median TTFT
+    của `ds-flash/stream` **1810 ms** — đúng cửa sổ, đúng alias, không lẫn `ds-pro`.
+  - Kết quả giờ tách theo ô (`byCell`) và có bảng so **harness ↔ DB** (`comparedToHarness`, kèm Δ%). Lưu ý hai bên
+    **không cùng định nghĩa**: harness = byte đầu (kể cả reasoning), `usage_log.ttft_ms` = số router tự ghi.
+  Chạy **trên host** (DB thật, sau bài đo):
+  `node scripts/qa/bench-compare-router.mjs --usage-db /path/data/router.db --recompute scripts/qa/results/<dir>` →
+  `summary.json → usageDbCheck.comparedToHarness`.
 - **Chi phí theo `usage.opencode.allowance`** (gói Go): rsrouter trả số này, 9Router không ⇒ chưa so được mức tiêu hạn
   mức của gói giữa hai bên.
 

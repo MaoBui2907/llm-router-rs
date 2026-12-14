@@ -37,8 +37,8 @@ Thiếu một trong hai key → exit `2`, không gọi gì.
 | `--timeout-ms N` | `180000` | timeout mỗi request |
 | `--max-tokens N` | — | ép `max_tokens` cho mọi prompt (dùng khi muốn rút ngắn) |
 | `--prompts a,b` | tất cả | chỉ chạy một số prompt (vd `p5-echo-system,p6-identity` khi soi nội dung chèn) |
-| `--usage-db <path>` | — | đối chiếu với `usage_log` của rsrouter (SQLite, mở **read-only**) |
-| `--out <dir>` | `scripts/qa/results/bench-<ts>` | nơi ghi kết quả |
+| `--usage-db <path>` | — | đối chiếu với `usage_log` của rsrouter (SQLite, mở **read-only**): lọc `ts >= mốc bắt đầu bài đo` tính bằng **unix ms** (cột `usage_log.ts` là ms — `migrations/0001_init.sql:125`), tách theo `alias`+`stream`; in ra `rowsFromDb` / `rowsOutsideWindow` / `byCell` và bảng so harness ↔ DB (`comparedToHarness`). Không phân biệt được request của bài đo với traffic khác cùng alias trong cùng cửa sổ |
+| `--out <dir>` | `--recompute`: **thư mục nguồn**; live: `scripts/qa/results/bench-<ts>` | nơi ghi kết quả (khi `--recompute` mà không có `--out` thì ghi **tại chỗ**, không tạo thư mục mới) |
 | `--full-text` | tắt | ghi **toàn bộ** text trả lời vào JSONL (mặc định cắt 600 ký tự) |
 | `--recompute <dir[,dir]>` | — | **không gọi mạng**: tính lại `summary.json` + `report.md` từ `results.jsonl` đã commit (raw data **không** bị ghi lại) |
 
@@ -93,8 +93,33 @@ node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20
 # nhiều thư mục: --recompute dir1,dir2   (mỗi dir chứa results.jsonl)
 ```
 
-Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng). Dùng khi tranh luận
-một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì chạy lại bài đo.
+Không cần key, không gọi mạng, **không** ghi lại `results.jsonl` (đó là bằng chứng). Không có `--out` thì ghi **tại chỗ**
+thư mục nguồn (ghi đè `summary.json` + `report.md` — phải tái sinh **byte-identical**; nếu khác thì cách tính đã đổi,
+`git diff` sẽ chỉ ra). Dùng khi tranh luận một con số: sửa cách tính rồi `--recompute` lại chính raw data cũ, thay vì
+chạy lại bài đo.
+
+### Kiểm chứng đường `--usage-db` không cần DB thật
+
+Dựng fixture từ **chính** `migrations/0001_init.sql` (mốc thời gian **ms**), gồm: 5 dòng trong cửa sổ bài đo, 5 dòng
+ngoài cửa sổ với số liệu vô lý (TTFT 30 000 ms / latency 60 000 ms), 3 dòng alias khác cùng cửa sổ. Kỳ vọng:
+`rowsFromDb` **8**, `rowsOutsideWindow` **5**, `byCell["ds-flash/stream"]` **5** dòng median TTFT **1810** — nếu cửa sổ sai
+đơn vị (giây vs ms) thì `rowsFromDb` sẽ là **13** và median bị kéo lên. Đây là repro đã dùng để bắt lỗi Q-8:
+
+```bash
+node --input-type=module -e '
+import { readFileSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+const p="/tmp/usage-fixture.db"; rmSync(p,{force:true});
+const db=new DatabaseSync(p); db.exec(readFileSync("migrations/0001_init.sql","utf8"));
+const W=Date.parse("2026-12-14T09:07:53.936Z"), O=Date.parse("2026-01-01T00:00:00Z");
+const ins=db.prepare("INSERT INTO usage_log (request_id,ts,alias,stream,prompt_tokens,completion_tokens,latency_ms,ttft_ms,created_at) VALUES (?,?,?,?,?,?,?,?,?)");
+for(let i=0;i<5;i++) ins.run(`b${i}`,W+i*1000,"ds-flash",1,64,120,3300+i*10,1800+i*5,W);
+for(let i=0;i<5;i++) ins.run(`o${i}`,O+i*1000,"ds-flash",1,64,120,60000,30000,O);
+for(let i=0;i<3;i++) ins.run(`p${i}`,W+100+i*1000,"ds-pro",0,123,150,9000,null,W);
+db.close(); console.log("fixture ready");'
+node scripts/qa/bench-compare-router.mjs --recompute scripts/qa/results/bench-20261214 \
+  --usage-db /tmp/usage-fixture.db --out /tmp/usage-check   # rồi đọc usageDbCheck trong /tmp/usage-check/summary.json
+```
 
 ## Ghi chú độ tin cậy (flaky)
 

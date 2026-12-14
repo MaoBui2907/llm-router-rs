@@ -25,7 +25,7 @@
  * before it is written, and the run aborts if a key would have leaked.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -62,7 +62,7 @@ const samplesPerCell = Number(arg('--samples', '10'));
 const warmupPerCell = Number(arg('--warmup', '1'));
 const aliases = arg('--aliases', 'ds-flash,ds-pro').split(',').map((s) => s.trim()).filter(Boolean);
 const modeArg = arg('--mode', 'both'); // stream | nonstream | both | probe
-const outDir = arg('--out', join('scripts', 'qa', 'results', `bench-${new Date().toISOString().replace(/[:.]/g, '-')}`));
+const outDirArg = arg('--out', '');
 const gapMs = Number(arg('--gap-ms', '200'));
 const timeoutMs = Number(arg('--timeout-ms', '180000'));
 const maxTokensOverride = arg('--max-tokens', '');
@@ -84,6 +84,18 @@ const recomputePaths = arg('--recompute', '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+/**
+ * Output dir. QA Q-11: in `--recompute` mode the default used to be a **new**
+ * timestamped dir, so the documented command silently wrote a fresh copy instead
+ * of re-aggregating in place. Now recompute defaults to the source dir.
+ */
+const outDir =
+  outDirArg ||
+  (recomputePaths.length
+    ? recomputePaths[0].endsWith('.jsonl')
+      ? dirname(recomputePaths[0])
+      : recomputePaths[0]
+    : join('scripts', 'qa', 'results', `bench-${new Date().toISOString().replace(/[:.]/g, '-')}`));
 const TEXT_KEEP = 600; // chars of response kept in the committed JSONL
 
 /**
@@ -542,8 +554,15 @@ for (const alias of axisAliases) {
 
 let usageDbCheck = null;
 if (usageDb) {
-  // Read-only compare: harness TTFT/latency for rsrouter vs what rsrouter itself
-  // wrote into `usage_log` for the same alias in the same time window.
+  // Read-only cross-check: what rsrouter itself wrote into `usage_log` for the same
+  // alias/stream in the **same time window** vs what this harness measured.
+  //
+  // QA Q-8: `usage_log.ts` is unix **milliseconds** (`migrations/0001_init.sql:125`,
+  // written from `now_ms()`), while this bound used to be `Date.parse/1000`. Every
+  // real row (~1.8e12) is therefore >= a bound of ~1.8e9, so the filter matched the
+  // *whole history* and the medians were meaningless. Bound is now in ms, and the
+  // query groups by alias+stream instead of silently mixing aliases (the old
+  // comment claimed a filter that the SQL did not apply).
   let DatabaseSync;
   try {
     ({ DatabaseSync } = require('node:sqlite'));
@@ -553,18 +572,73 @@ if (usageDb) {
   if (!usageDbCheck) {
     try {
       const db = new DatabaseSync(usageDb, { readOnly: true });
+      const windowFromMs = Date.parse(startedAt);
+      const totalRows = db.prepare('SELECT COUNT(*) AS n FROM usage_log').get().n;
       const rows = db
         .prepare(
           `SELECT alias, stream, prompt_tokens, completion_tokens, latency_ms, ttft_ms
              FROM usage_log WHERE ts >= ? ORDER BY ts`,
         )
-        .all(Math.floor(Date.parse(startedAt) / 1000));
+        .all(windowFromMs);
+
+      const byCell = {};
+      for (const r of rows) {
+        const key = `${r.alias}/${r.stream ? 'stream' : 'nonstream'}`;
+        if (!byCell[key]) byCell[key] = [];
+        byCell[key].push(r);
+      }
+      const dbCells = {};
+      for (const [key, list] of Object.entries(byCell)) {
+        dbCells[key] = {
+          rows: list.length,
+          ttftMs: stats(list.map((r) => r.ttft_ms)),
+          latencyMs: stats(list.map((r) => r.latency_ms)),
+          promptTokens: stats(list.map((r) => r.prompt_tokens)),
+          completionTokens: stats(list.map((r) => r.completion_tokens)),
+        };
+      }
+
+      // Harness rsrouter cell ↔ same cell in the router's own log.
+      const comparedToHarness = [];
+      for (const c of cells.filter((x) => x.endpoint === 'rsrouter')) {
+        const dbCell = dbCells[`${c.alias}/${c.mode}`];
+        if (!dbCell) continue;
+        const d = (harness, logged) =>
+          Number.isFinite(harness) && Number.isFinite(logged) && logged !== 0
+            ? +(((harness - logged) / logged) * 100).toFixed(1)
+            : null;
+        comparedToHarness.push({
+          cell: `${c.alias}/${c.mode}`,
+          n: { harness: c.samples - c.errors, db: dbCell.rows },
+          ttftMs: {
+            harness: c.firstByteTtftMs?.median ?? null,
+            db: dbCell.ttftMs?.median ?? null,
+            note: 'khác định nghĩa: harness = byte đầu (kể cả reasoning), DB = ttft_ms router tự ghi',
+            deltaPct: d(c.firstByteTtftMs?.median, dbCell.ttftMs?.median),
+          },
+          latencyMs: {
+            harness: c.latencyMs?.median ?? null,
+            db: dbCell.latencyMs?.median ?? null,
+            deltaPct: d(c.latencyMs?.median, dbCell.latencyMs?.median),
+          },
+          promptTokens: {
+            harness: c.promptTokens?.median ?? null,
+            db: dbCell.promptTokens?.median ?? null,
+            deltaPct: d(c.promptTokens?.median, dbCell.promptTokens?.median),
+          },
+        });
+      }
+
       usageDbCheck = {
         db: usageDb,
+        windowFrom: startedAt,
+        windowFromMs,
+        totalRowsInDb: totalRows,
         rowsFromDb: rows.length,
-        ttftMs: stats(rows.map((r) => r.ttft_ms)),
-        latencyMs: stats(rows.map((r) => r.latency_ms)),
-        promptTokens: stats(rows.map((r) => r.prompt_tokens)),
+        rowsOutsideWindow: totalRows - rows.length,
+        byCell: dbCells,
+        comparedToHarness,
+        note: 'cửa sổ = ts >= thời điểm bắt đầu bài đo (unix ms); lọc theo alias+stream, không phân biệt được request của bài đo với traffic khác cùng alias trong cùng cửa sổ',
       };
       db.close();
     } catch (err) {
