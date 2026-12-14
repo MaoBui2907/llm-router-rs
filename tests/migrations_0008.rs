@@ -190,12 +190,11 @@ async fn view_columns(pool: &SqlitePool) -> Vec<String> {
 /// Toàn bộ `usage_log` (mọi cột của `0007`) đã quote — so sánh trước/sau để
 /// chứng minh migration không sửa một ô nào.
 async fn usage_fingerprint(pool: &SqlitePool) -> Vec<String> {
-    let columns: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info('usage_log') ORDER BY cid",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("reads usage_log columns");
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('usage_log') ORDER BY cid")
+            .fetch_all(pool)
+            .await
+            .expect("reads usage_log columns");
     let expression = columns
         .iter()
         .map(|column| format!("quote(\"{column}\")"))
@@ -290,7 +289,10 @@ async fn a_group_where_the_upstream_reported_nothing_stays_null_not_zero() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(cost, None, "no report stays NULL — the UI prints an em dash");
+    assert_eq!(
+        cost, None,
+        "no report stays NULL — the UI prints an em dash"
+    );
     assert_eq!(list, None);
     assert_eq!(allowance, None);
     assert_eq!(reported, 0);
@@ -307,12 +309,11 @@ async fn a_group_where_the_upstream_reported_nothing_stays_null_not_zero() {
     assert_eq!(reported, 1);
 
     // Cột nội bộ không bị đổi nghĩa: vẫn là giá alias × token.
-    let internal: i64 = sqlx::query_scalar(
-        "SELECT cost_micro_usd FROM v_usage_daily WHERE alias = 'go-alias'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let internal: i64 =
+        sqlx::query_scalar("SELECT cost_micro_usd FROM v_usage_daily WHERE alias = 'go-alias'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(internal, 12);
 }
 
@@ -455,10 +456,7 @@ async fn a_fresh_boot_reaches_the_new_view_through_the_real_migrator() {
         );
     }
     assert!(
-        db::applied_migrations(&pool)
-            .await
-            .unwrap()
-            .contains(&8),
+        db::applied_migrations(&pool).await.unwrap().contains(&8),
         "0008 is part of the embedded set"
     );
 }

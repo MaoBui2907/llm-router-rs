@@ -24,9 +24,12 @@
 --
 -- # Bất biến sau migration
 --
---   V1  Mọi cột cũ của `0001` giữ nguyên tên, kiểu và nghĩa: `cost_micro_usd`
---       vẫn là `SUM(cost_micro_usd)` (giá alias × token, số quota nội bộ dùng
---       để chặn). Không cột nào bị đổi nghĩa, không cột nào bị bỏ.
+--   V1  Mọi cột cũ của `0001` giữ nguyên tên, thứ tự, kiểu và nghĩa: bốn cột
+--       đầu và `cost_micro_usd` vẫn là `SUM(cost_micro_usd)` (giá alias ×
+--       token, số quota nội bộ dùng để chặn), rồi `requests_missing_usage`,
+--       `requests_failed`, `avg_latency_ms`, `avg_ttft_ms`. Không cột nào bị
+--       đổi nghĩa, đổi chỗ hay bị bỏ — cột mới chỉ được **thêm vào cuối**,
+--       nên `SELECT *` của code cũ vẫn đọc đúng từng cột như trước.
 --   V2  Ba cột tiền upstream là `SUM(...)` **không** bọc `COALESCE`: `SUM` bỏ
 --       qua NULL và trả NULL khi *mọi* row của nhóm là NULL. NULL = upstream
 --       không báo (nhóm không có row nào báo), khác hẳn `0` = "báo là 0" —
@@ -53,6 +56,12 @@ SELECT date(ts / 1000, 'unixepoch')       AS day,
        COALESCE(SUM(completion_tokens),0) AS completion_tokens,
        COALESCE(SUM(cached_tokens), 0)    AS cached_tokens,
        SUM(cost_micro_usd)                AS cost_micro_usd,
+       SUM(CASE WHEN usage_source = 'missing' THEN 1 ELSE 0 END) AS requests_missing_usage,
+       SUM(CASE WHEN outcome <> 'ok' THEN 1 ELSE 0 END)          AS requests_failed,
+       CAST(AVG(latency_ms) AS INTEGER)   AS avg_latency_ms,
+       CAST(AVG(ttft_ms) AS INTEGER)      AS avg_ttft_ms,
+       -- Từ đây là cột mới của `0008`. Ba số tiền upstream để NULL khi nhóm
+       -- không có row nào báo (`SUM` bỏ qua NULL, trả NULL khi tất cả NULL).
        SUM(upstream_cost_micro_usd)       AS upstream_cost_micro_usd,
        SUM(upstream_list_cost_micro_usd)  AS upstream_list_cost_micro_usd,
        SUM(upstream_allowance_micro_usd)  AS upstream_allowance_micro_usd,
@@ -72,10 +81,6 @@ SELECT date(ts / 1000, 'unixepoch')       AS day,
                                           AS requests_billing_byok,
        SUM(CASE WHEN upstream_billing_source IS NOT NULL
                  AND upstream_billing_source NOT IN ('free', 'balance', 'go', 'go-plus', 'byok')
-                THEN 1 ELSE 0 END)        AS requests_billing_other,
-       SUM(CASE WHEN usage_source = 'missing' THEN 1 ELSE 0 END) AS requests_missing_usage,
-       SUM(CASE WHEN outcome <> 'ok' THEN 1 ELSE 0 END)          AS requests_failed,
-       CAST(AVG(latency_ms) AS INTEGER)   AS avg_latency_ms,
-       CAST(AVG(ttft_ms) AS INTEGER)      AS avg_ttft_ms
+                THEN 1 ELSE 0 END)        AS requests_billing_other
 FROM usage_log
 GROUP BY day, client_key_id, alias;

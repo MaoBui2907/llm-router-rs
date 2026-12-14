@@ -57,6 +57,49 @@ stream,status_code,prompt_tokens,completion_tokens,cached_tokens,cost_micro_usd,
 ttft_ms,usage_source,upstream_cost_micro_usd,upstream_list_cost_micro_usd,\
 upstream_allowance_micro_usd,upstream_billing_source\n";
 
+// --- the three money numbers, named once (HYP-470) -----------------------
+//
+// Since `0007` a request can carry **three** different amounts, and they answer
+// three different questions. Printing them without naming them is what made a
+// dashboard `0` read like "this request was free": `usage.cost = 0` inside a Go
+// allowance is a real charge of zero, while the pay-per-token value of the same
+// request sits in `opencode.list_cost`, and the internal quota number is
+// `cost_micro_usd` (alias price × tokens). Every surface — dashboard KPI, the
+// `/usage` table, the row dialog — renders these labels from here, so one page
+// cannot rename a number the other page already explained.
+
+/// `upstream_cost_micro_usd` — what the upstream says it actually took off the
+/// balance.
+pub const LABEL_UPSTREAM_COST: &str = "tiền thật đã trừ";
+/// `upstream_list_cost_micro_usd` — the pay-per-token reference price.
+pub const LABEL_UPSTREAM_LIST: &str = "giá list";
+/// `cost_micro_usd` — alias price × tokens, the number quota is settled on.
+pub const LABEL_INTERNAL_COST: &str = "cost nội bộ";
+
+/// A micro-USD amount the upstream reported, or `—` when it reported nothing.
+///
+/// `None` is not `0`: on the dashboard a missing report must never be drawn as a
+/// free request (`docs/schema.md §7.4`, U1).
+pub fn upstream_usd_or_dash(value: Option<i64>) -> String {
+    value
+        .map(view::micro_usd)
+        .unwrap_or_else(|| "—".to_string())
+}
+
+/// The billing-source line: `go 3 · go-plus 1 · other 2`.
+///
+/// Input is `(count, source name)` pairs in display order; zero counts are
+/// dropped and an empty result means "upstream reported no billing source",
+/// which the caller renders as `—` rather than as a row of zeros.
+pub fn billing_summary(counts: &[(i64, &str)]) -> String {
+    counts
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, source)| format!("{source} {}", view::thousands(*count)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// The `outcome` values `migrations/0001_init.sql` allows.
 pub const OUTCOMES: [&str; 5] = [
     "ok",
@@ -404,6 +447,12 @@ pub struct UsageRowView {
     pub upstream_note: String,
     /// `upstream_allowance_micro_usd`, formatted; empty = not reported.
     pub upstream_allowance: String,
+    /// HYP-470: the names a reader needs to tell the money columns apart. Carried
+    /// on the row so `rows.html`/`detail.html` render the same words the
+    /// dashboard cards use (`LABEL_*` above) instead of hand-written labels that
+    /// drift; the list-price wording lives in `upstream_note` itself.
+    pub internal_cost_label: &'static str,
+    pub upstream_cost_label: &'static str,
     pub status: String,
     pub outcome: String,
     /// Bootstrap variant for the outcome badge (`success` / `warning` /
@@ -438,10 +487,14 @@ fn upstream_usd(value: Option<i64>) -> String {
 
 /// The muted second line of the "upstream" cell: list price and billing source,
 /// whichever the upstream sent. Empty when it sent neither.
+///
+/// The word in front of the amount is [`LABEL_UPSTREAM_LIST`]: the bare number
+/// above it is money already taken from the balance, this line is the reference
+/// price of the same request (HYP-470).
 fn upstream_note(list_cost_micro_usd: Option<i64>, billing_source: Option<&str>) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(list) = list_cost_micro_usd {
-        parts.push(format!("list {}", view::micro_usd(list)));
+        parts.push(format!("{} {}", LABEL_UPSTREAM_LIST, view::micro_usd(list)));
     }
     if let Some(source) = billing_source {
         parts.push(source.to_string());
@@ -480,6 +533,8 @@ impl From<UsageRow> for UsageRowView {
                 row.upstream_billing_source.as_deref(),
             ),
             upstream_allowance: upstream_usd(row.upstream_allowance_micro_usd),
+            internal_cost_label: LABEL_INTERNAL_COST,
+            upstream_cost_label: LABEL_UPSTREAM_COST,
             status: row
                 .status_code
                 .map(|code| code.to_string())
@@ -515,6 +570,11 @@ struct UsageTemplate {
     filter_count: usize,
     filter_summary: String,
     page_cost: String,
+    /// HYP-470: column names for the money columns (same constants the dashboard
+    /// cards and the row cells use).
+    label_internal_cost: &'static str,
+    label_upstream_cost: &'static str,
+    label_upstream_list: &'static str,
     /// Rows rendered so far: page 1 is exactly this page's rows.
     loaded: usize,
     page_requests: usize,
@@ -827,6 +887,9 @@ async fn list(
         filter_count,
         filter_summary,
         page_cost: view::micro_usd(total_cost),
+        label_internal_cost: LABEL_INTERNAL_COST,
+        label_upstream_cost: LABEL_UPSTREAM_COST,
+        label_upstream_list: LABEL_UPSTREAM_LIST,
         loaded,
         page_requests,
         first_ts,
