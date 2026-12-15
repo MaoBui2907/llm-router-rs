@@ -2,23 +2,29 @@
 //! call sau dùng `orgId` đọc được ở call trước (HYP-445, `docs/providers.md §6`).
 //!
 //! Contract (mức bằng chứng: **route probe verified against real service; body
-//! stub only** — xem `docs/providers.md §6`. Ba path dưới đây đo được là có thật
-//! trên host thật: không header → `401 Invalid 'Authorization' header or token.`,
-//! path lạ → `404`; body 2xx thì chưa ai đọc bằng key thật):
+//! verified against reference client sample** — xem `docs/providers.md §6`.
+//! Ba path dưới đây đo được là có thật trên host thật: không header →
+//! `401 Invalid 'Authorization' header or token.`, path lạ → `404`):
 //!
 //! ```text
-//! GET {origin}/alpha/whoami?limits=1          → {"org": {"id": "..."}}
-//! GET {origin}/alpha/billing/credits?orgId=   → {"credits": {"monthlyCredits": 12.5,
-//!                                                  "purchasedCredits": 5, "freeCredits": 2},
-//!                                                "windowLimits": {"fiveHour": {...},
-//!                                                                 "weekly": {...}}}
-//! GET {origin}/alpha/billing/subscriptions?orgId= → {"data": {"planId": "...",
-//!                                                    "currentPeriodEnd": "..."}}
+//! GET {origin}/alpha/whoami?limits=1               → {"org": {"id": "..."}} | {"org": null}
+//! GET {origin}/alpha/billing/credits[?orgId=]      → {"credits": {"monthlyCredits": 12.5,
+//!                                                     "purchasedCredits": 5, "freeCredits": 2},
+//!                                                   "windowLimits": {"fiveHour": {...},
+//!                                                                    "weekly": {...}}}
+//! GET {origin}/alpha/billing/subscriptions[?orgId=] → {"data": {"planId": "...",
+//!                                                       "currentPeriodEnd": "..."}}
 //! ```
+//!
+//! `orgId` chỉ được thêm khi `whoami` trả `org.id`; tài khoản cá nhân trả
+//! `{"org": null}` và billing vẫn đọc được với URL không có query (HYP-477).
+//! Header gửi kèm mô phỏng bộ nhận diện CLI chính thức (UA `cli`, version, môi
+//! trường production, surface cli, project slug, session id dùng chung cả chuỗi).
 //!
 //! Mỗi window là `{used, cap, resetAt, exceeded}`. Cap chỉ lấy từ `windowLimits` do
 //! upstream tự khai: **không** có bảng plan → cap hard-code, `planId` chỉ là nhãn.
-//! Field nào vắng thì không có metric đó — không suy ra số 0.
+//! Field nào vắng thì không có metric đó — không suy ra số 0. `resetAt` có thể là
+//! chuỗi ISO hoặc số Unix (giây/mili giây); số `0` được coi là "không có reset".
 //!
 //! Endpoint nằm ở **gốc host** (`/alpha/...`, không dưới version prefix của
 //! `base_url`) nên URL dựng từ `origin_of(base_url)`.
@@ -43,6 +49,20 @@ impl QuotaAdapter for Adapter {
         Ok(format!("{}/alpha/whoami?limits=1", origin_of(base_url)?))
     }
 
+    fn extra_headers(&self) -> Vec<(&'static str, String)> {
+        // Bộ header của command-code CLI 1.88.5 (tham chiếu 9Router MIT). Session
+        // id dựng một lần cho cả chuỗi nên ba call cùng một phiên.
+        vec![
+            ("User-Agent", "cli".to_string()),
+            ("x-command-code-version", "1.88.5".to_string()),
+            ("x-cli-environment", "production".to_string()),
+            ("x-cli-surface", "cli".to_string()),
+            ("x-taste-learning", "false".to_string()),
+            ("x-project-slug", "llm-router".to_string()),
+            ("x-session-id", uuid::Uuid::now_v7().to_string()),
+        ]
+    }
+
     fn follow_up(
         &self,
         base_url: &str,
@@ -59,9 +79,12 @@ impl QuotaAdapter for Adapter {
         let org_id = whoami
             .get("org")
             .and_then(|org| org.get("id"))
-            .and_then(text_of)
-            .ok_or_else(|| "Upstream không trả `org.id` — không đọc được quota.".to_string())?;
-        Ok(Some(with_org(&origin_of(base_url)?, path, &org_id)?))
+            .and_then(text_of);
+        Ok(Some(with_org(
+            &origin_of(base_url)?,
+            path,
+            org_id.as_deref(),
+        )?))
     }
 
     fn parse(&self, _body: &serde_json::Value) -> Result<Vec<QuotaMetric>, String> {
@@ -108,7 +131,7 @@ impl QuotaAdapter for Adapter {
             // `used/cap` is a real ratio, so this window gets a bar. A window
             // without `cap` never reaches here (no denominator ⇒ no metric).
             .with_ratio(used, cap);
-            if let Some(reset) = window.get("resetAt").and_then(text_of) {
+            if let Some(reset) = window.get("resetAt").and_then(reset_of) {
                 metric = metric.with_reset(reset);
             }
             metrics.push(metric);
@@ -117,7 +140,7 @@ impl QuotaAdapter for Adapter {
         if let Some(subscription) = bodies.get(2).and_then(|body| body.get("data")) {
             if let Some(plan) = subscription.get("planId").and_then(text_of) {
                 let mut metric = QuotaMetric::new("Gói", plan);
-                if let Some(end) = subscription.get("currentPeriodEnd").and_then(text_of) {
+                if let Some(end) = subscription.get("currentPeriodEnd").and_then(reset_of) {
                     metric = metric.with_reset(end);
                 }
                 metrics.push(metric);
@@ -128,12 +151,21 @@ impl QuotaAdapter for Adapter {
     }
 }
 
-/// `{origin}{path}?orgId=...`, org id được percent-encode (`space` → `%20`, không phải `+`).
-fn with_org(origin: &str, path: &str, org_id: &str) -> Result<String, String> {
-    reqwest::Url::parse(&format!("{origin}{path}"))
+/// `{origin}{path}` kèm `?orgId=...` **chỉ khi** tài khoản có org; org id được
+/// percent-encode (`space` → `%20`, không phải `+`). Tài khoản cá nhân
+/// (`org: null`) gọi thẳng path không query (HYP-477).
+fn with_org(origin: &str, path: &str, org_id: Option<&str>) -> Result<String, String> {
+    let plain = format!("{origin}{path}");
+    reqwest::Url::parse(&plain)
         .map_err(|_| "base_url của provider không phải URL hợp lệ".to_string())?;
-    let encoded = percent_encoding::utf8_percent_encode(org_id, percent_encoding::NON_ALPHANUMERIC);
-    Ok(format!("{origin}{path}?orgId={encoded}"))
+    match org_id {
+        Some(org_id) => {
+            let encoded =
+                percent_encoding::utf8_percent_encode(org_id, percent_encoding::NON_ALPHANUMERIC);
+            Ok(format!("{plain}?orgId={encoded}"))
+        }
+        None => Ok(plain),
+    }
 }
 
 fn text_of(value: &serde_json::Value) -> Option<String> {
@@ -141,6 +173,39 @@ fn text_of(value: &serde_json::Value) -> Option<String> {
         .as_str()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
+}
+
+/// `resetAt` của upstream: chuỗi ISO giữ nguyên văn; số Unix (giây hoặc mili
+/// giây) hoặc chuỗi toàn chữ số đổi sang UTC ISO-8601. `0` / rỗng = không có
+/// reset (không hiển thị mốc 1970).
+fn reset_of(value: &serde_json::Value) -> Option<String> {
+    let raw = match value {
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))?,
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+                trimmed.parse::<i64>().ok()?
+            } else {
+                return Some(trimmed.to_string());
+            }
+        }
+        _ => return None,
+    };
+    if raw <= 0 {
+        return None;
+    }
+    let millis = if raw < 1_000_000_000_000 {
+        raw.checked_mul(1000)?
+    } else {
+        raw
+    };
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(millis)?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 #[cfg(test)]
@@ -203,13 +268,55 @@ mod tests {
     }
 
     #[test]
-    fn a_body_without_org_id_is_an_error_not_a_guess() {
+    fn a_personal_body_without_org_id_keeps_the_billing_calls_unscoped() {
+        for whoami in [
+            serde_json::json!({"org": {}}),
+            serde_json::json!({"org": null}),
+            serde_json::json!({"user": {"id": "u"}}),
+        ] {
+            assert_eq!(
+                Adapter
+                    .follow_up("https://api.example.test/v1", &[whoami.clone()])
+                    .unwrap(),
+                Some("https://api.example.test/alpha/billing/credits".to_string())
+            );
+            let subs = Adapter
+                .follow_up(
+                    "https://api.example.test/v1",
+                    &[whoami, serde_json::json!({})],
+                )
+                .unwrap();
+            assert_eq!(
+                subs,
+                Some("https://api.example.test/alpha/billing/subscriptions".to_string())
+            );
+        }
+        // A malformed base URL is still an error, never a guess.
         assert!(Adapter
-            .follow_up(
-                "https://api.example.test/v1",
-                &[serde_json::json!({"org": {}})]
-            )
+            .follow_up("not a url", &[serde_json::json!({"org": null})])
             .is_err());
+    }
+
+    #[test]
+    fn reset_at_accepts_iso_strings_and_unix_numbers_but_not_zero() {
+        assert_eq!(
+            reset_of(&serde_json::json!("2026-12-10T20:00:00Z")).as_deref(),
+            Some("2026-12-10T20:00:00Z")
+        );
+        assert_eq!(
+            reset_of(&serde_json::json!(1792683377745i64)).as_deref(),
+            Some("2026-10-22T15:36:17.745Z")
+        );
+        assert_eq!(
+            reset_of(&serde_json::json!(1792683377i64)).as_deref(),
+            Some("2026-10-22T15:36:17.000Z")
+        );
+        assert_eq!(
+            reset_of(&serde_json::json!("1792683377745")).as_deref(),
+            Some("2026-10-22T15:36:17.745Z")
+        );
+        assert_eq!(reset_of(&serde_json::json!(0)), None);
+        assert_eq!(reset_of(&serde_json::json!("")), None);
     }
 
     #[test]

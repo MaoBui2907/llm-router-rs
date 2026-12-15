@@ -30,7 +30,8 @@ const SUBS_FIXTURE: &str = include_str!("fixtures/commandcode_subscriptions.json
 /// carry a numeric epoch millisecond `resetAt` (`0` = no reset).
 const WHOAMI_PERSONAL_FIXTURE: &str = include_str!("fixtures/commandcode_whoami_personal.json");
 const CREDITS_PERSONAL_FIXTURE: &str = include_str!("fixtures/commandcode_credits_personal.json");
-const SUBS_PERSONAL_FIXTURE: &str = include_str!("fixtures/commandcode_subscriptions_personal.json");
+const SUBS_PERSONAL_FIXTURE: &str =
+    include_str!("fixtures/commandcode_subscriptions_personal.json");
 const GO_USAGE_FIXTURE: &str = include_str!("fixtures/opencode_go_usage.json");
 
 /// The Go plan usage endpoint, as documented: sibling of the chat version prefix.
@@ -202,11 +203,14 @@ fn alpha_billing_still_requires_a_usable_credits_body() {
 
 #[test]
 fn alpha_billing_reads_the_personal_payload_and_its_numeric_reset_times() {
-    let bodies: Vec<serde_json::Value> =
-        [WHOAMI_PERSONAL_FIXTURE, CREDITS_PERSONAL_FIXTURE, SUBS_PERSONAL_FIXTURE]
-            .iter()
-            .map(|fixture| serde_json::from_str(fixture).unwrap())
-            .collect();
+    let bodies: Vec<serde_json::Value> = [
+        WHOAMI_PERSONAL_FIXTURE,
+        CREDITS_PERSONAL_FIXTURE,
+        SUBS_PERSONAL_FIXTURE,
+    ]
+    .iter()
+    .map(|fixture| serde_json::from_str(fixture).unwrap())
+    .collect();
     let metrics = alpha_billing::Adapter.parse_all(&bodies).unwrap();
     let pairs: Vec<(&str, &str)> = metrics
         .iter()
@@ -1045,9 +1049,7 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
                 Some("production")
             );
             assert_eq!(
-                headers
-                    .get("x-cli-surface")
-                    .and_then(|v| v.to_str().ok()),
+                headers.get("x-cli-surface").and_then(|v| v.to_str().ok()),
                 Some("cli")
             );
             assert_eq!(

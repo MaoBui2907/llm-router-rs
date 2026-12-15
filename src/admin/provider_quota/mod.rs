@@ -209,6 +209,14 @@ pub trait QuotaAdapter: Send + Sync {
         Ok(None)
     }
 
+    /// Headers nhận diện bổ sung (không chứa secret) gửi kèm **mọi** call của
+    /// chuỗi. Mặc định rỗng; adapter nào cần đúng bộ header của client chính
+    /// thức (vd upstream phân biệt CLI theo header) thì khai báo ở đây. Giá trị
+    /// được dựng một lần cho cả chuỗi để các bước chia sẻ cùng một session id.
+    fn extra_headers(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
     /// Metric đọc từ **toàn bộ** body theo thứ tự call. Mặc định: adapter một call.
     fn parse_all(&self, bodies: &[serde_json::Value]) -> Result<Vec<QuotaMetric>, String> {
         match bodies.first() {
@@ -378,6 +386,7 @@ async fn read_chain(
     api_key: &str,
 ) -> QuotaOutcome {
     let deadline = Instant::now() + QUOTA_TIMEOUT;
+    let extra_headers = adapter.extra_headers();
     let mut bodies: Vec<serde_json::Value> = Vec::new();
     let mut next = adapter.endpoint(base_url);
 
@@ -394,13 +403,15 @@ async fn read_chain(
             ));
         }
 
-        let response = http
+        let mut request = http
             .get(&url)
             .timeout(remaining)
             .header(reqwest::header::ACCEPT, "application/json")
-            .bearer_auth(api_key)
-            .send()
-            .await;
+            .bearer_auth(api_key);
+        for (name, value) in &extra_headers {
+            request = request.header(*name, value.as_str());
+        }
+        let response = request.send().await;
 
         let body = match response {
             Ok(response) => {

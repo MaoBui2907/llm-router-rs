@@ -417,7 +417,7 @@ cách đọc body + mức bằng chứng; phần gọi mạng, timeout, cache v�
 | --- | --- | --- | --- | --- | --- |
 | `balance` | DeepSeek | `GET {origin}/user/balance` (gốc host, **không** nằm dưới `/v1`) | bearer | verified against docs | `is_available`, `total_balance` / `granted_balance` / `topped_up_balance` theo `currency` |
 | `key-usage` | OpenRouter | `GET {base_url}/key` | bearer | verified against docs | `usage`, `limit`, `limit_remaining` (fallback `effective_budget`), `limit_reset` / `resets_at`, `is_free_tier` |
-| `alpha-billing` | Command Code | 3 call tuần tự trên **gốc host**: `GET {origin}/alpha/whoami?limits=1` → `org.id`, rồi `GET {origin}/alpha/billing/credits?orgId=` và `GET {origin}/alpha/billing/subscriptions?orgId=` | bearer | route probe **verified against real service**; body **stub only** | `credits.monthlyCredits` / `purchasedCredits` / `freeCredits`; `windowLimits.fiveHour` / `weekly` → `used/cap` + `resetAt`; `data.planId` (nhãn), `data.currentPeriodEnd` |
+| `alpha-billing` | Command Code | 3 call tuần tự trên **gốc host**: `GET {origin}/alpha/whoami?limits=1` → `org.id` nếu có, rồi `GET {origin}/alpha/billing/credits` và `GET {origin}/alpha/billing/subscriptions` (kèm `?orgId=` khi `whoami` có `org.id`; tài khoản cá nhân `org: null` thì gọi không query) | bearer + header CLI | route probe **verified against real service**; body **verified against reference client sample (9Router)**, chưa có 200 thật bằng key của router | `credits.monthlyCredits` / `purchasedCredits` / `freeCredits`; `windowLimits.fiveHour` / `weekly` → `used/cap` + `resetAt` (chuỗi ISO hoặc Unix giây/ms; `0` = không có reset); `data.planId` (nhãn), `data.currentPeriodEnd` |
 | `go-usage` | OpenCode Go | `GET {origin}/inference/go/v1/usage` (cạnh version prefix của chat, **không** dưới `base_url`) | bearer | route **verified against real service** (401/403); body **verified against docs** (chưa có 200 thật) | `usage.rolling` / `weekly` / `monthly` → `percent` (0–100), `status` (`rate-limited` hiện kèm giá trị), `resetsAt` |
 
 Ghi chú từng quyết định:
@@ -434,12 +434,22 @@ Ghi chú từng quyết định:
   `/alpha/billing/credits`, `/alpha/billing/subscriptions` đo trên host thật ngày 10/12/2026:
   không key → `401 Invalid 'Authorization' header or token.`; path lạ → `404` ⇒ **route tồn
   tại và chặn bằng auth header** (mức bằng chứng: route probe verified against real service).
-  Shape body 2xx lấy từ handler `usage` của 9Router (MIT) + fixture trong
-  `tests/fixtures/commandcode_*.json` ⇒ mức bằng chứng của **body** là **stub only**, chưa ai
-  đọc bằng key thật. Vì vậy: `planId` chỉ hiển thị làm nhãn, **không** có bảng plan → cap
-  hard-code; cap chỉ lấy từ `windowLimits` do upstream tự khai, field vắng thì không hiện metric
-  đó (không suy ra 0). Call 2 và 3 dùng `orgId` của call 1; thiếu `org.id` ⇒ `error`, không gọi
-  tiếp.
+  **HYP-477 (15/12/2026):** dialog báo lỗi với key thật vì adapter cũ bắt buộc phải có
+  `org.id` — tài khoản cá nhân trả `{"org": null}` (mẫu thật trong test `commandcode-usage`
+  của 9Router, plan `individual-go-v1`), trong khi 9Router vẫn gọi tiếp billing không kèm
+  `orgId` và hiển thị được quota. Adapter giờ: (a) chỉ thêm `?orgId=` khi `whoami` có
+  `org.id`, `org: null`/vắng ⇒ call 2 và 3 dùng path trần; (b) gửi kèm bộ header nhận diện CLI
+  chính thức như 9Router (`User-Agent: cli`, `x-command-code-version: 1.88.5`,
+  `x-cli-environment: production`, `x-cli-surface: cli`, `x-taste-learning: false`,
+  `x-project-slug`, `x-session-id` dùng chung cả chuỗi); (c) đọc `resetAt` dạng số Unix
+  giây/mili giây (mẫu thật `1792683377745`) sang UTC ISO, coi `0` là không có reset.
+  Shape body 2xx vẫn lấy từ handler `usage` của 9Router (MIT) + mẫu test thật của họ + fixture
+  trong `tests/fixtures/commandcode_*.json` ⇒ mức bằng chứng của **body** là
+  **verified against reference client sample**, **chưa** đọc 200 thật bằng key của router trong
+  runtime. Vì vậy: `planId` chỉ hiển thị làm nhãn, **không** có bảng plan → cap hard-code; cap
+  chỉ lấy từ `windowLimits` do upstream tự khai, field vắng thì không hiện metric đó (không
+  suy ra 0). Nghiệm thu cuối vẫn cần một lần mở dialog bằng key Command Code thật; nếu lỗi,
+  cần status + body đã lọc (không chứa key) của chuỗi `/alpha/` để đối chiếu.
 - **OpenCode Go** — sửa lại kết luận của §2b (kết luận cũ "không có API số dư" là **sai** cho
 trường hợp này). `GET /inference/go/v1/usage` đo trên host thật ngày 13/12/2026: không key →
 `401 {"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}`; key không thuộc
