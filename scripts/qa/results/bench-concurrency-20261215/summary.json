@@ -1,0 +1,1119 @@
+{
+  "startedAt": "2026-12-15T13:19:36.582Z",
+  "finishedAt": "2026-12-15T13:24:14.597Z",
+  "source": "live",
+  "harness": "scripts/qa/bench-concurrency.mjs",
+  "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
+  "levels": [
+    1,
+    4,
+    8,
+    16,
+    32
+  ],
+  "rounds": 2,
+  "alias": [
+    "ds-flash"
+  ],
+  "mode": [
+    "stream",
+    "nonstream"
+  ],
+  "maxTokens": 32,
+  "promptId": "c1-short-vi",
+  "prompt": "Thủ đô của Nhật Bản là gì? Trả lời đúng một câu tiếng Việt, không thêm gì.",
+  "endpoints": [
+    {
+      "id": "rsrouter",
+      "baseUrl": "https://rsrouter.maobui.com/v1",
+      "keyVar": "RSROUTER_API_KEY"
+    },
+    {
+      "id": "9router",
+      "baseUrl": "https://router.maobui.com/v1",
+      "keyVar": "NINEROUTER_API_KEY"
+    }
+  ],
+  "cells": [
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 1,
+      "requests": 2,
+      "ok": 2,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 2
+      },
+      "wallMs": 6511.9,
+      "throughputRps": 0.31,
+      "latencyMs": {
+        "n": 2,
+        "min": 2797.5,
+        "max": 3714.4,
+        "mean": 3255.9,
+        "median": 3255.9,
+        "p95": 3668.6,
+        "p99": 3705.2
+      },
+      "ttftMs": {
+        "n": 2,
+        "min": 2451,
+        "max": 3287,
+        "mean": 2869,
+        "median": 2869,
+        "p95": 3245.2,
+        "p99": 3278.6
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 2,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 2,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 1,
+      "requests": 2,
+      "ok": 2,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 2
+      },
+      "wallMs": 7734.9,
+      "throughputRps": 0.26,
+      "latencyMs": {
+        "n": 2,
+        "min": 3462.1,
+        "max": 4272.8,
+        "mean": 3867.4,
+        "median": 3867.4,
+        "p95": 4232.3,
+        "p99": 4264.7
+      },
+      "ttftMs": {
+        "n": 2,
+        "min": 3365.7,
+        "max": 4188.6,
+        "mean": 3777.2,
+        "median": 3777.2,
+        "p95": 4147.5,
+        "p99": 4180.4
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 2,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 2,
+        "min": 14,
+        "max": 14,
+        "mean": 14,
+        "median": 14,
+        "p95": 14,
+        "p99": 14
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 4,
+      "requests": 8,
+      "ok": 8,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 8
+      },
+      "wallMs": 9638.5,
+      "throughputRps": 0.83,
+      "latencyMs": {
+        "n": 8,
+        "min": 2355.7,
+        "max": 7780.7,
+        "mean": 4264.9,
+        "median": 3714.8,
+        "p95": 7038.8,
+        "p99": 7632.3
+      },
+      "ttftMs": {
+        "n": 8,
+        "min": 2031.5,
+        "max": 7466,
+        "mean": 3881.7,
+        "median": 3261.7,
+        "p95": 6680.1,
+        "p99": 7308.8
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 8,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 8,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 4,
+      "requests": 8,
+      "ok": 8,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 8
+      },
+      "wallMs": 10053.2,
+      "throughputRps": 0.8,
+      "latencyMs": {
+        "n": 8,
+        "min": 2870.5,
+        "max": 6607.8,
+        "mean": 4377.3,
+        "median": 4167.1,
+        "p95": 6260,
+        "p99": 6538.2
+      },
+      "ttftMs": {
+        "n": 8,
+        "min": 2747.2,
+        "max": 6371.1,
+        "mean": 4276.3,
+        "median": 4089.4,
+        "p95": 6042.1,
+        "p99": 6305.3
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 8,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 8,
+        "min": 14,
+        "max": 29,
+        "mean": 17.5,
+        "median": 14,
+        "p95": 28.3,
+        "p99": 28.9
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 8,
+      "requests": 16,
+      "ok": 16,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 16
+      },
+      "wallMs": 11295.7,
+      "throughputRps": 1.42,
+      "latencyMs": {
+        "n": 16,
+        "min": 2615.2,
+        "max": 6569.6,
+        "mean": 4345.4,
+        "median": 4329.9,
+        "p95": 6522,
+        "p99": 6560.1
+      },
+      "ttftMs": {
+        "n": 16,
+        "min": 2331.5,
+        "max": 6228.9,
+        "mean": 3924.6,
+        "median": 3867.4,
+        "p95": 6135.5,
+        "p99": 6210.2
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 16,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 16,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 8,
+      "requests": 16,
+      "ok": 16,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 16
+      },
+      "wallMs": 14655.3,
+      "throughputRps": 1.09,
+      "latencyMs": {
+        "n": 16,
+        "min": 3103.3,
+        "max": 11276.7,
+        "mean": 5944,
+        "median": 5452.7,
+        "p95": 10394.8,
+        "p99": 11100.3
+      },
+      "ttftMs": {
+        "n": 16,
+        "min": 2945.5,
+        "max": 11247.1,
+        "mean": 5853.6,
+        "median": 5352.9,
+        "p95": 10302.8,
+        "p99": 11058.2
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 16,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 16,
+        "min": 4,
+        "max": 32,
+        "mean": 13.9,
+        "median": 14,
+        "p95": 18.5,
+        "p99": 29.3
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 16,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 11721.1,
+      "throughputRps": 2.73,
+      "latencyMs": {
+        "n": 32,
+        "min": 2756.1,
+        "max": 7436.7,
+        "mean": 4753.9,
+        "median": 4992.4,
+        "p95": 7178.2,
+        "p99": 7388.2
+      },
+      "ttftMs": {
+        "n": 32,
+        "min": 2372.7,
+        "max": 6996,
+        "mean": 4341.4,
+        "median": 4511.2,
+        "p95": 6832.2,
+        "p99": 6961.2
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 16,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 14642,
+      "throughputRps": 2.19,
+      "latencyMs": {
+        "n": 32,
+        "min": 3145.4,
+        "max": 9319.1,
+        "mean": 4840.1,
+        "median": 4800.7,
+        "p95": 7492.3,
+        "p99": 8815.2
+      },
+      "ttftMs": {
+        "n": 32,
+        "min": 2996.3,
+        "max": 9217,
+        "mean": 4739,
+        "median": 4663.5,
+        "p95": 7422.4,
+        "p99": 8723.9
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 14,
+        "max": 27,
+        "mean": 14.4,
+        "median": 14,
+        "p95": 14,
+        "p99": 23
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 32,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 14271.9,
+      "throughputRps": 4.48,
+      "latencyMs": {
+        "n": 64,
+        "min": 2175,
+        "max": 10434.7,
+        "mean": 3746.1,
+        "median": 3447.4,
+        "p95": 5860.2,
+        "p99": 8109.2
+      },
+      "ttftMs": {
+        "n": 64,
+        "min": 1922.1,
+        "max": 9746.9,
+        "mean": 3322.1,
+        "median": 2997.5,
+        "p95": 5429.8,
+        "p99": 7693.5
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 32,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 20063.7,
+      "throughputRps": 3.19,
+      "latencyMs": {
+        "n": 64,
+        "min": 1944.6,
+        "max": 17039.7,
+        "mean": 6695.9,
+        "median": 6967.4,
+        "p95": 11690.5,
+        "p99": 16204.6
+      },
+      "ttftMs": {
+        "n": 64,
+        "min": 1813.6,
+        "max": 16986.9,
+        "mean": 6597.8,
+        "median": 6870.4,
+        "p95": 11570.4,
+        "p99": 16141.6
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 4,
+        "max": 32,
+        "mean": 14.5,
+        "median": 14,
+        "p95": 14,
+        "p99": 28.8
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 1,
+      "requests": 2,
+      "ok": 2,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 2
+      },
+      "wallMs": 9301.6,
+      "throughputRps": 0.22,
+      "latencyMs": {
+        "n": 2,
+        "min": 4285.8,
+        "max": 5015.7,
+        "mean": 4650.8,
+        "median": 4650.8,
+        "p95": 4979.2,
+        "p99": 5008.4
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 2,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 2,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 1,
+      "requests": 2,
+      "ok": 2,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 2
+      },
+      "wallMs": 8908.1,
+      "throughputRps": 0.22,
+      "latencyMs": {
+        "n": 2,
+        "min": 2969,
+        "max": 5939.1,
+        "mean": 4454.1,
+        "median": 4454.1,
+        "p95": 5790.6,
+        "p99": 5909.4
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 2,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 2,
+        "min": 14,
+        "max": 14,
+        "mean": 14,
+        "median": 14,
+        "p95": 14,
+        "p99": 14
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 4,
+      "requests": 8,
+      "ok": 8,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 8
+      },
+      "wallMs": 11034.5,
+      "throughputRps": 0.72,
+      "latencyMs": {
+        "n": 8,
+        "min": 3319.1,
+        "max": 6491,
+        "mean": 4392.7,
+        "median": 4010.7,
+        "p95": 6032.7,
+        "p99": 6399.3
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 8,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 8,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 4,
+      "requests": 8,
+      "ok": 8,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 8
+      },
+      "wallMs": 10193.3,
+      "throughputRps": 0.78,
+      "latencyMs": {
+        "n": 8,
+        "min": 2591.2,
+        "max": 6267.1,
+        "mean": 4382.7,
+        "median": 4488,
+        "p95": 6187.1,
+        "p99": 6251.1
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 8,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 8,
+        "min": 4,
+        "max": 28,
+        "mean": 14.5,
+        "median": 14,
+        "p95": 23.1,
+        "p99": 27
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 8,
+      "requests": 16,
+      "ok": 16,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 16
+      },
+      "wallMs": 8908.8,
+      "throughputRps": 1.8,
+      "latencyMs": {
+        "n": 16,
+        "min": 2574.7,
+        "max": 4517.3,
+        "mean": 3640.3,
+        "median": 3729.7,
+        "p95": 4422.9,
+        "p99": 4498.4
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 16,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 16,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 8,
+      "requests": 16,
+      "ok": 16,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 16
+      },
+      "wallMs": 12119.2,
+      "throughputRps": 1.32,
+      "latencyMs": {
+        "n": 16,
+        "min": 3422,
+        "max": 7658.5,
+        "mean": 4821.7,
+        "median": 4343.4,
+        "p95": 6689.9,
+        "p99": 7464.8
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 16,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 16,
+        "min": 14,
+        "max": 32,
+        "mean": 16.9,
+        "median": 14,
+        "p95": 29.8,
+        "p99": 31.5
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 16,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 13037.5,
+      "throughputRps": 2.45,
+      "latencyMs": {
+        "n": 32,
+        "min": 2990.3,
+        "max": 8915.7,
+        "mean": 5536.2,
+        "median": 5582,
+        "p95": 8175.9,
+        "p99": 8764.4
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 16,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 18529.7,
+      "throughputRps": 1.73,
+      "latencyMs": {
+        "n": 32,
+        "min": 2371.5,
+        "max": 18528.8,
+        "mean": 4748,
+        "median": 4138.7,
+        "p95": 6359,
+        "p99": 14840.1
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 14,
+        "max": 32,
+        "mean": 14.6,
+        "median": 14,
+        "p95": 14,
+        "p99": 26.4
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 32,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 12295.9,
+      "throughputRps": 5.2,
+      "latencyMs": {
+        "n": 64,
+        "min": 3520.6,
+        "max": 10474.3,
+        "mean": 4891.1,
+        "median": 4635.4,
+        "p95": 6664.4,
+        "p99": 9010
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 32,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 16704.1,
+      "throughputRps": 3.83,
+      "latencyMs": {
+        "n": 64,
+        "min": 1963.5,
+        "max": 10993,
+        "mean": 5882.9,
+        "median": 6858.9,
+        "p95": 8768.1,
+        "p99": 9851.9
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 4,
+        "max": 32,
+        "mean": 14.2,
+        "median": 14,
+        "p95": 14,
+        "p99": 28.8
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    }
+  ]
+}

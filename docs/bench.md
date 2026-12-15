@@ -14,6 +14,121 @@ Dữ liệu thô (commit trong repo):
 | **sau hotfix — T1** | `scripts/qa/results/bench-20261214-posthotfix-t1/` | đúng ô từng hỏng nặng nhất (`ds-pro/nonstream`, 10 mẫu/ô, 20 request) — xem §P1 |
 | **sau hotfix — T2** | `scripts/qa/results/bench-20261214-posthotfix/` | đo A/B đầy đủ 80 request (2 alias × 2 endpoint × 2 mode, 10 mẫu/ô) trên bản đã vá — xem §P1 |
 
+## HYP-476 — benchmark tải song song 15/12/2026 (mới nhất)
+
+Đo end-to-end `rsrouter.maobui.com` vs `router.maobui.com` bằng harness mới
+`scripts/qa/bench-concurrency.mjs` (cách chạy: `scripts/qa/bench-concurrency.md`). Khác với HYP-472 (tuần tự,
+6 prompt), lần này giữ **cùng một request body** cho cả hai bên, tăng dần concurrency và đo throughput/latency/TTFT.
+
+Dữ liệu thô (đã commit):
+
+| lần chạy | thư mục | nội dung |
+|---|---|---|
+| chính | `scripts/qa/results/bench-concurrency-20261215/` | `ds-flash`, stream + nonstream, c = 1,4,8,16,32, 2 round/level (488 request) |
+| bổ sung c=64 | `scripts/qa/results/bench-concurrency-20261215-c64/` | `ds-flash`, stream + nonstream, c = 64, 1 round/level (256 request) |
+
+Điều kiện: live endpoints, prompt `c1-short-vi` (chỉ có user message, **không** system message),
+`max_tokens=32`, warm-up tuần tự 1 request/endpoint trước mỗi lần đo, cùng một body byte-identical gửi hai bên.
+Tổng **744/744 request HTTP 200, 0 lỗi** (cả hai bên).
+
+### Kết quả chính
+
+**Stream — req/s (cao hơn = tốt hơn)**
+
+| c | rsrouter | 9Router | chênh | p50 ms (r / 9) | p95 ms (r / 9) | p99 ms (r / 9) | TTFT p50 ms (r / 9) |
+|---|---:|---:|---:|---|---|---|---|
+| 1 | 0,31 | 0,26 | **+19,2 %** | 3256 / 3867 | 3669 / 4232 | 3705 / 4265 | 2869 / 3777 |
+| 4 | 0,83 | 0,80 | +3,7 % | 3715 / 4167 | 7039 / 6260 | 7632 / 6538 | 3262 / 4089 |
+| 8 | 1,42 | 1,09 | **+30,3 %** | 4330 / 5453 | 6522 / 10 395 | 6560 / 11 100 | 3867 / 5353 |
+| 16 | 2,73 | 2,19 | **+24,7 %** | 4992 / 4801 | 7178 / 7492 | 7388 / 8815 | 4511 / 4664 |
+| 32 | 4,48 | 3,19 | **+40,4 %** | **3447** / 6967 | **5860** / 11 691 | **8109** / 16 205 | **2998** / 6870 |
+| 64 | 7,41 | 3,66 | **+102,5 %** | 4227 / 4344 | **5639** / 6927 | **7223** / 14 222 | **3821** / 4223 |
+
+**Nonstream — req/s**
+
+| c | rsrouter | 9Router | chênh | p50 ms (r / 9) | p95 ms (r / 9) | p99 ms (r / 9) |
+|---|---:|---:|---:|---|---|---|
+| 1 | 0,22 | 0,22 | 0 % | 4651 / 4454 | 4979 / 5791 | 5008 / 5909 |
+| 4 | 0,72 | 0,78 | −7,7 % | 4011 / 4488 | 6033 / 6187 | 6399 / 6251 |
+| 8 | 1,80 | 1,32 | **+36,4 %** | 3730 / 4343 | 4423 / 6690 | 4498 / 7465 |
+| 16 | 2,45 | 1,73 | **+41,6 %** | 5582 / 4139 | 8176 / 6359 | 8764 / 14 840 |
+| 32 | 5,20 | 3,83 | **+35,8 %** | 4635 / 6859 | 6664 / 8768 | 9010 / 9852 |
+| 64 | 14,88 | 5,56 | **+167,6 %** | **3448** / 4842 | **4042** / 5707 | **4298** / 8704 |
+
+Đọc bảng:
+
+- Ở **c thấp (1–4) hai bên gần ngang nhau**, chênh trong nhiễu (nonstream c=4 rsrouter còn chậm hơn 7,7 %, n=8 mỗi bên).
+- Từ **c=8 trở lên rsrouter dẫn về throughput**; khoảng cách rõ nhất ở **c=64**: stream gấp **2,03×**, nonstream gấp **2,68×**.
+- Latency p95/p99 của 9Router nở mạnh ở tải cao: stream c=32 p99 **16,2 s** vs **8,1 s**; c=64 p99 **14,2 s** vs **7,2 s**.
+- Ở nonstream c=16, p50 của 9Router thấp hơn (4139 vs 5582 ms) dù throughput thấp hơn — đuôi latency của rsrouter dài hơn ở ô đó (p99 8764 vs 14 840 ms của 9Router); đây là nhiễu upstream, không đủ kết luận ngược lại chiều throughput.
+- **Token hoàn tất khác nhau**: rsrouter luôn trả `completion_tokens=32` (chạm `max_tokens`), 9Router median **14** (4–32). Nhân theo req/s, ước lượng completion tok/s ở c=64: stream ~**237** vs ~**51** tok/s, nonstream ~**476** vs ~**78** tok/s. Nghĩa là rsrouter đạt throughput request cao hơn *trong khi* sinh nhiều token hơn.
+
+### Vì sao rsrouter nhanh hơn / chịu tải tốt hơn — đối chiếu code
+
+Đây là **benchmark hộp đen qua hai dịch vụ đang chạy**, chưa có profiling CPU/server. Phần dưới tách rõ
+**quan sát được** và **cơ chế trong code** có thể giải thích khoảng cách (9Router đối chiếu ở commit read-only
+`44e0aa4`, không copy code).
+
+**1) Khác biệt workload đã được xác nhận bằng `usage` (không phải overhead thuần túy).**
+
+- Cùng request body: `prompt_tokens` của rsrouter = **64** ở mọi ô; của 9Router = **2905** ở mọi ô (Delta **+2841**
+  token), `cached_tokens` của 9Router = **896** ở hầu hết mẫu (một mẫu nonstream c=32 là 0) — tức chỉ ~31 %
+  khối chèn được đọc từ cache. Completion median **14 vs 32** như trên.
+- Trong 9Router, `open-sse/handlers/chatCore.js:308-333` chạy pipeline chèn system prompt
+  (`applyReaAllow`, `injectCaveman`, `injectPonytail`, `injectCustomPrompt`) vào request trước khi dispatch.
+  Request của bài đo không có system message nên 9Router thêm một khối ~2841 token; cấu hình live của 9Router
+  không đọc được từ runner nên kết luận này dựa trên số `usage` đo được + đường code tương ứng. rsrouter chỉ
+  patch `model` nếu alias khác upstream id (`src/proxy/attempts.rs:882-896`) và chuyển nguyên body khi trùng.
+- Vì vậy bài đo là **so sánh đúng dịch vụ đang cấu hình** (mục tiêu của user), không phải so sánh “router trần”:
+  9Router phải xử lý prompt ~45× lớn hơn (2905 vs 64 token, dù 896 token đọc từ cache) và trả lời ngắn hơn do bị
+  chèn instruction. Muốn tách riêng overhead proxy thuần phải tắt injection của 9Router rồi đo lại — cần thao tác
+  cấu hình phía 9Router, không nằm trong repo này.
+
+**2) Kiến trúc runtime và đường xử lý mỗi request.**
+
+| khía cạnh | rsrouter | 9Router |
+|---|---|---|
+| runtime | Rust + axum/hyper + Tokio đa worker; một process native | Next.js/Node, JS chính chạy trên **một event loop**; mỗi request còn qua route handler Next.js (`src/app/api/v1/chat/completions/route.js`) |
+| HTTP upstream | một `reqwest::Client` **chia sẻ toàn process**, connection pool + keep-alive mặc định (`src/state.rs:117-123`) | custom undici `Agent`/`ProxyAgent` keep-alive (`open-sse/utils/proxyFetch.js:307-330`), có adapter/proxy riêng, `autoSelectFamily`, TLS options |
+| auth client key | `find_by_key_id` + **cache xác minh argon2** theo `auth_version` (`src/client_key.rs:296-334`) | `validateApiKey` truy vấn `apiKeys WHERE key = ?` (plaintext) mỗi request (`src/lib/db/repos/apiKeysRepo.js:102-107`) |
+| chọn credential | query key theo target, chiến lược trong SQL (`src/routing/keys.rs`) | `getProviderCredentials` dùng **mutex toàn cục** `selectionMutex` để tuần tự hóa chọn account (`src/sse/services/auth.js:19,69-71`), cộng đọc settings/alias/combo/provider mỗi request |
+| đọc cấu hình | alias + target query SQLite gọn (`src/routing/targets.rs:96-117`), pool 8 connection (`src/db/mod.rs:28,143`) | `getModelInfo`/`getComboByName`/`getSettings`/`getProviderConnections` đọc SQLite đồng bộ trong JS, thường 3–5 lượt truy vấn/request (`src/sse/services/model.js:38-90`, `src/sse/handlers/chat.js:138,222,308`) |
+| SSE | tee byte-by-byte, chuyển tiếp `Bytes` nguyên vẹn (`src/proxy/stream.rs:4,260-266`) | wrapper `TransformStream` JS có logger/usage parser (`open-sse/handlers/chatCore/streamingHandler.js:20-75`) |
+| ghi usage | batch tối đa **200 dòng / 250 ms** trong một `BEGIN IMMEDIATE` (`src/proxy/usage.rs:47,208-262`); queue đầy mới ghi inline | `saveRequestUsage` ghi **mỗi request một transaction** gồm SELECT dedup + INSERT `usageHistory` + upsert `usageDaily` + cập nhật `_meta` (`src/lib/db/repos/usageRepo.js:268-343`); request detail có buffer riêng |
+| quota | reserve + settle **vẫn ghi đồng bộ mỗi request** (`src/proxy/mod.rs:359,548`) — điểm nghẽn tiềm năng của chính rsrouter | không có quota riêng kiểu này; API-key limit đọc bảng usage khi cần |
+| SQLite PRAGMA | WAL, `synchronous=NORMAL`, `busy_timeout=5000`, không set `mmap_size`/cache lớn; pool tối đa 8 (`src/db/mod.rs:113-155`) | WAL, NORMAL, `temp_store=MEMORY`, `mmap_size=30MB`, **`cache_size=-64000` (64MB)** (`src/lib/db/schema.js`); driver ưu tiên native (better-sqlite3/node:sqlite), fallback `sql.js` WASM |
+
+Cách hiểu: ở mức tải này upstream chiếm phần lớn latency (mỗi request 3–7 s), nên khác biệt **chủ yếu lộ ra ở
+a) prompt/completion khác nhau** và **b) khả năng giữ nhiều request in-flight mà không nghẽn event loop/DB**.
+9Router có ưu điểm cache SQLite lớn hơn và keep-alive được tinh chỉnh, nhưng điểm nghẽn hợp lý là event loop đơn +
+serialize ở mutex chọn credential + nhiều lượt đọc/ghi SQLite đồng bộ mỗi request; rsrouter có Rust đa luồng, pool
+client chia sẻ, batch usage và body pass-through. **Chưa đo CPU/heap từng bên nên đây là giả thuyết có căn cứ code,
+không phải khẳng định nhân quả đã profile.**
+
+### Điểm yếu / giới hạn cần CTO biết
+
+- **Chưa pin được pure-router**: 9Router vẫn chèn +2841 token và trả completion ngắn hơn; không thể quy toàn bộ
+  chênh lệch cho overhead của 9Router.
+- **n nhỏ ở c thấp**: c=1 chỉ 2 request/ô, c=4 là 8 request/ô; p95/p99 ở các ô đó rất nhiễu. c=32 có 64 request/ô,
+  c=64 có 64 request/ô nhưng chỉ 1 round và chạy ở cửa sổ riêng (13:25 UTC, sau lần chính).
+- **Chưa soak dài**: tổng 744 request trong ~6 phút; chưa có 15–30 phút giữ tải, chưa có memory/CPU/conn count.
+- **rsrouter còn điểm có thể tối ưu nếu muốn nâng trần hơn nữa**: (a) `quota::reserve` + `quota::settle`
+  đang là 2 giao dịch ghi SQLite đồng bộ/request, chiếm connection pool trong lúc bùng nổ tải; (b) `MAX_CONNECTIONS=8`
+  có thể là trần khi concurrency >> 8 dù mỗi connection chỉ giữ ngắn; (c) cache row key/alias/target theo
+  `auth_version`/TTL có thể cắt bớt query đọc. Đây là đề xuất follow-up, **không sửa trong HYP-476**.
+- **Một alias duy nhất (`ds-flash`)**: hai bên chỉ chắc chắn gặp nhau ở alias này; chưa so `ds-pro` hay prompt dài,
+  code-heavy, stream dài.
+
+### Cách tái lập
+
+```bash
+# cần RSROUTER_API_KEY và NINEROUTER_API_KEY trong môi trường (không commit)
+node scripts/qa/bench-concurrency.mjs --levels 1,4,8,16,32 --rounds 2 --mode both \
+  --aliases ds-flash --max-tokens 32 --out scripts/qa/results/bench-concurrency-$(date +%Y%m%d)
+node scripts/qa/bench-concurrency.mjs --levels 64 --rounds 1 --mode both \
+  --aliases ds-flash --max-tokens 32 --out scripts/qa/results/bench-concurrency-$(date +%Y%m%d)-c64
+```
+
 ## P1 — đo lại sau hotfix HYP-473 (14/12 tối) — **đọc mục này trước**
 
 Bối cảnh: D1 (500 do tranh khoá SQLite) đã được vá ở `main` `252fa5c` (PR #63) và user đã **deploy lại** trước lần đo

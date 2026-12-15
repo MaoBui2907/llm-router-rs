@@ -1,0 +1,251 @@
+{
+  "startedAt": "2026-12-15T13:24:37.091Z",
+  "finishedAt": "2026-12-15T13:25:40.204Z",
+  "source": "live",
+  "harness": "scripts/qa/bench-concurrency.mjs",
+  "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
+  "levels": [
+    64
+  ],
+  "rounds": 1,
+  "alias": [
+    "ds-flash"
+  ],
+  "mode": [
+    "stream",
+    "nonstream"
+  ],
+  "maxTokens": 32,
+  "promptId": "c1-short-vi",
+  "prompt": "Thủ đô của Nhật Bản là gì? Trả lời đúng một câu tiếng Việt, không thêm gì.",
+  "endpoints": [
+    {
+      "id": "rsrouter",
+      "baseUrl": "https://rsrouter.maobui.com/v1",
+      "keyVar": "RSROUTER_API_KEY"
+    },
+    {
+      "id": "9router",
+      "baseUrl": "https://router.maobui.com/v1",
+      "keyVar": "NINEROUTER_API_KEY"
+    }
+  ],
+  "cells": [
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 64,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 8631.7,
+      "throughputRps": 7.41,
+      "latencyMs": {
+        "n": 64,
+        "min": 2429.2,
+        "max": 8624,
+        "mean": 4353.4,
+        "median": 4226.8,
+        "p95": 5638.7,
+        "p99": 7222.6
+      },
+      "ttftMs": {
+        "n": 64,
+        "min": 2078.1,
+        "max": 8181.2,
+        "mean": 3918.1,
+        "median": 3821.2,
+        "p95": 5486.8,
+        "p99": 6650.6
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 64,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 17471.2,
+      "throughputRps": 3.66,
+      "latencyMs": {
+        "n": 64,
+        "min": 3092.1,
+        "max": 17459.7,
+        "mean": 4805.1,
+        "median": 4343.5,
+        "p95": 6926.7,
+        "p99": 14221.6
+      },
+      "ttftMs": {
+        "n": 64,
+        "min": 2970.3,
+        "max": 17328.5,
+        "mean": 4686.4,
+        "median": 4222.6,
+        "p95": 6790.8,
+        "p99": 14090.9
+      },
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 4,
+        "max": 32,
+        "mean": 14.3,
+        "median": 14,
+        "p95": 14,
+        "p99": 28.8
+      },
+      "usageShapes": [
+        "cached_tokens,completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,reasoning_tokens,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 64,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 4300.6,
+      "throughputRps": 14.88,
+      "latencyMs": {
+        "n": 64,
+        "min": 2659.5,
+        "max": 4300.5,
+        "mean": 3420.4,
+        "median": 3447.5,
+        "p95": 4042.4,
+        "p99": 4298.1
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 64,
+        "max": 64,
+        "mean": 64,
+        "median": 64,
+        "p95": 64,
+        "p99": 64
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 32,
+        "max": 32,
+        "mean": 32,
+        "median": 32,
+        "p95": 32,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,cost,opencode,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    },
+    {
+      "endpoint": "9router",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 64,
+      "requests": 64,
+      "ok": 64,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 64
+      },
+      "wallMs": 11504.7,
+      "throughputRps": 5.56,
+      "latencyMs": {
+        "n": 64,
+        "min": 3473.2,
+        "max": 11500.7,
+        "mean": 4758.8,
+        "median": 4841.8,
+        "p95": 5706.6,
+        "p99": 8704.3
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "promptTokens": {
+        "n": 64,
+        "min": 2905,
+        "max": 2905,
+        "mean": 2905,
+        "median": 2905,
+        "p95": 2905,
+        "p99": 2905
+      },
+      "completionTokens": {
+        "n": 64,
+        "min": 4,
+        "max": 32,
+        "mean": 15.2,
+        "median": 14,
+        "p95": 29.6,
+        "p99": 32
+      },
+      "usageShapes": [
+        "completion_tokens,completion_tokens_details,prompt_tokens,prompt_tokens_details,total_tokens"
+      ],
+      "errorSamples": []
+    }
+  ]
+}
