@@ -354,17 +354,18 @@ async fn a_stream_without_usage_is_missing_never_guessed() {
 async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
     // Six frames, 150 ms apart: long enough that the client can leave in the
     // middle and the proxy is provably still writing.
-    let plan = SsePlan::sse(
-        (0..6)
-            .map(|index| {
-                format!(
-                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"frame-{index}\"}}}}]}}\n\n"
-                )
-                .into_bytes()
-            })
-            .collect(),
-    )
-    .with_delay(Duration::from_millis(150));
+    let mut frames: Vec<Vec<u8>> = vec![
+        // HYP-466 M2: the billing block arrives on the first event, before the
+        // client hangs up, so the disconnect must not lose it.
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":10,\"total_tokens\":20,\"cost\":0,\"opencode\":{\"list_cost\":0.000123,\"allowance\":0.0000456,\"billing_source\":\"go\"}}}\n\n".to_vec(),
+    ];
+    frames.extend((0..6).map(|index| {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"frame-{index}\"}}}}]}}\n\n"
+        )
+        .into_bytes()
+    }));
+    let plan = SsePlan::sse(frames).with_delay(Duration::from_millis(150));
     let upstream = SseUpstream::start(plan).await;
     let harness = Harness::start().await;
     let (key, key_id, _) = seed(&harness, &upstream.base_url, "ds-flash").await;
@@ -398,6 +399,11 @@ async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
     );
     assert_eq!(row.stream, 1);
     assert_eq!(row.client_key_id, Some(key_id));
+    // HYP-466 M2: all four billing columns survive a mid-stream disconnect.
+    assert_eq!(row.upstream_cost_micro_usd, Some(0));
+    assert_eq!(row.upstream_list_cost_micro_usd, Some(123));
+    assert_eq!(row.upstream_allowance_micro_usd, Some(46));
+    assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
 
     // The reservation must not leak: the finaliser settles it (`docs/spec.md §7.4`).
     let window = harness.window(key_id, "month").await.expect("window");
