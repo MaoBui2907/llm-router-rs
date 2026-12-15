@@ -26,6 +26,12 @@ const KEY_FIXTURE: &str = include_str!("fixtures/openrouter_key.json");
 const WHOAMI_FIXTURE: &str = include_str!("fixtures/commandcode_whoami.json");
 const CREDITS_FIXTURE: &str = include_str!("fixtures/commandcode_credits.json");
 const SUBS_FIXTURE: &str = include_str!("fixtures/commandcode_subscriptions.json");
+/// Personal plan sample: `whoami` answers `org: null` and the billing windows
+/// carry a numeric epoch millisecond `resetAt` (`0` = no reset).
+const WHOAMI_PERSONAL_FIXTURE: &str = include_str!("fixtures/commandcode_whoami_personal.json");
+const CREDITS_PERSONAL_FIXTURE: &str = include_str!("fixtures/commandcode_credits_personal.json");
+const SUBS_PERSONAL_FIXTURE: &str =
+    include_str!("fixtures/commandcode_subscriptions_personal.json");
 const GO_USAGE_FIXTURE: &str = include_str!("fixtures/opencode_go_usage.json");
 
 /// The Go plan usage endpoint, as documented: sibling of the chat version prefix.
@@ -158,16 +164,74 @@ fn alpha_billing_adapter_reads_the_three_step_payload() {
 }
 
 #[test]
-fn alpha_billing_adapter_needs_the_org_id_and_the_credits_body() {
-    let no_org: serde_json::Value = serde_json::json!({"user": {"id": "u"}});
-    assert!(alpha_billing::Adapter
-        .follow_up("https://api.example.test/v1", &[no_org])
-        .is_err());
+fn alpha_billing_personal_accounts_without_an_org_id_keep_the_chain_without_org_scope() {
+    // Real personal plans answer `{"org": null}` (HYP-477). Refusing there made
+    // the quota dialog show an error even though billing is readable without
+    // `orgId` (9Router calls `qs(path, { orgId: null })` = plain path).
+    for whoami in [
+        serde_json::json!({"user": {}, "org": null}),
+        serde_json::json!({"user": {"id": "u"}}),
+        serde_json::json!({}),
+    ] {
+        let second = alpha_billing::Adapter
+            .follow_up("https://api.example.test/v1", &[whoami.clone()])
+            .expect("a second call is always made")
+            .expect("a URL");
+        assert_eq!(second, "https://api.example.test/alpha/billing/credits");
+        let third = alpha_billing::Adapter
+            .follow_up(
+                "https://api.example.test/v1",
+                &[whoami.clone(), serde_json::json!({})],
+            )
+            .expect("a third call")
+            .expect("a URL");
+        assert_eq!(
+            third,
+            "https://api.example.test/alpha/billing/subscriptions"
+        );
+    }
+}
+
+#[test]
+fn alpha_billing_still_requires_a_usable_credits_body() {
     let whoami: serde_json::Value = serde_json::from_str(WHOAMI_FIXTURE).unwrap();
     // A 200 body that is not the credits contract is an error, never a fake zero.
     assert!(alpha_billing::Adapter
         .parse_all(&[whoami, serde_json::json!({"unexpected": true})])
         .is_err());
+}
+
+#[test]
+fn alpha_billing_reads_the_personal_payload_and_its_numeric_reset_times() {
+    let bodies: Vec<serde_json::Value> = [
+        WHOAMI_PERSONAL_FIXTURE,
+        CREDITS_PERSONAL_FIXTURE,
+        SUBS_PERSONAL_FIXTURE,
+    ]
+    .iter()
+    .map(|fixture| serde_json::from_str(fixture).unwrap())
+    .collect();
+    let metrics = alpha_billing::Adapter.parse_all(&bodies).unwrap();
+    let pairs: Vec<(&str, &str)> = metrics
+        .iter()
+        .map(|metric| (metric.label.as_str(), metric.value.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("Credit tháng", "6.39"),
+            ("Credit đã mua", "0"),
+            ("Credit miễn phí", "0"),
+            ("Window 5 giờ", "0/3"),
+            ("Window tuần", "2.30/6"),
+            ("Gói", "individual-go-v1"),
+        ]
+    );
+    // `resetAt: 0` is "no reset" — never rendered as 1970.
+    assert!(metrics[3].reset_at.is_empty(), "{:?}", metrics[3].reset_at);
+    // Epoch milliseconds from the real personal body become a readable UTC time.
+    assert_eq!(metrics[4].reset_at, "2026-10-22T15:36:17.745Z");
+    assert_eq!(metrics[5].reset_at, "2026-10-29T07:18:18.000Z");
 }
 
 #[test]
@@ -944,10 +1008,8 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
     assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
 
     // The three calls happened in order, all authenticated with the pool key.
-    let seen: Vec<String> = upstream
-        .received_requests()
-        .await
-        .unwrap()
+    let requests = upstream.received_requests().await.unwrap();
+    let seen: Vec<String> = requests
         .iter()
         .map(|request| request.url.path().to_string())
         .collect();
@@ -960,6 +1022,50 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
         ],
         "{seen:?}"
     );
+    // HYP-477: the quota calls carry the same CLI identity header set as 9Router
+    // (official CLI 1.88.5), and one shared session id for the whole chain.
+    let session_ids: std::collections::HashSet<&str> = requests
+        .iter()
+        .map(|request| {
+            let headers = &request.headers;
+            assert_eq!(
+                headers.get("authorization").and_then(|v| v.to_str().ok()),
+                Some(format!("Bearer {UPSTREAM_KEY}").as_str())
+            );
+            assert_eq!(
+                headers.get("user-agent").and_then(|v| v.to_str().ok()),
+                Some("cli")
+            );
+            assert_eq!(
+                headers
+                    .get("x-command-code-version")
+                    .and_then(|v| v.to_str().ok()),
+                Some("1.88.5")
+            );
+            assert_eq!(
+                headers
+                    .get("x-cli-environment")
+                    .and_then(|v| v.to_str().ok()),
+                Some("production")
+            );
+            assert_eq!(
+                headers.get("x-cli-surface").and_then(|v| v.to_str().ok()),
+                Some("cli")
+            );
+            assert_eq!(
+                headers
+                    .get("x-taste-learning")
+                    .and_then(|v| v.to_str().ok()),
+                Some("false")
+            );
+            assert!(headers.get("x-project-slug").is_some());
+            headers
+                .get("x-session-id")
+                .and_then(|v| v.to_str().ok())
+                .expect("x-session-id")
+        })
+        .collect();
+    assert_eq!(session_ids.len(), 1, "one session id for the whole chain");
 }
 
 #[tokio::test]
@@ -1025,13 +1131,25 @@ async fn a_refusal_at_any_step_of_the_chain_is_a_displayable_error() {
 }
 
 #[tokio::test]
-async fn a_chain_answer_without_the_org_id_is_an_error_not_a_guess() {
+async fn a_personal_account_without_an_org_id_reads_quota_without_org_scope() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
     let upstream = MockServer::start().await;
+    // `org: null` is the real personal-plan answer. Billing is still readable by
+    // omitting `orgId`; the old adapter stopped after call 1 with an error.
     Mock::given(method("GET"))
         .and(path("/alpha/whoami"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {"id": "u"}})))
+        .respond_with(fixture_body(WHOAMI_PERSONAL_FIXTURE))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/alpha/billing/credits"))
+        .respond_with(fixture_body(CREDITS_PERSONAL_FIXTURE))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/alpha/billing/subscriptions"))
+        .respond_with(fixture_body(SUBS_PERSONAL_FIXTURE))
         .mount(&upstream)
         .await;
 
@@ -1046,15 +1164,42 @@ async fn a_chain_answer_without_the_org_id_is_an_error_not_a_guess() {
     let reply = quota_fragment(&mut browser, provider_id).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(
-        reply.body.contains(r#"data-quota-status="error""#),
+        reply.body.contains(r#"data-quota-status="available""#),
         "{}",
         reply.body
     );
-    assert_eq!(
-        upstream.received_requests().await.unwrap().len(),
-        1,
-        "no billing call is invented without an org id"
+    assert!(reply.body.contains("6.39"), "{}", reply.body);
+    assert!(reply.body.contains("0/3"), "{}", reply.body);
+    assert!(reply.body.contains("2.30/6"), "{}", reply.body);
+    assert!(
+        reply.body.contains("2026-10-22T15:36:17.745Z"),
+        "{}",
+        reply.body
     );
+    assert!(reply.body.contains("individual-go-v1"), "{}", reply.body);
+    assert!(!reply.body.contains(UPSTREAM_KEY), "{}", reply.body);
+
+    let requests = upstream.received_requests().await.unwrap();
+    let seen: Vec<String> = requests
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            "/alpha/whoami",
+            "/alpha/billing/credits",
+            "/alpha/billing/subscriptions"
+        ],
+        "{seen:?}"
+    );
+    for request in &requests[1..] {
+        assert!(
+            !request.url.query_pairs().any(|(key, _)| key == "orgId"),
+            "no orgId is fabricated for a personal account: {}",
+            request.url
+        );
+    }
 }
 
 #[tokio::test]
