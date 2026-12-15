@@ -9,6 +9,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 
 /// One target of an alias, as the router will read it.
@@ -1381,4 +1383,96 @@ async fn a_target_cannot_move_onto_a_model_the_provider_has_not_activated() {
         .await;
     assert_eq!(reply.status, 303, "{}", reply.body);
     assert_eq!(live_targets(&harness, alias_id).await[0].price_in, 550_000);
+}
+
+/// HYP-382 — creating a target retries when another writer holds the SQLite
+/// write lock. `busy_timeout = 0` makes the first `BEGIN IMMEDIATE` fail
+/// immediately with `SQLITE_BUSY`; the lock is released after 120 ms, so only
+/// the bounded retry in `db::begin_immediate` lets the create succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_a_target_retries_while_another_writer_holds_the_lock() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            UPSTREAM_KEY,
+        )
+        .await;
+    let reply = harness
+        .create_alias(
+            &mut browser,
+            "ds-flash",
+            provider_id,
+            "deepseek-chat",
+            200_000,
+            None,
+            800_000,
+        )
+        .await;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let alias_id = stored_alias(&harness, "ds-flash").await.id;
+    harness
+        .activate_model(provider_id, "deepseek-reasoner")
+        .await;
+    let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+
+    // Establish every pool slot and set busy_timeout=0 on each, so lock
+    // contention surfaces as SQLITE_BUSY immediately instead of waiting 5 s.
+    let mut held = Vec::new();
+    for _ in 0..llm_router::db::MAX_CONNECTIONS {
+        let mut conn = harness
+            .state
+            .pool
+            .acquire()
+            .await
+            .expect("establish a pool slot");
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut *conn)
+            .await
+            .expect("busy_timeout=0");
+        held.push(conn);
+    }
+    drop(held);
+
+    let mut hog = harness
+        .state
+        .pool
+        .acquire()
+        .await
+        .expect("hog gets a connection");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *hog)
+        .await
+        .expect("hog takes the write lock");
+    let hog_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        sqlx::query("COMMIT")
+            .execute(&mut *hog)
+            .await
+            .expect("hog commits");
+    });
+
+    let provider_id = provider_id.to_string();
+    let reply = browser
+        .post_form(
+            &format!("/models/{alias_id}/targets"),
+            &[
+                ("provider_id", &provider_id),
+                ("upstream_model", "deepseek-reasoner"),
+                ("price_in", "200000"),
+                ("price_out", "800000"),
+                ("_csrf", &csrf),
+            ],
+        )
+        .await;
+    hog_task.await.expect("hog task completes");
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    assert_eq!(
+        live_targets(&harness, alias_id).await.len(),
+        2,
+        "the target was created after the lock was released"
+    );
 }
