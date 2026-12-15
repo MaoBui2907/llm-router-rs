@@ -497,8 +497,7 @@ impl std::ops::Deref for Tx {
     type Target = sqlx::SqliteConnection;
 
     fn deref(&self) -> &Self::Target {
-        &**self
-            .conn
+        self.conn
             .as_ref()
             .expect("transaction guard is still active")
     }
@@ -506,8 +505,7 @@ impl std::ops::Deref for Tx {
 
 impl std::ops::DerefMut for Tx {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut **self
-            .conn
+        self.conn
             .as_mut()
             .expect("transaction guard is still active")
     }
