@@ -929,3 +929,57 @@ async fn snapshots_are_pruned_to_the_newest_two() {
     assert_eq!(db::snapshots(&backup_dir, 4).len(), 1);
     pool.close().await;
 }
+
+/// Two snapshots in the same second must not collide on the timestamp name
+/// (`VACUUM INTO` refuses an existing target → boot used to exit 1), and the
+/// suffixed name must still sort after the plain one so prune keeps the newest.
+#[tokio::test]
+async fn snapshots_in_the_same_second_get_distinct_sortable_names() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("router.db");
+    let pool = pool_at_0002(&path).await;
+    seed(&pool).await;
+
+    let backup_dir = dir.path().join("backup");
+    const NOW_MS: i64 = 1_700_000_000_000;
+
+    db::snapshot_before_migration(&pool, &path, 3, NOW_MS)
+        .await
+        .expect("first snapshot in the second");
+    db::snapshot_before_migration(&pool, &path, 3, NOW_MS)
+        .await
+        .expect("second snapshot in the same second must not collide");
+
+    let kept = db::snapshots(&backup_dir, 3);
+    assert_eq!(kept.len(), 2, "kept: {kept:?}");
+    let names: Vec<String> = kept
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        names.iter().all(|n| n.starts_with("pre-migrate-0003-") && n.ends_with(".db")),
+        "both snapshots keep the prefix: {names:?}"
+    );
+    assert!(names[0] < names[1], "second sorts after first: {names:?}");
+    assert!(
+        names.iter().all(|n| n.contains("20231114T221320")),
+        "same stamp for both: {names:?}"
+    );
+
+    // A third in the same second is fine too, and prune keeps the newest two.
+    db::snapshot_before_migration(&pool, &path, 3, NOW_MS)
+        .await
+        .expect("third snapshot in the same second");
+    let kept = db::snapshots(&backup_dir, 3);
+    assert_eq!(kept.len(), 2, "kept: {kept:?}");
+    let third_names: Vec<String> = kept
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(third_names[0], names[1], "oldest of three pruned: {third_names:?}");
+    assert!(
+        third_names[1].ends_with("_02.db"),
+        "third sorts after the previous two: {third_names:?}"
+    );
+    pool.close().await;
+}
