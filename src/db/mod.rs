@@ -210,10 +210,10 @@ pub const SNAPSHOTS_KEPT: usize = 2;
 /// and prune older copies of the same migration.
 ///
 /// `VACUUM INTO` is the only online-consistent copy SQLite offers (a plain file
-/// copy misses the WAL). It also **fails if the target exists**, which makes the
-/// filename the idempotency key: the caller derives it from the boot timestamp,
-/// so a second boot writes a second snapshot only when it really did apply a new
-/// migration.
+/// copy misses the WAL). It also **fails if the target exists**, so when a
+/// snapshot of the same second is already on disk (a restore followed by an
+/// immediate boot) we add a `_NN` suffix that sorts after the base name — name
+/// order stays age order for pruning.
 ///
 /// Returns the backups directory so the caller can log a path that does not
 /// embed a secret (it is just the data directory).
@@ -238,7 +238,15 @@ pub async fn snapshot_before_migration(
     // sqlx cannot bind a `VACUUM INTO` target as a parameter (it resolves to
     // `non-text filename`), so the path is inlined — quote-escaped, and built
     // from our own data directory plus a timestamp, never from user input.
-    let target = dir.join(format!("pre-migrate-{version:04}-{stamp}.db"));
+    let base = format!("pre-migrate-{version:04}-{stamp}");
+    let mut target = dir.join(format!("{base}.db"));
+    // `_` (0x5F) sorts after `.` (0x2E), so `…{stamp}_01.db` sorts after
+    // `…{stamp}.db` and prune's name-order age check still holds.
+    let mut seq = 1u32;
+    while target.exists() {
+        target = dir.join(format!("{base}_{seq:02}.db"));
+        seq += 1;
+    }
     let escaped = target.display().to_string().replace('\'', "''");
     sqlx::query(&format!("VACUUM INTO '{escaped}'"))
         .execute(pool)

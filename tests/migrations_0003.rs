@@ -929,3 +929,58 @@ async fn snapshots_are_pruned_to_the_newest_two() {
     assert_eq!(db::snapshots(&backup_dir, 4).len(), 1);
     pool.close().await;
 }
+
+/// Two snapshots of the same second (restore + immediate reboot) must both be
+/// written; the second gets a suffix that sorts after the first (HYP-380).
+#[tokio::test]
+async fn snapshots_in_the_same_second_do_not_collide() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("router.db");
+    let pool = pool_at_0002(&path).await;
+    seed(&pool).await;
+
+    let backup_dir = dir.path().join("backup");
+    let now_ms = 1_700_000_000_000i64; // 2023-11-14T22:13:20Z
+    db::snapshot_before_migration(&pool, &path, 3, now_ms)
+        .await
+        .expect("first snapshot");
+    db::snapshot_before_migration(&pool, &path, 3, now_ms)
+        .await
+        .expect("second snapshot in the same second");
+
+    let kept = db::snapshots(&backup_dir, 3);
+    assert_eq!(kept.len(), 2, "kept: {kept:?}");
+    for snapshot in &kept {
+        let name = snapshot.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            name.starts_with("pre-migrate-0003-") && name.ends_with(".db"),
+            "prefix/extension kept: {name}"
+        );
+    }
+    assert!(
+        kept[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("20231114T221320")
+            && kept[1]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("20231114T221320"),
+        "both carry the timestamp: {kept:?}"
+    );
+
+    // A third call in the same second keeps the newest two, in name order.
+    db::snapshot_before_migration(&pool, &path, 3, now_ms)
+        .await
+        .expect("third snapshot in the same second");
+    let kept = db::snapshots(&backup_dir, 3);
+    assert_eq!(kept.len(), 2, "kept: {kept:?}");
+    let second = kept[1].file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        second.contains("_02"),
+        "the newest (third) snapshot survives: {second}"
+    );
+    pool.close().await;
+}
