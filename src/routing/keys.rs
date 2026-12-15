@@ -109,7 +109,7 @@ pub async fn select(
             Ok(candidate)
         }
         Err(error) => {
-            crate::db::abort(&mut conn).await;
+            conn.rollback().await;
             Err(error)
         }
     }

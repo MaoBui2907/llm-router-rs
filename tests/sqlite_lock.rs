@@ -265,10 +265,7 @@ async fn begin_immediate_retries_and_leaves_no_transaction_behind() {
             let mut conn = llm_router::db::begin_immediate(&pool)
                 .await
                 .expect("a waiter gets the write lock");
-            sqlx::query("ROLLBACK")
-                .execute(&mut *conn)
-                .await
-                .expect("rollback");
+            conn.rollback().await;
         });
     }
     // Past one busy timeout (5 s), so every waiter has to retry.
@@ -307,7 +304,7 @@ async fn abort_after_a_failed_statement_leaves_a_clean_connection() {
         .execute(&mut *conn)
         .await;
     assert!(failed.is_err(), "the incomplete INSERT must be rejected");
-    llm_router::db::abort(&mut conn).await;
+    conn.rollback().await;
     drop(conn);
 
     // Aborting a connection that is not in a transaction must not poison it either
@@ -320,9 +317,9 @@ async fn abort_after_a_failed_statement_leaves_a_clean_connection() {
 }
 
 /// The admin reorder path is the site QA flagged (D1): it writes, reads the order
-/// back, and can fail in the middle. Here the UPDATE is neutralised by a trigger, so
-/// the handler takes its "the order did not change" error branch **inside** the
-/// transaction; the connection it hands back must not still be in one.
+/// back, and can fail in the middle. This hook fails the read-back `?` branch
+/// itself (the branch that used to pool a connection still holding the write
+/// lock); the guard must roll it back / keep it out of the pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn admin_reorder_that_fails_mid_transaction_leaves_no_transaction_behind() {
     let harness = Harness::start().await;
@@ -388,18 +385,9 @@ async fn admin_reorder_that_fails_mid_transaction_leaves_no_transaction_behind()
     let before = order(harness.state.pool.clone()).await;
     assert_eq!(before.len(), 2, "two targets: {before:?}");
 
-    // Neutralise the priority rewrite, so the handler's read-back check fails after
-    // it already wrote — the mid-transaction error branch.
-    sqlx::query(
-        "CREATE TRIGGER hyp473_ignore_priority BEFORE UPDATE OF priority ON model_alias_target \
-         BEGIN SELECT RAISE(IGNORE); END",
-    )
-    .execute(&harness.state.pool)
-    .await
-    .expect("trigger");
-
     let target_id = before[0];
     let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
+    llm_router::admin::models::fail_next_reorder_read_back();
     let moved = browser
         .post_form(
             &format!("/models/{alias_id}/targets/{target_id}/move"),
@@ -407,21 +395,49 @@ async fn admin_reorder_that_fails_mid_transaction_leaves_no_transaction_behind()
         )
         .await;
     assert_eq!(
-        moved.status, 400,
-        "a move that did not take must be refused, not committed: {}",
+        moved.status, 500,
+        "the injected read-back failure must fail the move: {}",
         moved.body
     );
-
-    sqlx::query("DROP TRIGGER hyp473_ignore_priority")
-        .execute(&harness.state.pool)
-        .await
-        .expect("trigger dropped");
 
     assert_eq!(
         order(harness.state.pool.clone()).await,
         before,
-        "the rejected move must not have been committed"
+        "the failed move must not have been committed"
     );
     harness.state.flush_usage().await;
     assert_no_connection_leaks_a_transaction(&harness.state.pool).await;
+}
+
+/// Cancelling a request mid-transaction (client disconnect / timeout) drops the
+/// future that owns the `Tx` guard. The connection that was inside `BEGIN
+/// IMMEDIATE` must not come back to the pool still inside a transaction
+/// (`HYP-475` AC-1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_transaction_guard_leaves_no_connection_inside_a_transaction() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let pool = llm_router::db::open_with(
+        &dir.path().join("router.db"),
+        llm_router::db::PoolTuning::Test,
+    )
+    .await
+    .expect("open");
+
+    let (acquired_tx, got_lock) = tokio::sync::oneshot::channel();
+    let task_pool = pool.clone();
+    let handle = tokio::spawn(async move {
+        let _tx = llm_router::db::begin_immediate(&task_pool)
+            .await
+            .expect("takes the write lock");
+        acquired_tx.send(()).expect("signals acquisition");
+        std::future::pending::<()>().await;
+    });
+    got_lock.await.expect("the task acquired the write lock");
+
+    // Cancelling the task drops the future — and with it the transaction guard —
+    // while the transaction is still open.
+    handle.abort();
+    let _ = handle.await;
+
+    assert_no_connection_leaks_a_transaction(&pool).await;
 }

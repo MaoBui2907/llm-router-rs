@@ -683,7 +683,7 @@ async fn append_target(
         let result = match inserted {
             Ok(result) => result,
             Err(err) => {
-                crate::db::abort(&mut conn).await;
+                conn.rollback().await;
                 if crate::db::is_busy(&err) && attempt < APPEND_ATTEMPTS {
                     tracing::debug!(alias_id, attempt, "append target lost a contention race");
                     continue;
@@ -2018,6 +2018,21 @@ async fn update_target(
 ///
 /// A no-op at either end of the list is still a redirect, not an error: the button
 /// is disabled in the UI, but a stale tab can legitimately post it.
+/// Test-only fault injection for the read-back `?` in [`move_target_in`]
+/// (`HYP-475` AC-2). Inert unless a test sets it; one shot.
+static FAIL_REORDER_READ_BACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Arm [`FAIL_REORDER_READ_BACK`] for the next reorder request.
+#[doc(hidden)]
+pub fn fail_next_reorder_read_back() {
+    FAIL_REORDER_READ_BACK.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn take_reorder_read_back_failure() -> bool {
+    FAIL_REORDER_READ_BACK.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 async fn move_target(
     State(state): State<AppState>,
     Extension(session): Extension<AdminSession>,
@@ -2050,21 +2065,11 @@ async fn move_target(
     let now = now_ms();
     let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
-    // The body is its own function so every `?` inside it lands in the `Err` arm
-    // below: a read or write that fails mid-transaction is rolled back before the
-    // connection goes back to the pool (`HYP-473` AC-2 — an early return here used
-    // to pool a connection still holding the write lock).
-    match move_target_in(&mut conn, id, target_id, delta, &desired, now).await {
-        Ok(()) => {
-            if let Err(err) = crate::db::commit(conn).await {
-                return Err(err.into());
-            }
-        }
-        Err(err) => {
-            crate::db::abort(&mut conn).await;
-            return Err(err);
-        }
-    }
+    // `conn` is a `db::Tx` guard: an early `?` or a dropped request future rolls
+    // the transaction back instead of pooling a connection still holding the
+    // write lock (`HYP-473`, `HYP-475`).
+    move_target_in(&mut conn, id, target_id, delta, &desired, now).await?;
+    crate::db::commit(conn).await?;
 
     tracing::info!(alias_id = id, target_id, delta, "alias target moved");
     Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
@@ -2099,6 +2104,12 @@ async fn move_target_in(
     // Read the order back before committing: a write that reported success but did
     // not move the rows is the failure mode the review rejected, so it is checked,
     // not assumed.
+    if take_reorder_read_back_failure() {
+        return Err(sqlx::Error::Protocol(
+            "injected failure: reorder read-back (HYP-475 test hook)".to_string(),
+        )
+        .into());
+    }
     let stored: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM model_alias_target \
           WHERE model_alias_id = ?1 AND archived_at IS NULL \
