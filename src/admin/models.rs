@@ -615,11 +615,6 @@ async fn provider_options(state: &AppState) -> Result<Vec<ProviderOption>, Admin
     .await?)
 }
 
-/// How often a write that lost a contention race is retried before the operator
-/// gets an error. Each retry re-reads and re-writes inside one lock, so the window
-/// is microseconds; three attempts is already generous.
-const APPEND_ATTEMPTS: u32 = 3;
-
 /// Append `target` to an alias, assigning the next free `priority`.
 ///
 /// The value is computed by the INSERT itself, inside a transaction that already
@@ -627,18 +622,16 @@ const APPEND_ATTEMPTS: u32 = 3;
 /// `MAX(priority)` and write the same number — the bug the first review found on
 /// `4c9f989`.
 ///
-/// Both halves matter and neither is enough alone:
-///
 /// * **`BEGIN IMMEDIATE`, not `BEGIN`.** A deferred transaction (what
 ///   `pool.begin()` issues) takes the write lock at the first *write*, i.e. after
 ///   the read; `IMMEDIATE` takes it first, so the two statements are serialised
 ///   against every other writer. The read and the insert are also one statement,
 ///   so there is no gap for a competing writer to slot into even in principle.
-/// * **Retry on `SQLITE_BUSY`.** A transaction that starts while another writer
-///   holds the lock gets `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` rather than a
-///   silent super-fresh read, so it must be rolled back and re-run. Retries are
-///   bounded by [`APPEND_ATTEMPTS`] and only for lock contention — a duplicate
-///   `(provider, model)` pair is *not* retried, it is reported.
+/// * **Retry on `SQLITE_BUSY`.** Owned by [`crate::db::begin_immediate`], which
+///   retries a contended lock (including extended codes such as 517) with backoff.
+///   Once `BEGIN IMMEDIATE` holds the write lock the INSERT cannot lose a
+///   contention race, so it is not retried separately. A duplicate
+///   `(provider, model)` pair is not busy and is reported.
 ///
 /// New targets go last, so adding one never changes what the alias currently
 /// serves — that is the whole point of an ordered fallback list.
@@ -648,55 +641,40 @@ async fn append_target(
     target: &TargetInput,
     now: i64,
 ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        // `db::begin_immediate` owns the retry while the lock is held elsewhere
-        // and closes the connection if the transaction cannot be closed.
-        let mut conn = match crate::db::begin_immediate(&state.pool).await {
-            Ok(conn) => conn,
-            Err(err) => return Err(err),
-        };
+    let mut conn = crate::db::begin_immediate(&state.pool).await?;
 
-        let inserted = sqlx::query(
-            "INSERT INTO model_alias_target \
-                (model_alias_id, provider_id, upstream_model, priority, \
-                 price_in_micro_per_mtok, price_cached_in_micro_per_mtok, \
-                 price_out_micro_per_mtok, context_window, enabled, created_at, updated_at) \
-             SELECT ?1, ?2, ?3, \
-                    COALESCE(MAX(priority), -?9) + ?9, \
-                    ?4, ?5, ?6, ?7, 1, ?8, ?8 \
-               FROM model_alias_target WHERE model_alias_id = ?1",
-        )
-        .bind(alias_id)
-        .bind(target.provider_id)
-        .bind(&target.upstream_model)
-        .bind(target.price_in)
-        .bind(target.price_cached_in)
-        .bind(target.price_out)
-        .bind(target.context_window)
-        .bind(now)
-        .bind(PRIORITY_STEP)
-        .execute(&mut *conn)
-        .await;
+    let inserted = sqlx::query(
+        "INSERT INTO model_alias_target \
+            (model_alias_id, provider_id, upstream_model, priority, \
+             price_in_micro_per_mtok, price_cached_in_micro_per_mtok, \
+             price_out_micro_per_mtok, context_window, enabled, created_at, updated_at) \
+         SELECT ?1, ?2, ?3, \
+                COALESCE(MAX(priority), -?9) + ?9, \
+                ?4, ?5, ?6, ?7, 1, ?8, ?8 \
+           FROM model_alias_target WHERE model_alias_id = ?1",
+    )
+    .bind(alias_id)
+    .bind(target.provider_id)
+    .bind(&target.upstream_model)
+    .bind(target.price_in)
+    .bind(target.price_cached_in)
+    .bind(target.price_out)
+    .bind(target.context_window)
+    .bind(now)
+    .bind(PRIORITY_STEP)
+    .execute(&mut *conn)
+    .await;
 
-        let result = match inserted {
-            Ok(result) => result,
-            Err(err) => {
-                crate::db::abort(&mut conn).await;
-                if crate::db::is_busy(&err) && attempt < APPEND_ATTEMPTS {
-                    tracing::debug!(alias_id, attempt, "append target lost a contention race");
-                    continue;
-                }
-                return Err(err);
-            }
-        };
-
-        match crate::db::commit(conn).await {
-            Ok(_) => return Ok(result),
-            Err(err) => return Err(err),
+    let result = match inserted {
+        Ok(result) => result,
+        Err(err) => {
+            crate::db::abort(&mut conn).await;
+            return Err(err);
         }
-    }
+    };
+
+    crate::db::commit(conn).await?;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

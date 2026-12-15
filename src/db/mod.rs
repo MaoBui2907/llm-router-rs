@@ -386,11 +386,15 @@ pub const TX_ATTEMPTS: u32 = 4;
 
 /// `SQLITE_BUSY` / `SQLITE_LOCKED` and their extended codes: another writer held
 /// the lock, so the transaction must be re-run. A unique violation is not busy.
+///
+/// sqlx exposes the *extended* result code (`517` = `SQLITE_BUSY_SNAPSHOT`), so
+/// compare the low byte with the primary codes 5 and 6 (HYP-382).
 pub fn is_busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
         .and_then(|db| db.code())
-        .is_some_and(|code| matches!(&*code, "5" | "6"))
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
 }
 
 /// Taking the write lock is the only thing on the request path that waits for
@@ -713,6 +717,52 @@ mod tests {
             "{err}"
         );
 
+        close(pool, Duration::from_secs(5)).await;
+    }
+
+    #[tokio::test]
+    async fn is_busy_matches_extended_busy_snapshot_code() {
+        let dir = TempDir::new().unwrap();
+        let pool = open_and_migrate(&db_path(&dir)).await.unwrap();
+        let mut reader = pool.acquire().await.unwrap();
+        let mut writer = pool.acquire().await.unwrap();
+
+        sqlx::query("BEGIN DEFERRED")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        let _: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setting")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('k', 'v', 0)")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut *writer).await.unwrap();
+
+        let error =
+            sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('k2', 'v', 0)")
+                .execute(&mut *reader)
+                .await
+                .expect_err(
+                    "a deferred reader writing after another commit is a snapshot conflict",
+                );
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref(),
+            Some("517"),
+            "SQLite returns SQLITE_BUSY_SNAPSHOT"
+        );
+        assert!(is_busy(&error), "517 must be retried as busy");
+
+        sqlx::query("ROLLBACK").execute(&mut *reader).await.unwrap();
         close(pool, Duration::from_secs(5)).await;
     }
 
