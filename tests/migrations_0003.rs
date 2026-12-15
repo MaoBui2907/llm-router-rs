@@ -957,7 +957,9 @@ async fn snapshots_in_the_same_second_get_distinct_sortable_names() {
         .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
         .collect();
     assert!(
-        names.iter().all(|n| n.starts_with("pre-migrate-0003-") && n.ends_with(".db")),
+        names
+            .iter()
+            .all(|n| n.starts_with("pre-migrate-0003-") && n.ends_with(".db")),
         "both snapshots keep the prefix: {names:?}"
     );
     assert!(names[0] < names[1], "second sorts after first: {names:?}");
@@ -976,7 +978,10 @@ async fn snapshots_in_the_same_second_get_distinct_sortable_names() {
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
         .collect();
-    assert_eq!(third_names[0], names[1], "oldest of three pruned: {third_names:?}");
+    assert_eq!(
+        third_names[0], names[1],
+        "oldest of three pruned: {third_names:?}"
+    );
     assert!(
         third_names[1].ends_with("_02.db"),
         "third sorts after the previous two: {third_names:?}"
