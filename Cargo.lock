@@ -1262,6 +1262,7 @@ dependencies = [
  "icu_normalizer",
  "indexmap",
  "lru",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
