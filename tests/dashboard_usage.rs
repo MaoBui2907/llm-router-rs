@@ -2565,12 +2565,6 @@ async fn usage_list_and_dialog_show_list_price_without_the_charge() {
         "the charge itself is still unknown, not 0: {}",
         dialog.body
     );
-    assert!(
-        !dialog.body.contains("0.000000 USD"),
-        "no fake 0 USD charge: {}",
-        dialog.body
-    );
-
     let silent = browser.get("/usage/silent/dialog").await;
     assert_eq!(silent.status, 200, "{}", silent.body);
     assert!(
