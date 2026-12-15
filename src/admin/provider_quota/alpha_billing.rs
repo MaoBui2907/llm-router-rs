@@ -128,12 +128,12 @@ impl QuotaAdapter for Adapter {
     }
 }
 
-/// `{origin}{path}?orgId=...`, org id được percent-encode.
+/// `{origin}{path}?orgId=...`, org id được percent-encode (`space` → `%20`, không phải `+`).
 fn with_org(origin: &str, path: &str, org_id: &str) -> Result<String, String> {
-    let mut url = reqwest::Url::parse(&format!("{origin}{path}"))
+    reqwest::Url::parse(&format!("{origin}{path}"))
         .map_err(|_| "base_url của provider không phải URL hợp lệ".to_string())?;
-    url.query_pairs_mut().append_pair("orgId", org_id);
-    Ok(url.into())
+    let encoded = percent_encoding::utf8_percent_encode(org_id, percent_encoding::NON_ALPHANUMERIC);
+    Ok(format!("{origin}{path}?orgId={encoded}"))
 }
 
 fn text_of(value: &serde_json::Value) -> Option<String> {
@@ -176,7 +176,7 @@ mod tests {
             .expect("a second call");
         assert_eq!(
             url,
-            "https://api.example.test/alpha/billing/credits?orgId=org+42%2F1"
+            "https://api.example.test/alpha/billing/credits?orgId=org%2042%2F1"
         );
         let whoami = serde_json::json!({"org": {"id": "o"}});
         let third = Adapter

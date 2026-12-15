@@ -546,6 +546,62 @@ async fn a_slow_upstream_is_cut_off_by_the_quota_timeout() {
     assert!(!reply.body.contains(UPSTREAM_KEY));
 }
 
+/// HYP-446: the 8 s budget covers the whole 3-call chain, not each call.
+/// Three 5 s-delayed steps would take ~15 s per-call; a shared budget cuts the
+/// chain at ~8 s.
+#[tokio::test]
+async fn a_slow_chain_is_cut_off_by_the_single_total_quota_timeout() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+
+    let upstream = MockServer::start().await;
+    let slow = |fixture: &str| fixture_body(fixture).set_delay(Duration::from_secs(5));
+    mount_commandcode(
+        &upstream,
+        slow(WHOAMI_FIXTURE),
+        slow(CREDITS_FIXTURE),
+        slow(SUBS_FIXTURE),
+    )
+    .await;
+
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "commandcode",
+            &format!("{}/provider/v1", upstream.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+
+    let started = std::time::Instant::now();
+    let reply = quota_fragment(&mut browser, provider_id).await;
+    let elapsed = started.elapsed();
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains(r#"data-quota-status="error""#),
+        "{}",
+        reply.body
+    );
+    // Shared budget: ~8 s + harness overhead. Per-call: 3 × 5 s = 15 s+.
+    assert!(
+        elapsed < Duration::from_secs(12),
+        "budget must be 8 s for the whole chain, took {elapsed:?}"
+    );
+
+    // The chain never reached the third step within the shared budget.
+    let seen: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert!(
+        !seen.iter().any(|p| p == "/alpha/billing/subscriptions"),
+        "{seen:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_second_open_is_served_from_the_short_lived_cache() {
     let harness = Harness::start().await;
