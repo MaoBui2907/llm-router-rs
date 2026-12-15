@@ -423,7 +423,7 @@ fn backoff(attempt: u32) -> Duration {
 ///   a transaction` even after the lock is free — the poisoned-pool symptom from the
 ///   incident. [`abort`] cleans or discards such a connection
 ///   before it goes back to the pool.
-pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
+pub async fn begin_immediate(pool: &SqlitePool) -> Result<Tx, sqlx::Error> {
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -439,7 +439,7 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>
             }
         };
         match sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
-            Ok(_) => return Ok(conn),
+            Ok(_) => return Ok(Tx { conn: Some(conn) }),
             Err(error) => {
                 let retry = attempt < TX_ATTEMPTS && is_contended(&error);
                 tracing::debug!(
@@ -454,6 +454,72 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>
                 }
                 tokio::time::sleep(backoff(attempt)).await;
             }
+        }
+    }
+}
+
+/// Guard over a pooled connection inside a `BEGIN IMMEDIATE` transaction
+/// (`HYP-475`).
+///
+/// The transaction is owned by this value, not by every handler's error arm: a
+/// handler cancelled mid-transaction (client disconnect, timeout, dropped
+/// future) drops the guard, and [`Drop`] closes the connection so SQLite rolls
+/// the transaction back and the connection never returns to the pool still
+/// inside one. Explicit completion goes through [`Tx::commit`] or
+/// [`Tx::rollback`].
+pub struct Tx {
+    conn: Option<PoolConnection<Sqlite>>,
+}
+
+impl Tx {
+    /// `COMMIT` the transaction. A rejected `COMMIT` leaves the transaction
+    /// open, so it is rolled back before the error is returned.
+    pub async fn commit(mut self) -> Result<(), sqlx::Error> {
+        let mut conn = self.conn.take().expect("transaction guard is still active");
+        match sqlx::query("COMMIT").execute(&mut *conn).await {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                abort(&mut conn).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Roll back explicitly so the connection can return to the pool.
+    pub async fn rollback(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            abort(&mut conn).await;
+        }
+    }
+}
+
+impl std::ops::Deref for Tx {
+    type Target = sqlx::SqliteConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &**self
+            .conn
+            .as_ref()
+            .expect("transaction guard is still active")
+    }
+}
+
+impl std::ops::DerefMut for Tx {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut **self
+            .conn
+            .as_mut()
+            .expect("transaction guard is still active")
+    }
+}
+
+impl Drop for Tx {
+    fn drop(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            // `Drop` cannot await a ROLLBACK. Closing the connection makes
+            // SQLite roll back the open transaction, and `close_on_drop` keeps
+            // the connection out of the pool — the same fallback `abort` uses.
+            conn.close_on_drop();
         }
     }
 }
@@ -486,14 +552,8 @@ pub async fn abort(conn: &mut PoolConnection<Sqlite>) {
 /// the error is returned; if even the rollback fails the connection is closed,
 /// because a pooled connection that still holds a write lock is exactly the
 /// `cannot start a transaction within a transaction` of `HYP-473`.
-pub async fn commit(mut conn: PoolConnection<Sqlite>) -> Result<(), sqlx::Error> {
-    match sqlx::query("COMMIT").execute(&mut *conn).await {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            abort(&mut conn).await;
-            Err(error)
-        }
-    }
+pub async fn commit(conn: Tx) -> Result<(), sqlx::Error> {
+    conn.commit().await
 }
 
 /// Create the parent directory of the database file if it does not exist.

@@ -212,7 +212,7 @@ pub async fn reserve(
             Ok(state)
         }
         Err(error) => {
-            crate::db::abort(&mut conn).await;
+            conn.rollback().await;
             Err(error)
         }
     }
