@@ -63,7 +63,7 @@
             {% if !row.upstream_cost.is_empty() %}
               {{ row.upstream_cost }} USD{% if !row.upstream_note.is_empty() %} <span class="text-body-secondary">{{ row.upstream_note }}</span>{% endif %}
             {% else %}
-              <span class="text-body-secondary">— upstream không báo</span>
+              <span class="text-body-secondary">— upstream không báo</span>{% if !row.upstream_note.is_empty() %} <span class="d-block small text-body-secondary">{{ row.upstream_note }}</span>{% endif %}
             {% endif %}
             <span class="d-block small text-body-secondary">Số upstream báo đã trừ balance; 0 là câu trả lời thật (còn trong hạn mức gói), khác hẳn “không báo”.</span>
           </dd>

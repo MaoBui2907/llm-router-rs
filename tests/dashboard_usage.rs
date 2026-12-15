@@ -2514,6 +2514,77 @@ async fn csv_export_carries_the_upstream_billing_columns() {
     );
 }
 
+/// HYP-466 AC-1: a row the upstream gave `opencode.list_cost` + `billing_source`
+/// but **no** `usage.cost` shows those two on `/usage` **and** in the row dialog,
+/// while the upstream charge stays an em dash; a row with nothing still shows
+/// `—` with its note, never a fake 0.
+#[tokio::test]
+async fn usage_list_and_dialog_show_list_price_without_the_charge() {
+    let (harness, mut browser) = signed_in().await;
+    let pool = &harness.state.pool;
+    let (_, key_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("go-key"))
+        .await;
+
+    insert(
+        pool,
+        Row::ok("list-only", NOW, key_id, "go-flash")
+            .key_label("go-key")
+            .cost(0)
+            .list_only(750_000),
+    )
+    .await;
+    insert(
+        pool,
+        Row::ok("silent", NOW - 1_000, key_id, "ds-flash").key_label("go-key"),
+    )
+    .await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("giá list 0.750000 · go"),
+        "the list price and billing source are shown without a usage.cost: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("Upstream không báo cost"),
+        "the missing charge stays an em dash with its note: {}",
+        page.body
+    );
+
+    let dialog = browser.get("/usage/list-only/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains("giá list 0.750000 · go"),
+        "the dialog shows the list price and billing source: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("— upstream không báo"),
+        "the charge itself is still unknown, not 0: {}",
+        dialog.body
+    );
+    assert!(
+        !dialog.body.contains("0.000000 USD"),
+        "no fake 0 USD charge: {}",
+        dialog.body
+    );
+
+    let silent = browser.get("/usage/silent/dialog").await;
+    assert_eq!(silent.status, 200, "{}", silent.body);
+    assert!(
+        silent.body.contains("— upstream không báo"),
+        "a row with no upstream numbers says so: {}",
+        silent.body
+    );
+    assert!(
+        !silent.body.contains("giá list"),
+        "nothing to note means no note line: {}",
+        silent.body
+    );
+}
+
 // ---------------------------------------------------------------------------
 // HYP-471 — the request dialog shows how many attempts it took, and why the
 // earlier ones failed. The data was already in `usage_log`; only the read path
