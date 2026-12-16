@@ -64,14 +64,17 @@ async fn client_key_row_is_cached_with_ttl_and_invalidated_by_revoke() {
     let harness = Harness::start().await;
     let mut browser = harness.admin().await;
 
-    // A short TTL keeps the direct-SQL expiry assertion fast without waiting 60 s.
-    harness.state.hot_cache.set_ttl(Duration::from_millis(800));
     let (cached_key, _cached_row) = harness
         .create_key(&mut browser, &KeyFields::default().label("cached"))
         .await;
 
     let warm = browser.get_with_bearer("/v1/models", &cached_key).await;
     assert_eq!(warm.status, 200, "key accepted: {}", warm.body);
+
+    // Shorten the safety TTL only after the warm request (argon2 verification is
+    // the slow part and must not eat the test window). The cached row is already
+    // in place, and admin invalidation must still work independently below.
+    harness.state.hot_cache.set_ttl(Duration::from_millis(3000));
 
     // Bypass every admin write path: the cached row still says "live".
     sqlx::query("UPDATE client_key SET revoked_at = 1 WHERE label = 'cached'")
@@ -86,7 +89,7 @@ async fn client_key_row_is_cached_with_ttl_and_invalidated_by_revoke() {
         cached.body
     );
 
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    tokio::time::sleep(Duration::from_millis(3200)).await;
     let expired = browser.get_with_bearer("/v1/models", &cached_key).await;
     assert_eq!(expired.status, 401, "after TTL: {}", expired.body);
     assert!(
@@ -170,16 +173,17 @@ async fn routing_rows_are_cached_with_ttl_and_invalidated_by_admin_writes() {
     .await
     .unwrap();
 
-    harness.state.hot_cache.set_ttl(Duration::from_millis(800));
-
     let first = browser
         .post_json("/v1/chat/completions", CHAT, Some(&key))
         .await;
     assert_eq!(first.status, 200, "warm route: {}", first.body);
     assert_eq!(received_count(&server).await, 1);
 
-    // Direct SQL bypasses the admin handlers: the cached alias + target list must
-    // keep serving until the safety TTL expires.
+    // Shorten the safety TTL after warming: the cached alias + target list are in
+    // place and must still serve until this TTL elapses.
+    harness.state.hot_cache.set_ttl(Duration::from_millis(3000));
+
+    // Direct SQL bypasses the admin handlers.
     sqlx::query("UPDATE model_alias_target SET enabled = 0 WHERE id = ?1")
         .bind(target_id)
         .execute(&harness.state.pool)
@@ -195,7 +199,7 @@ async fn routing_rows_are_cached_with_ttl_and_invalidated_by_admin_writes() {
     );
     assert_eq!(received_count(&server).await, 2);
 
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    tokio::time::sleep(Duration::from_millis(3200)).await;
     let expired = browser
         .post_json("/v1/chat/completions", CHAT, Some(&key))
         .await;
@@ -223,6 +227,8 @@ async fn routing_rows_are_cached_with_ttl_and_invalidated_by_admin_writes() {
         .await
         .unwrap();
     harness.state.hot_cache.set_ttl(Duration::from_secs(60));
+    // Restoring the longer TTL must not resurrect the cached empty target list.
+    harness.state.hot_cache.invalidate_routing();
     let warm_login = browser
         .post_json("/v1/chat/completions", CHAT, Some(&key))
         .await;
