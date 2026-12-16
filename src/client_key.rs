@@ -12,8 +12,6 @@
 //! rotating or editing bumps `auth_version`, which is part of every cache lookup
 //! so a warm argon2 verdict can never outlive the row it was made for.
 
-use sqlx::SqlitePool;
-
 use crate::crypto::{self, CryptoError};
 use crate::quota::Period;
 use crate::state::AppState;
@@ -250,10 +248,7 @@ struct KeyRecord {
 /// Admin writes to `client_key` invalidate the entry immediately; a direct SQL
 /// edit is visible within [`crate::hot_cache::DEFAULT_TTL`]. Unknown key ids are
 /// never cached.
-pub async fn find_by_key_id(
-    state: &AppState,
-    key_id: &str,
-) -> Result<Option<KeyRow>, sqlx::Error> {
+pub async fn find_by_key_id(state: &AppState, key_id: &str) -> Result<Option<KeyRow>, sqlx::Error> {
     // HYP-485: wall time of the client-key lookup on the request log. A cache hit
     // returns without touching the pool, so this bucket drops under load.
     crate::timing::timed(
@@ -325,12 +320,10 @@ pub async fn authenticate(
     let token = bearer(authorization).ok_or(AuthError::MissingKey)?;
     let parts = parse(token).ok_or(AuthError::Unauthorized)?;
 
-    let Some(row) = find_by_key_id(state, parts.key_id)
-        .await
-        .map_err(|error| {
-            tracing::error!(error = %error, "client_key lookup failed");
-            AuthError::Unauthorized
-        })?
+    let Some(row) = find_by_key_id(state, parts.key_id).await.map_err(|error| {
+        tracing::error!(error = %error, "client_key lookup failed");
+        AuthError::Unauthorized
+    })?
     else {
         // Equalise the timing of "unknown key_id" with "wrong secret".
         let _ = crypto::verify_secret(dummy_hash(), parts.secret);

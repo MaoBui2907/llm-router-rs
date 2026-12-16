@@ -125,7 +125,9 @@ pub(crate) async fn resolve_alias(
     .fetch_optional(&state.pool)
     .await?;
     if let Some(row) = &row {
-        state.hot_cache.put_alias(alias, plane.as_str(), row.clone());
+        state
+            .hot_cache
+            .put_alias(alias, plane.as_str(), row.clone());
     }
     Ok(row)
 }

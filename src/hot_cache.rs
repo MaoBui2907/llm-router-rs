@@ -95,8 +95,7 @@ impl HotCache {
     /// Shorten or lengthen the safety TTL for every existing and future entry.
     /// `Duration::ZERO` disables caching. Admin invalidation is independent of it.
     pub fn set_ttl(&self, ttl: Duration) {
-        self.ttl_ms
-            .store(duration_millis(ttl), Ordering::Relaxed);
+        self.ttl_ms.store(duration_millis(ttl), Ordering::Relaxed);
     }
 
     /// Current safety TTL (`Duration::ZERO` when caching is disabled).
