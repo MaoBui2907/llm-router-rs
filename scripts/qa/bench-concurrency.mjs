@@ -520,6 +520,40 @@ for (const alias of aliases) {
     }
   }
 }
+/* internal-wait summary table + tiered conclusion pointer */
+const topBuckets = [
+  'quota_reserve_us',
+  'quota_settle_us',
+  'key_select_us',
+  'select_client_key_us',
+  'select_targets_us',
+];
+lines.push('## Internal-wait summary (DB hot-path buckets)');
+lines.push('');
+lines.push('Top-level buckets below are disjoint (not nested with each other): `quota_reserve_us`, `quota_settle_us`, `key_select_us`, `select_client_key_us`, `select_targets_us`. `tx_begin_immediate_us` and `db_acquire_us` are nested inside reserve/key_select (and inside each other) and are excluded from the sum.');
+lines.push('');
+lines.push('| c | mode | endpoint | ok/total | latency p50 ms | top-level wait p50 sum µs | share of p50 latency | db_acquire p50/p95 µs | reserve p95 µs | settle p95 µs | key_select p95 µs | select_client_key p95 µs | select_targets p95 µs | busy retries |');
+lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+for (const alias of aliases) {
+  for (const mode of modes) {
+    for (const c of levels) {
+      for (const ep of ENDPOINTS) {
+        const r = cells.find(
+          (x) => x.alias === alias && x.mode === mode && x.concurrency === c && x.endpoint === ep.id,
+        );
+        if (!r?.timing?.by_field) continue;
+        const sumP50 = topBuckets.reduce((acc, f) => acc + (r.timing.by_field[f]?.p50 ?? 0), 0);
+        const latP50 = r.latencyMs?.median ?? null;
+        const share = latP50 ? `${((100 * sumP50) / 1000 / latP50).toFixed(1)}%` : '-';
+        const b = r.timing.by_field;
+        lines.push(`| ${c} | ${mode} | ${ep.id} | ${r.ok}/${r.requests} | ${latP50 ?? '-'} | ${sumP50.toFixed(1)} | ${share} | ${b.db_acquire_us?.p50 ?? '-'} / ${b.db_acquire_us?.p95 ?? '-'} | ${b.quota_reserve_us?.p95 ?? '-'} | ${b.quota_settle_us?.p95 ?? '-'} | ${b.key_select_us?.p95 ?? '-'} | ${b.select_client_key_us?.p95 ?? '-'} | ${b.select_targets_us?.p95 ?? '-'} | ${r.timing.totalBusyRetries} |`);
+      }
+    }
+  }
+}
+lines.push('');
+lines.push('Tiered §4 conclusion and limitations: see `docs/bench.md` §HYP-480 and `docs/perf-analysis.md` §4.');
+lines.push('');
 const report = lines.join('\n') + '\n';
 
 /* secret guard */
