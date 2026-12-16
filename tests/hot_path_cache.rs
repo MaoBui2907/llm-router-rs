@@ -126,6 +126,40 @@ async fn client_key_row_is_cached_with_ttl_and_invalidated_by_revoke() {
         next.body
     );
     assert!(next.body.contains("key_revoked"), "{}", next.body);
+
+    // AC-2: rotating a warmed key also takes effect immediately — the old secret
+    // is rejected on the next request and the newly revealed secret works.
+    let (old_key, rotate_row_id) = harness
+        .create_key(&mut browser, &KeyFields::default().label("rotate"))
+        .await;
+    assert_eq!(
+        browser.get_with_bearer("/v1/models", &old_key).await.status,
+        200,
+        "the key to rotate is warmed and accepted"
+    );
+    let csrf = browser.csrf(&format!("/keys/{rotate_row_id}")).await;
+    let reply = browser
+        .post_form(
+            &format!("/keys/{rotate_row_id}/rotate"),
+            &[("_csrf", &csrf)],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "rotate: {}", reply.body);
+    let new_key = input_value_by_id(&reply.body, "plaintext-key").expect("new plaintext");
+    assert_ne!(new_key, old_key, "rotate produces a different secret");
+
+    let stale = browser.get_with_bearer("/v1/models", &old_key).await;
+    assert_eq!(
+        stale.status, 401,
+        "the old secret is rejected right after rotate: {}",
+        stale.body
+    );
+    let fresh = browser.get_with_bearer("/v1/models", &new_key).await;
+    assert_eq!(
+        fresh.status, 200,
+        "the rotated secret works right away: {}",
+        fresh.body
+    );
 }
 
 /// G1(b): alias row + target list are cached with a TTL bound, and admin writes
