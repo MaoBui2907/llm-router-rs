@@ -897,4 +897,80 @@ mod tests {
         assert_eq!(rows, 1, "same flush committed the enqueued row");
         writer.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn dead_writer_falls_back_to_inline_settle_and_release() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::open_and_migrate(&dir.path().join("router.db"))
+            .await
+            .expect("db boots");
+        sqlx::query(
+            "INSERT INTO client_key (id, key_id, label, secret_hash, hint, created_at, updated_at) \
+             VALUES (1, 'kid-1', 'laptop', 'hash', 'abcd', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO quota_window (client_key_id, period_kind, period_start, period_end, \
+                                      used_micro_usd, pending_micro_usd, used_tokens, \
+                                      used_requests, updated_at) \
+             VALUES (1, 'month', 0, 1_000, 0, 50, 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let writer = Writer::spawn(pool.clone(), Duration::from_secs(3600));
+        writer.shutdown().await;
+        let before = WindowView {
+            period_start: 0,
+            period_end: 1_000,
+            used_micro_usd: 0,
+            pending_micro_usd: 50,
+            used_tokens: 0,
+            used_requests: 0,
+        };
+        let base = Reservation {
+            client_key_id: 1,
+            period: crate::quota::Period::Month,
+            period_start: 0,
+            period_end: 1_000,
+            est_micro_usd: 20,
+            limit_micro_usd: Some(100),
+            before,
+        };
+
+        // The writer task is gone: both commands must still commit inline.
+        crate::quota::release(&writer, &base, 90).await;
+        let settle_reservation = Reservation {
+            est_micro_usd: 30,
+            ..base
+        };
+        let view = crate::quota::settle(&writer, &settle_reservation, Usage::new(90, 20), 80, 100)
+            .await
+            .expect("inline settle commits");
+        assert_eq!(view.used_micro_usd, 90);
+        assert_eq!(view.pending_micro_usd, 0);
+        writer.record(record("dead-writer", 0)).await;
+
+        let (used, pending, warned, last_used): (i64, i64, Option<i64>, Option<i64>) =
+            sqlx::query_as(
+                "SELECT w.used_micro_usd, w.pending_micro_usd, w.warned_at, k.last_used_at \
+                   FROM quota_window w JOIN client_key k ON k.id = w.client_key_id \
+                  WHERE k.id = 1",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((used, pending), (90, 0));
+        assert_eq!(warned, Some(100));
+        assert_eq!(last_used, Some(100));
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM usage_log WHERE request_id = 'dead-writer'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 1, "a dead writer records the row inline");
+    }
 }
