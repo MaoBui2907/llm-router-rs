@@ -148,7 +148,8 @@ impl AppState {
         self.clock.now_ms()
     }
 
-    /// Wait for every queued `usage_log` row to be committed.
+    /// Wait for every queued `usage_log` row and quota `settle`/`release`
+    /// command to be committed (HYP-492 — both travel on the writer queue).
     ///
     /// Called by the SIGTERM drain and by tests that assert on the table right
     /// after a response.

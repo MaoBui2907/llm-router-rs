@@ -420,8 +420,45 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
     }
 
     let usage = quota::settle::Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
+    let latency_ms = elapsed_ms(ctx.started);
+
+    // HYP-492: row first, then the settle command — the writer commits both in
+    // one batch transaction and the finaliser awaits the settle ack before it
+    // returns, so a disconnect mid-stream still leaves a charged window.
+    state
+        .usage_writer
+        .record(UsageRecord {
+            request_id: ctx.request_id.clone(),
+            ts: ctx.ts,
+            client_key_id: Some(ctx.client_key_id),
+            key_label: Some(ctx.key_label.clone()),
+            model_alias_id: Some(ctx.alias_id),
+            alias: Some(ctx.alias.clone()),
+            provider_id: Some(ctx.provider_id),
+            provider_name: Some(ctx.provider_name.clone()),
+            model_alias_target_id: ctx.model_alias_target_id,
+            provider_key_id: ctx.provider_key_id,
+            provider_key_hint: ctx.provider_key_hint.clone(),
+            attempt_count: ctx.attempt_count,
+            attempt_trail: ctx.attempt_trail.clone(),
+            upstream_model: Some(ctx.upstream_model.clone()),
+            status_code: i64::from(ctx.status.as_u16()),
+            outcome,
+            stream: true,
+            tokens,
+            prices: Some(ctx.prices),
+            cost_micro_usd: charge.micro_usd,
+            upstream: billing.clone(),
+            latency_ms,
+            ttft_ms,
+            error_code,
+            upstream_request_id: ctx.upstream_request_id.clone(),
+            created_at: state.now(),
+        })
+        .await;
+
     if let Err(error) = quota::settle(
-        &state.pool,
+        &state.usage_writer,
         &ctx.reservation,
         usage,
         ctx.warn_ratio_pct,
@@ -432,7 +469,6 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
         tracing::error!(request_id = %ctx.request_id, error = %error, "cannot settle the quota window of a stream");
     }
 
-    let latency_ms = elapsed_ms(ctx.started);
     let timings = ctx.timings.snapshot();
     tracing::info!(
         request_id = %ctx.request_id,
@@ -459,38 +495,6 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
         select_targets_us = timings.select_targets_us,
         "proxied stream"
     );
-
-    state
-        .usage_writer
-        .record(UsageRecord {
-            request_id: ctx.request_id,
-            ts: ctx.ts,
-            client_key_id: Some(ctx.client_key_id),
-            key_label: Some(ctx.key_label),
-            model_alias_id: Some(ctx.alias_id),
-            alias: Some(ctx.alias),
-            provider_id: Some(ctx.provider_id),
-            provider_name: Some(ctx.provider_name),
-            model_alias_target_id: ctx.model_alias_target_id,
-            provider_key_id: ctx.provider_key_id,
-            provider_key_hint: ctx.provider_key_hint,
-            attempt_count: ctx.attempt_count,
-            attempt_trail: ctx.attempt_trail,
-            upstream_model: Some(ctx.upstream_model),
-            status_code: i64::from(ctx.status.as_u16()),
-            outcome,
-            stream: true,
-            tokens,
-            prices: Some(ctx.prices),
-            cost_micro_usd: charge.micro_usd,
-            upstream: billing.clone(),
-            latency_ms,
-            ttft_ms,
-            error_code,
-            upstream_request_id: ctx.upstream_request_id,
-            created_at: state.now(),
-        })
-        .await;
 }
 
 fn elapsed_ms(started: Instant) -> i64 {

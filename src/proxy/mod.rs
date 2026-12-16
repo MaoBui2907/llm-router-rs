@@ -427,7 +427,6 @@ async fn proxy_completions_inner(
         attempts::Outcome::Won(won) => *won,
         attempts::Outcome::Failed(failed) => {
             let failed = *failed;
-            quota::release(&state.pool, &reservation, state.now()).await;
             // A request that never produced a token is still a request the
             // operator wants to see (`docs/schema.md §7.2`: token NULL, cost 0,
             // `usage_source='missing'`), with the attempts that were spent on it.
@@ -474,6 +473,10 @@ async fn proxy_completions_inner(
                 },
             )
             .await;
+            // HYP-492: the release travels as a writer command in the same batch
+            // transaction as the row above, and is acknowledged before the
+            // failure response returns, so `pending_micro_usd` is already 0.
+            quota::release(&state.usage_writer, &reservation, state.now()).await;
             let timings = timings.snapshot();
             tracing::info!(
                 request_id = %request_id,
@@ -573,24 +576,7 @@ async fn proxy_completions_inner(
             "upstream reported cached_tokens > prompt_tokens — clamped"
         );
     }
-    let usage = quota::settle::Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
-    let window = match quota::settle(
-        &state.pool,
-        &reservation,
-        usage,
-        warn_ratio_pct,
-        state.now(),
-    )
-    .await
-    {
-        Ok(window) => window,
-        Err(error) => {
-            tracing::error!(request_id = %request_id, error = %error, "cannot settle the quota window");
-            reservation.before
-        }
-    };
-
-    // --- 8. usage log (batched; never blocks the response) -----------------
+    // --- 8. usage log + quota settle (one batch transaction, HYP-492) ------
     let outcome = outcome_for(upstream.status);
     record(
         &state,
@@ -624,6 +610,27 @@ async fn proxy_completions_inner(
         },
     )
     .await;
+
+    // The settle is enqueued right after the row, carries a oneshot ack and
+    // flushes the batch immediately; the response waits for that commit so the
+    // headers below report this request's own cost and the next request's 429
+    // guard reads the committed `used_micro_usd`.
+    let usage = quota::settle::Usage::new(charge.micro_usd, tokens.unwrap_or_default().total());
+    let window = match quota::settle(
+        &state.usage_writer,
+        &reservation,
+        usage,
+        warn_ratio_pct,
+        state.now(),
+    )
+    .await
+    {
+        Ok(window) => window,
+        Err(error) => {
+            tracing::error!(request_id = %request_id, error = %error, "cannot settle the quota window");
+            reservation.before
+        }
+    };
 
     let warning = window.is_warning(key.quota_limit(), warn_ratio_pct);
     let timings = timings.snapshot();
