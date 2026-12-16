@@ -30,7 +30,7 @@
       data-provider-card="{{ card.slug }}"
       data-state="{% if !card.configured %}unconfigured{% else if card.enabled %}on{% else %}off{% endif %}">
     <div class="card h-100 shadow-sm">
-      <div class="card-header bg-white d-flex align-items-center gap-2">
+      <div class="card-header bg-body-secondary d-flex align-items-center gap-2">
         {% call icons::provider_icon(card.slug) %}
         <div class="flex-grow-1">
           <div class="fw-semibold lh-sm">{{ card.display_name }}</div>

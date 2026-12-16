@@ -1,11 +1,11 @@
 {%- import "macros.html" as ui -%}
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="same-origin">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark">
   <title>{% block title %}{{ base.site_name }}{% endblock %} · {{ base.site_name }}</title>
   <link rel="icon" href="data:,">
   {#- Load order is the contract: Bootstrap's dist first, then our tokens on top.
@@ -20,14 +20,14 @@
 </head>
 <body class="bg-body-tertiary">
   <a class="visually-hidden-focusable" href="#main">Tới nội dung chính</a>
-  <header class="navbar navbar-expand bg-white border-bottom sticky-top">
+  <header class="navbar navbar-expand bg-body-secondary border-bottom sticky-top">
     {#- `flex-wrap` is not decoration: the navbar holds four groups (brand, main
         nav, secondary nav, identity + logout) and at 800px they add up to 828px
         — measured in a real browser, the whole page scrolled sideways by 28px.
         Wrapping lets the last group fall to a second row instead. -#}
     <div class="container-xxl d-flex flex-wrap align-items-center gap-2">
       <a class="navbar-brand d-flex align-items-center gap-2" href="/">
-        <span class="badge text-bg-dark rounded-1">LR</span>
+        <span class="badge text-bg-primary rounded-1">LR</span>
         <span class="fw-semibold">{{ base.site_name }}</span><span class="text-body-secondary">· admin</span>
       </a>
       <ul class="navbar-nav d-flex flex-row flex-wrap gap-1 me-auto">

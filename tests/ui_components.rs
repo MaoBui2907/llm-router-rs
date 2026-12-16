@@ -290,6 +290,85 @@ async fn error_page_uses_the_same_card() {
 }
 
 #[tokio::test]
+async fn dark_theme_is_the_default_shell() {
+    // HYP-479: the app has one theme — dark — and no stored preference. Every
+    // shell must declare it on the html element (so Bootstrap's
+    // `[data-bs-theme=dark]` tokens apply even before theme.css), advertise
+    // `color-scheme: dark` to native controls, and carry no light-only surface
+    // utility. The rendered contrast is measured by scripts/qa/ui-dark-probe.mjs.
+    let harness = Harness::start().await;
+    let mut browser = harness.client();
+    let login = browser.get("/login").await;
+    assert_eq!(login.status, 200);
+
+    let mut admin = harness.admin().await;
+    let pages = [
+        ("/", 200),
+        ("/providers", 200),
+        ("/models", 200),
+        ("/keys", 200),
+        ("/usage", 200),
+        ("/settings", 200),
+        ("/sessions", 200),
+        ("/khong-ton-tai", 404),
+    ];
+
+    let check_shell = |body: &str, page: &str| {
+        assert!(
+            body.contains("<html lang=\"vi\" data-bs-theme=\"dark\">"),
+            "{page}: thiếu data-bs-theme=dark trên <html>"
+        );
+        assert!(
+            body.contains("<meta name=\"color-scheme\" content=\"dark\">"),
+            "{page}: color-scheme phải là dark"
+        );
+        for stale in ["bg-white", "text-bg-dark"] {
+            assert!(!body.contains(stale), "{page}: còn lớp nền tối kiểu sáng {stale}");
+        }
+    };
+
+    check_shell(&login.body, "/login");
+    for (page, expected) in pages {
+        let reply = admin.get(page).await;
+        assert_eq!(reply.status, expected, "{page}");
+        check_shell(&reply.body, page);
+    }
+
+    // The dark palette is tokens in :root; the one action-button exception is
+    // named and token-only (no literal colour, no !important).
+    let theme = include_str!("../src/static/theme.css");
+    for token in [
+        "--bs-body-bg: #161a20;",
+        "--bs-body-bg-rgb: 22, 26, 32;",
+        "--bs-body-color: #e6e9ee;",
+        "--bs-secondary-color: #9aa4b2;",
+        "--bs-tertiary-bg: #0f1115;",
+        "--bs-secondary-bg: #1b2028;",
+        "--bs-border-color: #657186;",
+        "--bs-primary: #2f6fdd;",
+        "--lr-on-primary: #fff;",
+        ".btn-dark {",
+        "--bs-btn-bg: var(--bs-primary);",
+    ] {
+        assert!(theme.contains(token), "theme.css thiếu token tối {token}");
+    }
+    for light in [
+        "--bs-body-bg: #f6f7f8",
+        "--bs-body-color: #1b1f24",
+        "--bs-tertiary-bg: #eef1f4",
+        "--bs-border-color: #ccd3db",
+    ] {
+        assert!(!theme.contains(light), "theme.css còn token sáng {light}");
+    }
+    assert!(!theme.contains("!important"));
+
+    // The key-quota progress bars carry visible text; warning/danger need the
+    // paired foreground colour, not a bare background utility.
+    let keys_table = include_str!("../src/templates/keys/table.html");
+    assert!(keys_table.contains("text-bg-danger") && keys_table.contains("text-bg-warning"));
+}
+
+#[tokio::test]
 async fn static_assets_are_served_from_the_binary() {
     let harness = Harness::start().await;
     let mut browser = harness.client();

@@ -79,7 +79,7 @@
                 <div class="d-flex align-items-center gap-2">
                   <div class="progress flex-grow-1" role="progressbar"
                        aria-valuenow="{{ k.used_percent() }}" aria-valuemin="0" aria-valuemax="100">
-                    <div class="progress-bar{% if k.used_percent() >= 100 %} bg-danger{% else if k.used_percent() >= k.warn_at() %} bg-warning{% endif %}">{{ k.used_percent() }}%</div>
+                    <div class="progress-bar{% if k.used_percent() >= 100 %} text-bg-danger{% else if k.used_percent() >= k.warn_at() %} text-bg-warning{% endif %}">{{ k.used_percent() }}%</div>
                   </div>
                   <span class="small text-body-secondary text-nowrap">{{ k.used_display() }}</span>
                 </div>

@@ -9,25 +9,36 @@
    Bootstrap's dist — that is what makes "0 CSS tự viết ngoài token" measurable
    instead of a promise. Ngoại lệ **có tên** trong `scripts/ci/ui-gate.mjs`: 3
    block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
-   của UA và không có rule width nào), 3 block form (HYP-453 — focus ring /
+   của UA và không có rule width nào), 4 selector form (HYP-453 — focus ring /
    checked của Bootstrap là literal `#86b7fe`/`#0d6efd`, không token nào với
-   tới) và 1 block `table[data-usage-table]` (HYP-454). Thêm selector nữa thì
-   phải sửa gate — không lách bằng selector khác.
+   tới), 1 block `table[data-usage-table]` (HYP-454) và `.btn-dark` (HYP-479 —
+   Bootstrap biên dịch nút thành literal `#212529`, không token nào với tới
+   trong nền tối). Thêm selector nữa thì phải sửa gate — không lách bằng
+   selector khác.
    ========================================================================== */
 
 :root {
-  /* ---- surfaces ------------------------------------------------------- */
-  --bs-body-bg: #f6f7f8;            /* canvas */
-  --bs-body-color: #1b1f24;         /* 15.6:1 on canvas */
-  --bs-secondary-color: #55606b;    /*  6.2:1 on canvas (was 2.96:1) */
-  --bs-tertiary-bg: #eef1f4;        /* table head / inset / hovered row */
-  --bs-border-color: #ccd3db;       /* 1px control boundary: 3.1:1 (WCAG 1.4.11) */
+  /* ---- surfaces (HYP-479: dark is the default, no light theme) -------- */
+  --bs-body-bg: #161a20;            /* card / table / input surface */
+  --bs-body-bg-rgb: 22, 26, 32;
+  --bs-body-color: #e6e9ee;         /* 14.4:1 on body-bg, 15.5:1 on canvas */
+  --bs-body-color-rgb: 230, 233, 238;
+  --bs-secondary-color: #9aa4b2;    /*  6.9:1 on body-bg, 7.5:1 on canvas */
+  --bs-secondary-bg: #1b2028;       /* elevated: navbar, modal, inset */
+  --bs-secondary-bg-rgb: 27, 32, 40;
+  --bs-tertiary-color: #8490a1;     /*  5.4:1 on body-bg, 5.8:1 on canvas */
+  --bs-tertiary-color-rgb: 132, 144, 161;
+  --bs-tertiary-bg: #0f1115;        /* page canvas (`bg-body-tertiary`) */
+  --bs-tertiary-bg-rgb: 15, 17, 21;
+  --bs-emphasis-color: #f5f7fa;
+  --bs-emphasis-color-rgb: 245, 247, 250;
+  --bs-border-color: #657186;       /* 1px control boundary: 3.5:1 (WCAG 1.4.11) */
   /* HYP-453: `--bs-border-color-translucent` is the *source* token Bootstrap's
      card / modal / toast / popover frames read; each of those components also
      re-declares its own `--bs-*-border-color` on itself, so a `:root` override
      of `--bs-card-border-color` can never win — the cascade stops at the
      component. Left at Bootstrap's rgba(0, 0, 0, .175) the dialogs and cards
-     carried a darker second hairline beside the tables' #ccd3db. Same reason
+     carried a darker second hairline beside the tables' border. Same reason
      `--bs-modal-border-radius`/`-width` below point at `--bs-border-radius`
      and `--bs-border-width`: dialogs had 8px against every card's 6px, and no
      frame at all (`--bs-modal-border-width` is published on `.modal`, which
@@ -37,33 +48,36 @@
   --bs-border-radius-sm: .25rem;
   --bs-border-radius-lg: .5rem;
 
-  /* ---- action (monochrome on purpose: action is not a state) ---------- */
-  --bs-primary: #1b1f24;
-  --bs-primary-rgb: 27, 31, 36;
-  --bs-link-color-rgb: 37, 55, 122;      /*  8.9:1 on white */
-  --bs-link-hover-color-rgb: 27, 41, 92;
-  --bs-focus-ring-color: rgba(37, 55, 122, .45);
+  /* ---- action --------------------------------------------------------- */
+  --bs-primary: #2f6fdd;            /* white on it 4.7:1; 3.7:1 on body-bg */
+  --bs-primary-rgb: 47, 111, 221;
+  --lr-on-primary: #fff;
+  --lr-primary-hover: #2a64c8;      /* white on it 5.6:1 */
+  --lr-primary-active: #1e4fa6;
+  --bs-link-color-rgb: 110, 168, 254;    /* 7.2:1 on body-bg */
+  --bs-link-hover-color-rgb: 139, 185, 254;
+  --bs-focus-ring-color: rgba(79, 140, 255, .55);
   --bs-focus-ring-width: .2rem;
 
   /* ---- state (the only place colour carries meaning; always + a word) -- */
-  --bs-success-text-emphasis: #14532d;
-  --bs-success-bg-subtle: #e3f2e8;
-  --bs-success-border-subtle: #a9cdb8;
-  --bs-warning-text-emphasis: #6b4700;
-  --bs-warning-bg-subtle: #f7ecd4;
-  --bs-warning-border-subtle: #d9bd85;
-  --bs-danger-text-emphasis: #8c1d1d;
-  --bs-danger-bg-subtle: #f8e6e6;
-  --bs-danger-border-subtle: #dfb0b0;
-  --bs-info-text-emphasis: #1f3a70;
-  --bs-info-bg-subtle: #e6edf8;
-  --bs-info-border-subtle: #b5c6e4;
+  --bs-success-text-emphasis: #75b798;   /* 7.7:1 on success-bg-subtle */
+  --bs-success-bg-subtle: #051b11;
+  --bs-success-border-subtle: #0f5132;
+  --bs-warning-text-emphasis: #ffda6a;   /* 10.8:1 on warning-bg-subtle */
+  --bs-warning-bg-subtle: #332701;
+  --bs-warning-border-subtle: #997404;
+  --bs-danger-text-emphasis: #ea868f;    /* 7.2:1 on danger-bg-subtle */
+  --bs-danger-bg-subtle: #2c0b0e;
+  --bs-danger-border-subtle: #842029;
+  --bs-info-text-emphasis: #6edff6;      /* 10.0:1 on info-bg-subtle */
+  --bs-info-bg-subtle: #032830;
+  --bs-info-border-subtle: #087990;
 
   /* ---- components ----------------------------------------------------- */
   --bs-card-cap-bg: transparent;
   --bs-card-spacer-x: 1.25rem;
   --bs-card-spacer-y: 1rem;
-  --bs-modal-bg: #fff;
+  --bs-modal-bg: #1b2028;
   --bs-modal-border-color: var(--bs-border-color);
   --bs-modal-header-border-color: var(--bs-border-color);
   --bs-modal-footer-border-color: var(--bs-border-color);
@@ -87,12 +101,12 @@
   --bs-modal-header-border-width: var(--bs-border-width);
   --bs-modal-footer-border-width: var(--bs-border-width);
   --bs-table-border-color: var(--bs-border-color);
-  --bs-table-striped-bg: #fbfbfc;
+  --bs-table-striped-bg: #1b2028;
   --bs-progress-height: .5rem;
-  --bs-progress-bar-bg: #1b1f24;
+  --bs-progress-bar-bg: #4f8cff;
   --bs-navbar-padding-y: .5rem;
-  --bs-navbar-color: #3d454e;
-  --bs-navbar-active-color: #1b1f24;
+  --bs-navbar-color: #aeb7c4;
+  --bs-navbar-active-color: #f2f4f7;
   --bs-badge-font-size: .75rem;
 
   /* ---- type (two local faces, no web font: 0 network request) --------- */
@@ -102,15 +116,17 @@
   --bs-body-line-height: 1.45;
   --bs-font-monospace: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono",
     Menlo, Consolas, "Liberation Mono", monospace;
-  --bs-code-color: #43404f;
+  --bs-code-color: #e685b5;
 
   /* ---- ours ------------------------------------------------------------ */
   /* Bootstrap compiles button colours as literals (`.btn-primary` → #0d6efd) and
      re-declares badge/table/progress/navbar vars on the component itself, so the
      `--bs-progress-*`/`--bs-table-striped-bg`/`--bs-navbar-*`/badge tokens
-     below are inert. Actions are monochrome through `btn-dark` markup
-     (docs/ui-v2.md §4). Form-control literals are reached by the three named
-     selectors at the end of this file — HYP-453. */
+     below are inert. Actions use `btn-dark` markup (docs/ui-v2.md §4); since
+     HYP-479 its compiled literal `#212529` is overridden by the named
+     `.btn-dark` block at the end of this file (token-only). Form-control
+     literals are reached by the named selectors at the end of this file —
+     HYP-453. */
   --lr-rule: var(--bs-border-color);
   --lr-mask: "••••";
 }
@@ -173,6 +189,28 @@ dialog.provider-dialog > .modal-dialog {
 .form-check-input:focus {
   border-color: var(--bs-primary);
   box-shadow: 0 0 0 var(--bs-focus-ring-width) var(--bs-focus-ring-color);
+}
+
+
+/* `.btn-dark` (HYP-479, named in the gate) — the action button. Bootstrap
+   compiles `.btn-dark{--bs-btn-bg:#212529}` as literals on the component, so no
+   `:root` token reaches it and the button disappeared into the dark canvas.
+   It reads tokens only: the action colour, its hover/active steps and the
+   on-action text colour; no literal colour, no override flag. */
+.btn-dark {
+  --bs-btn-color: var(--lr-on-primary);
+  --bs-btn-bg: var(--bs-primary);
+  --bs-btn-border-color: var(--bs-primary);
+  --bs-btn-hover-color: var(--lr-on-primary);
+  --bs-btn-hover-bg: var(--lr-primary-hover);
+  --bs-btn-hover-border-color: var(--lr-primary-hover);
+  --bs-btn-focus-shadow-rgb: var(--bs-primary-rgb);
+  --bs-btn-active-color: var(--lr-on-primary);
+  --bs-btn-active-bg: var(--lr-primary-active);
+  --bs-btn-active-border-color: var(--lr-primary-active);
+  --bs-btn-disabled-color: var(--lr-on-primary);
+  --bs-btn-disabled-bg: var(--bs-primary);
+  --bs-btn-disabled-border-color: var(--bs-primary);
 }
 
 /* `table[data-usage-table]` (HYP-454, named in the gate): the `/usage` log table

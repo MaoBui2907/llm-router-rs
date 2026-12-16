@@ -30,7 +30,7 @@ Ba câu hỏi của người vận hành (giữ nguyên từ `docs/ui.md §1`): 
 
 Cái phải sửa lần này không phải màu, mà là **cơ chế**:
 
-1. **Không tự viết CSS nữa.** Toàn bộ hình dạng đến từ dist Bootstrap; ta chỉ đổi token. Đo được: `theme.css` của bản thật chỉ có `:root` + đúng 6 selector ngoại lệ **ghi tên trong `scripts/ci/ui-gate.mjs`** (3 block dialog HYP-444, 3 selector form HYP-453); prototype vẫn 0 selector.
+1. **Không tự viết CSS nữa.** Toàn bộ hình dạng đến từ dist Bootstrap; ta chỉ đổi token. Đo được: `theme.css` của bản thật chỉ có `:root` + đúng 9 selector ngoại lệ **ghi tên trong `scripts/ci/ui-gate.mjs`** (3 block dialog HYP-444, 4 selector form HYP-453, 1 block usage table HYP-454, 1 block `.btn-dark` HYP-479); prototype vẫn 0 selector.
 2. **Không tự chế JS trong markup.** 0 `onclick/onsubmit/onchange`, 0 `style=`. Mọi tương tác là `hx-*` + hết.
 3. **"Bấm nút loạn" phải hết và phải chứng minh được.** Nguyên nhân cũ (đo trên `main` = `e3886b0`): 23 form POST nhưng chỉ 3 dùng `hx-post` → 20 form reload cả trang; 31 chỗ `redirect` sau khi ghi → mất scroll/vị trí; 11 handler inline + 7 `window.confirm()` → chặn JS, mất focus; dialog mở bằng `hx-trigger="load"` → nhấp nháy. v2 bỏ cả bốn.
 
@@ -73,7 +73,29 @@ Không thêm route, không thêm feature, không đổi nhãn tiếng Việt hi�
 
 Token `theme.css` chia 4 nhóm: **surfaces** (nền/chữ/viền), **action** (monochrome — hành động không mang nghĩa trạng thái), **state** (chỉ nơi màu mang nghĩa, luôn kèm chữ), **components + type** (2 font hệ thống, không web font → 0 request).
 
-**Ranh giới của `:root` (HYP-453 — đọc trước khi thêm token).** Bootstrap khai token của **từng component trên chính component đó** (`.card`, `.modal`, `.badge`, `.table`, `.progress`, `.navbar`), nên một dòng `--bs-card-border-color: …` trong `:root` **không bao giờ thắng** — cascade dừng ở component. Muốn đổi thì đổi **token nguồn** mà component đọc (`--bs-border-color-translucent`, `--bs-border-radius`, `--bs-modal-*` — bản thật khai đủ họ `--bs-modal-*` trong `:root` vì `<dialog>` của mình không có `.modal`). Còn lại Bootstrap biên dịch **literal**: `.btn-primary` = `#0d6efd` (nên **hành động chính dùng `btn-dark`**, đúng như prototype, `docs/ui-v2.md §4`) và focus ring / checked của form (`#86b7fe`, `rgba(13,110,253,.25)`, `#0d6efd`) — nhóm sau được CTO mở **4 selector** trong `THEME_CSS_ALLOWED_SELECTORS` (HYP-453: `.form-control:focus`, `.form-select:focus`, `.form-check-input:checked`, `.form-check-input:focus` — cái cuối là focus ring của checkbox/radio, `:checked` không che được), mỗi block chỉ đọc `--bs-primary` / `--bs-focus-ring-*`, 0 literal, 0 `!important`. Bản thật hiện có **6 khối ngoài `:root`** (3 block dialog + 3 block form) / 7 selector đã ghi tên; ngân sách dòng `≤ 185` — **đây là lần nới cuối**, selector thứ năm vẫn là vi phạm gate.
+**Dark mode là mặc định (HYP-479 — không có toggle).** App chỉ có **một theme tối duy nhất**: cả 3 shell (`base.html`, `login.html`, `error.html`) render `<html lang="vi" data-bs-theme="dark">` + `<meta name="color-scheme" content="dark">`; `theme.css` khai báo token tối trong `:root`. Không có nút chuyển sáng/tối, không lưu preference, không sửa `app.js`, không thêm bảng/DB/config. Markup không còn literal nền sáng (`bg-white` → `bg-body-secondary`) và badge thương hiệu dùng `text-bg-primary` để không chìm vào nền tối; thanh tiến độ có chữ ở `/keys` dùng `text-bg-warning` / `text-bg-danger` để chữ đạt tương phản. Token tối (đo trên nền `#161a20` / canvas `#0f1115`):
+
+| Nhóm | Token | Giá trị | Tương phản |
+|---|---|---|---|
+| Surfaces | `--bs-body-bg` / `--bs-body-bg-rgb` | `#161a20` / `22, 26, 32` | nền card/table/form |
+| Surfaces | `--bs-tertiary-bg` / `--bs-tertiary-bg-rgb` | `#0f1115` / `15, 17, 21` | canvas (`bg-body-tertiary`) |
+| Surfaces | `--bs-secondary-bg` / `--bs-secondary-bg-rgb` | `#1b2028` / `27, 32, 40` | navbar, modal, card header |
+| Surfaces | `--bs-body-color` | `#e6e9ee` | 14,4:1 trên body-bg · 15,5:1 trên canvas |
+| Surfaces | `--bs-secondary-color` | `#9aa4b2` | 6,9:1 trên body-bg · 7,5:1 trên canvas |
+| Surfaces | `--bs-tertiary-color` | `#8490a1` | 5,4:1 trên body-bg · 5,8:1 trên canvas |
+| Surfaces | `--bs-border-color` | `#657186` | 3,5:1 / 3,8:1 (WCAG 1.4.11) |
+| Đường viền phụ | `--bs-modal-bg`, `--bs-table-striped-bg` | `#1b2028` | modal / hàng kẻ |
+| Action | `--bs-primary` / `--bs-primary-rgb` | `#2f6fdd` / `47, 111, 221` | chữ trắng 4,7:1; 3,7:1 trên body-bg |
+| Action | `--lr-on-primary` / `--lr-primary-hover` / `--lr-primary-active` | `#fff` / `#2a64c8` / `#1e4fa6` | chỉ dùng trong `.btn-dark` (token, 0 literal) |
+| Link | `--bs-link-color-rgb` / `--bs-link-hover-color-rgb` | `110, 168, 254` / `139, 185, 254` | 7,2:1 / 8,7:1 trên body-bg |
+| Link | `--bs-focus-ring-color` | `rgba(79, 140, 255, .55)` | vòng focus trên nền tối |
+| State | `--bs-success-text-emphasis` / `-bg-subtle` / `-border-subtle` | `#75b798` / `#051b11` / `#0f5132` | 7,7:1 |
+| State | `--bs-warning-text-emphasis` / `-bg-subtle` / `-border-subtle` | `#ffda6a` / `#332701` / `#997404` | 10,8:1 |
+| State | `--bs-danger-text-emphasis` / `-bg-subtle` / `-border-subtle` | `#ea868f` / `#2c0b0e` / `#842029` | 7,2:1 |
+| State | `--bs-info-text-emphasis` / `-bg-subtle` / `-border-subtle` | `#6edff6` / `#032830` / `#087990` | 10,0:1 |
+| Components | `--bs-progress-bar-bg` / `--bs-code-color` / `--bs-navbar-color` / `--bs-navbar-active-color` | `#4f8cff` / `#e685b5` / `#aeb7c4` / `#f2f4f7` | thanh tiến độ, code, navbar |
+
+**Ranh giới của `:root` (HYP-453 — đọc trước khi thêm token).** Bootstrap khai token của **từng component trên chính component đó** (`.card`, `.modal`, `.badge`, `.table`, `.progress`, `.navbar`), nên một dòng `--bs-card-border-color: …` trong `:root` **không bao giờ thắng** — cascade dừng ở component. Muốn đổi thì đổi **token nguồn** mà component đọc (`--bs-border-color-translucent`, `--bs-border-radius`, `--bs-modal-*` — bản thật khai đủ họ `--bs-modal-*` trong `:root` vì `<dialog>` của mình không có `.modal`). Còn lại Bootstrap biên dịch **literal**: `.btn-primary` = `#0d6efd` (nên **hành động chính dùng `btn-dark`**, đúng như prototype, `docs/ui-v2.md §4`) và focus ring / checked của form (`#86b7fe`, `rgba(13,110,253,.25)`, `#0d6efd`) — nhóm sau được CTO mở **4 selector** trong `THEME_CSS_ALLOWED_SELECTORS` (HYP-453: `.form-control:focus`, `.form-select:focus`, `.form-check-input:checked`, `.form-check-input:focus` — cái cuối là focus ring của checkbox/radio, `:checked` không che được), mỗi block chỉ đọc `--bs-primary` / `--bs-focus-ring-*`, 0 literal, 0 `!important`. Bản thật hiện có **8 khối ngoài `:root`** (3 block dialog + 3 block form/4 selector + 1 block usage table + 1 block `.btn-dark` HYP-479) / **9 selector đã ghi tên**; ngân sách dòng `≤ 240` (HYP-479 nới từ 185 cho bộ token tối + `.btn-dark`) — thêm selector ngoài danh sách vẫn là vi phạm gate.
 
 Tương phản đã chọn: chữ `#1b1f24` trên nền `#f6f7f8` = 15,6:1 · chữ phụ `#55606b` = 6,2:1 (bản cũ 2,96:1) · viền control `#ccd3db` = 3,1:1 (WCAG 1.4.11) · link `#25377a` = 8,9:1 · focus ring `rgba(37,55,122,.45)`.
 
@@ -243,7 +265,7 @@ Không có GPL/AGPL. Không đọc/copy code từ `Helicone/ai-gateway` (GPL-3.0
 
 ## 8. Điều Engineer phải giữ ở stage 2–4
 
-1. `theme.css` **không được mọc thêm selector** ngoài danh sách ngoại lệ có tên trong `scripts/ci/ui-gate.mjs` (hiện là 7 selector / 6 khối ngoài `:root`: 3 block dialog, 3 block form). Cần đổi hình dạng ⇒ đổi token hoặc đổi class Bootstrap; cần selector mới ⇒ báo CTO, đừng tự thêm.
+1. `theme.css` **không được mọc thêm selector** ngoài danh sách ngoại lệ có tên trong `scripts/ci/ui-gate.mjs` (hiện là 9 selector / 8 khối ngoài `:root`: 3 block dialog, 3 block form/4 selector, 1 block usage table, 1 block `.btn-dark`). Cần đổi hình dạng ⇒ đổi token hoặc đổi class Bootstrap; cần selector mới ⇒ báo CTO, đừng tự thêm. Theme là **tối mặc định, không toggle** (HYP-479) — đừng thêm lại nhánh sáng/preference.
 2. `scripts/ci/class-rules.mjs` hiện so class trong template với `app.css`. Sang v2 phải đổi đích sang **dist Bootstrap + `theme.css`**: class Bootstrap không có trong `app.css` sẽ làm script báo thiếu. Đây là việc của stage 2, không phải của prototype.
 3. `tests/admin_auth.rs:384` đang assert `app.css` chứa `--accent`. Đổi sang `theme.css` + token mới thì test này phải sửa cùng lúc, không để đỏ.
 4. Bỏ `hx-ext="mock"` khỏi `<body>`, xoá khối `<template data-mock>` và nhánh `defineExtension('mock')`. Giữ nguyên mọi `hx-*`, `data-confirm`, `data-flash-region`, `data-focus-id`.
