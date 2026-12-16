@@ -332,3 +332,193 @@ async fn the_json_log_stream_never_contains_the_prompt() {
         "the log line carries no request body: {line}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-485 — internal wait-time instrumentation (HYP-480a)
+// ---------------------------------------------------------------------------
+
+/// The eight timing fields HYP-485 emits, in the units the brief fixes
+/// (integer microseconds, `tx_busy_retries` is a count).
+const TIMING_FIELDS: [&str; 8] = [
+    "db_acquire_us",
+    "tx_begin_immediate_us",
+    "tx_busy_retries",
+    "quota_reserve_us",
+    "quota_settle_us",
+    "key_select_us",
+    "select_client_key_us",
+    "select_targets_us",
+];
+
+/// Fields that must be strictly positive for a request that really hit the
+/// database. `tx_busy_retries` is excluded: 0 retries is the healthy case.
+const POSITIVE_TIMING_FIELDS: [&str; 7] = [
+    "db_acquire_us",
+    "tx_begin_immediate_us",
+    "quota_reserve_us",
+    "quota_settle_us",
+    "key_select_us",
+    "select_client_key_us",
+    "select_targets_us",
+];
+
+/// Find the JSON log line carrying `event` and return its `fields` object.
+fn fields_of<'a>(stdout: &'a str, event: &str) -> &'a serde_json::Map<String, serde_json::Value> {
+    let line = stdout
+        .lines()
+        .rfind(|line| line.contains(event))
+        .unwrap_or_else(|| panic!("no \"{event}\" line in:\n{stdout}"));
+    let record: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+    // `tracing` puts the event fields in a `fields` object.
+    record["fields"]
+        .as_object()
+        .unwrap_or_else(|| panic!("no fields object in: {line}"))
+        .clone()
+}
+
+/// AC-1: the `proxied request` line carries all eight timing fields, as numbers,
+/// and the DB work was actually measured (not a constant 0/None).
+fn assert_timing_fields(stdout: &str, event: &str, client_key: &str) {
+    let fields = fields_of(stdout, event);
+    for name in TIMING_FIELDS {
+        let value = fields
+            .get(name)
+            .unwrap_or_else(|| panic!("missing timing field `{name}` in {event}: {fields:?}"));
+        assert!(
+            value.is_u64(),
+            "`{name}` must be an integer number of microseconds, got {value}"
+        );
+    }
+    for name in POSITIVE_TIMING_FIELDS {
+        let value = fields[name].as_u64().unwrap();
+        assert!(
+            value > 0,
+            "`{name}` must be measured (> 0) for a real DB-backed request, got {value}"
+        );
+    }
+    assert!(
+        !stdout.contains(client_key),
+        "the client key leaked into the logs"
+    );
+}
+
+#[tokio::test]
+async fn the_request_log_carries_internal_wait_timings() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            serde_json::json!({
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "choices": [{ "index": 0, "message": { "role": "assistant", "content": "pong" } }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20 },
+            })
+            .to_string(),
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = dir.path().join("router.db");
+    let key = seed(&db_path, &format!("{}/v1", server.uri())).await;
+
+    let router = Server::start(&db_path, dir).await;
+
+    let reply = reqwest::Client::new()
+        .post(format!("{}/v1/chat/completions", router.base))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(chat_body())
+        .send()
+        .await
+        .expect("the proxy answers");
+    assert_eq!(reply.status().as_u16(), 200);
+    let _ = reply.text().await;
+
+    // Give the handler time to emit its `proxied request` line before SIGTERM.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
+        .await
+        .expect("reads the database while the router runs");
+    loop {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT request_id FROM usage_log")
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+        if !rows.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    pool.close().await;
+
+    let (code, stdout, stderr) = router.terminate();
+    assert_eq!(code, Some(0), "SIGTERM exits 0");
+    assert_timing_fields(&stdout, "proxied request", &key);
+    assert!(!stderr.contains(&key), "the client key leaked into stderr");
+}
+
+#[tokio::test]
+async fn the_stream_log_carries_internal_wait_timings() {
+    let server = MockServer::start().await;
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],",
+        "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":10,\"total_tokens\":20}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = dir.path().join("router.db");
+    let key = seed(&db_path, &format!("{}/v1", server.uri())).await;
+
+    let router = Server::start(&db_path, dir).await;
+
+    let reply = reqwest::Client::new()
+        .post(format!("{}/v1/chat/completions", router.base))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(
+            serde_json::json!({
+                "model": "ds-flash",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "hello" }],
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("the proxy answers");
+    assert_eq!(reply.status().as_u16(), 200);
+    let body = reply.text().await.expect("reads the SSE body");
+    assert!(body.contains("data: [DONE]"), "verbatim SSE body: {body}");
+
+    // The finaliser logs `proxied stream` and then records the usage row; wait
+    // for the row so the log line is guaranteed to exist before SIGTERM.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
+        .await
+        .expect("reads the database while the router runs");
+    loop {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT request_id FROM usage_log")
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+        if !rows.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    pool.close().await;
+
+    let (code, stdout, stderr) = router.terminate();
+    assert_eq!(code, Some(0), "SIGTERM exits 0 (usage writer drained)");
+    assert_timing_fields(&stdout, "proxied stream", &key);
+    assert!(!stderr.contains(&key), "the client key leaked into stderr");
+}

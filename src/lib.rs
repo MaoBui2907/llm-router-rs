@@ -63,6 +63,7 @@ pub mod ratelimit;
 pub mod routing;
 pub mod settings;
 pub mod state;
+pub mod timing;
 
 pub use config::{Config, ConfigError, MasterKey};
 pub use state::AppState;

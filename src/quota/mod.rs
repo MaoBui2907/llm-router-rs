@@ -190,6 +190,22 @@ pub async fn reserve(
     price_out_micro_per_mtok: Option<i64>,
     now_ms: i64,
 ) -> Result<Reservation, Denied> {
+    // HYP-485: wall time of the whole admission (its `BEGIN IMMEDIATE`, the
+    // statements and the commit), emitted on the request log.
+    crate::timing::timed(
+        crate::timing::Wait::QuotaReserve,
+        reserve_inner(pool, key, max_tokens, price_out_micro_per_mtok, now_ms),
+    )
+    .await
+}
+
+async fn reserve_inner(
+    pool: &SqlitePool,
+    key: &KeyRow,
+    max_tokens: Option<i64>,
+    price_out_micro_per_mtok: Option<i64>,
+    now_ms: i64,
+) -> Result<Reservation, Denied> {
     let period = key.quota_period;
     let (period_start, period_end) = period.bounds(now_ms);
 
@@ -338,6 +354,21 @@ pub async fn release(pool: &SqlitePool, reservation: &Reservation, now_ms: i64) 
 /// `warn_ratio_pct` is the key's own threshold: crossing it stamps `warned_at`
 /// once per period so the dashboard can mark the key without re-deriving usage.
 pub async fn settle(
+    pool: &SqlitePool,
+    reservation: &Reservation,
+    usage: Usage,
+    warn_ratio_pct: i64,
+    now_ms: i64,
+) -> Result<WindowView, sqlx::Error> {
+    // HYP-485: wall time of the settlement, emitted on the request log.
+    crate::timing::timed(
+        crate::timing::Wait::QuotaSettle,
+        settle_inner(pool, reservation, usage, warn_ratio_pct, now_ms),
+    )
+    .await
+}
+
+async fn settle_inner(
     pool: &SqlitePool,
     reservation: &Reservation,
     usage: Usage,
