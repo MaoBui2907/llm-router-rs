@@ -272,6 +272,73 @@ async fn rebuilt_screens_share_one_vocabulary() {
     }
 }
 
+/// HYP-478: every page shell (`base.html`, `login.html`, `error.html`) declares
+/// the real icon set and basic metadata — the old shell shipped a blank
+/// `<link rel="icon" href="data:,">` and no description/OG tags.
+fn assert_site_head(body: &str, page: &str) {
+    assert!(
+        body.contains("<meta name=\"description\" content=\"Bảng điều khiển")
+            || body.contains("<meta name=\"description\" content=\"Đăng nhập")
+            || body.contains("<meta name=\"description\" content=\"Trang lỗi"),
+        "{page}: thiếu meta description có nội dung"
+    );
+    assert!(
+        body.contains("<meta name=\"theme-color\" content=\"#212529\">"),
+        "{page}: thiếu theme-color"
+    );
+    assert!(
+        body.contains("<link rel=\"icon\" href=\"/static/favicon.ico\""),
+        "{page}: thiếu link favicon.ico"
+    );
+    assert!(
+        body.contains("<link rel=\"icon\" href=\"/static/favicon.svg\" type=\"image/svg+xml\">"),
+        "{page}: thiếu link favicon.svg"
+    );
+    assert!(
+        body.contains("<link rel=\"apple-touch-icon\" href=\"/static/apple-touch-icon.png\">"),
+        "{page}: thiếu apple-touch-icon"
+    );
+    assert!(
+        body.contains("<link rel=\"manifest\" href=\"/static/site.webmanifest\">"),
+        "{page}: thiếu manifest"
+    );
+    assert!(
+        body.contains("<meta property=\"og:title\" content=\"")
+            && body.contains("<meta property=\"og:description\" content=\""),
+        "{page}: thiếu Open Graph title/description"
+    );
+    assert!(
+        body.contains("<meta name=\"twitter:card\" content=\"summary\">"),
+        "{page}: thiếu Twitter card"
+    );
+    assert!(
+        !body.contains("href=\"data:,\""),
+        "{page}: vẫn còn favicon rỗng data:,"
+    );
+}
+
+#[tokio::test]
+async fn every_page_shell_declares_icons_and_metadata() {
+    let harness = Harness::start().await;
+
+    let mut anonymous = harness.client();
+    let login = anonymous.get("/login").await;
+    assert_eq!(login.status, 200);
+    assert_site_head(&login.body, "/login");
+    assert!(login.body.contains("<title>Đăng nhập · "));
+
+    let mut admin = harness.admin().await;
+    let dashboard = admin.get("/").await;
+    assert_eq!(dashboard.status, 200);
+    assert_site_head(&dashboard.body, "/");
+    assert!(dashboard.body.contains("property=\"og:site_name\""));
+
+    let error = admin.get("/khong-ton-tai").await;
+    assert_eq!(error.status, 404);
+    assert_site_head(&error.body, "404");
+    assert!(error.body.contains("<title>404 · "));
+}
+
 #[tokio::test]
 async fn error_page_uses_the_same_card() {
     let harness = Harness::start().await;

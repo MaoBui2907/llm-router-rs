@@ -1,0 +1,25 @@
+{
+  "name": "llm-router — bảng điều khiển quản trị",
+  "short_name": "llm-router",
+  "description": "Bảng điều khiển quản trị llm-router: provider, model alias, client key, quota và usage.",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8f9fa",
+  "theme_color": "#212529",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/apple-touch-icon.png",
+      "type": "image/png",
+      "sizes": "180x180",
+      "purpose": "any"
+    }
+  ]
+}
