@@ -60,6 +60,9 @@ pub struct Candidate {
     pub key: UsableKey,
     pub consecutive_use_count: i64,
     pub backoff_level: i64,
+    /// The chosen key has a cooldown, backoff level or failure count to clear
+    /// after it serves a request (HYP-492). Clean keys skip the no-op UPDATE.
+    pub needs_reset: bool,
     /// `api_key_last4` — the only part of the credential that may be logged.
     pub key_hint: String,
 }
@@ -141,6 +144,7 @@ struct PoolRow {
     priority: i64,
     consecutive_use_count: i64,
     backoff_level: i64,
+    consecutive_failures: i64,
     cooldown_until: Option<i64>,
     last_used_at: Option<i64>,
 }
@@ -153,7 +157,7 @@ async fn select_in(
 ) -> Result<Candidate, SelectError> {
     let rows: Vec<PoolRow> = sqlx::query_as(
         "SELECT id, uid, aad_kind, api_key_cipher, api_key_last4, priority, \
-                consecutive_use_count, backoff_level, cooldown_until, last_used_at \
+                consecutive_use_count, backoff_level, consecutive_failures, cooldown_until, last_used_at \
            FROM provider_key \
           WHERE provider_id = ?1 AND enabled = 1 AND archived_at IS NULL \
           ORDER BY priority, id",
@@ -226,6 +230,7 @@ async fn select_in(
         },
         consecutive_use_count: chosen.consecutive_use_count,
         backoff_level: chosen.backoff_level,
+        needs_reset: needs_reset(chosen),
         key_hint: chosen.api_key_last4.clone(),
     })
 }
@@ -333,11 +338,25 @@ pub async fn record_failure(
     Ok(())
 }
 
+/// Whether a key has anything for [`record_success`] to clear.
+///
+/// HYP-492: a clean key (`cooldown_until IS NULL AND backoff_level = 0 AND
+/// consecutive_failures = 0`) would only rewrite its own identical values, so
+/// the happy path skips the UPDATE entirely. This predicate is evaluated on the
+/// row [`select_in`] already read for the round-robin decision — no extra query.
+fn needs_reset(row: &PoolRow) -> bool {
+    row.cooldown_until.is_some() || row.backoff_level != 0 || row.consecutive_failures != 0
+}
+
 /// A key that just served a request is healthy: clear its cooldown, reset the
 /// escalation and the failure count.
 ///
 /// Without this a key that hit one 429 would keep its `backoff_level` forever and
 /// escalate straight to a 300 s cooldown on its next single 429.
+///
+/// HYP-492: when [`Candidate::needs_reset`] is false the key is already clean
+/// and this returns without touching the database. Callers pass the flag the
+/// selection computed, not a fresh read.
 ///
 /// It deliberately **leaves `consecutive_use_count` alone**. That counter is the
 /// round-robin cursor and [`select_in`] is its only writer: it stamps the key it
@@ -345,7 +364,15 @@ pub async fn record_failure(
 /// well would cap it at 1 forever, and `choose_round_robin` would then keep the
 /// same key for every request whenever `key_sticky_limit >= 2` — which is the
 /// **default** of 3 (`migrations/0003_provider_keys.sql`).
-pub async fn record_success(state: &AppState, key_id: i64, now_ms: i64) -> Result<(), sqlx::Error> {
+pub async fn record_success(
+    state: &AppState,
+    key_id: i64,
+    needs_reset: bool,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    if !needs_reset {
+        return Ok(());
+    }
     sqlx::query(
         "UPDATE provider_key \
             SET cooldown_until = NULL, backoff_level = 0, consecutive_failures = 0, \
@@ -385,6 +412,7 @@ mod tests {
             priority: id * 10,
             consecutive_use_count: consecutive,
             backoff_level: 0,
+            consecutive_failures: 0,
             cooldown_until: None,
             last_used_at,
         }
@@ -531,6 +559,26 @@ mod tests {
         assert!(!is_ready(&row, 999));
         assert!(is_ready(&row, 1_000), "cooldown expiry is inclusive");
         assert!(is_ready(&row, 1_001));
+    }
+
+    #[test]
+    fn a_clean_key_needs_no_success_reset() {
+        let mut clean = row(1, None, 0);
+        assert!(!needs_reset(&clean), "cooldown/backoff/failures all clean");
+
+        clean.cooldown_until = Some(1_000);
+        assert!(
+            needs_reset(&clean),
+            "an expired cooldown still needs clearing"
+        );
+        clean.cooldown_until = None;
+
+        clean.backoff_level = 1;
+        assert!(needs_reset(&clean), "backoff escalation needs resetting");
+        clean.backoff_level = 0;
+
+        clean.consecutive_failures = 1;
+        assert!(needs_reset(&clean), "a failure count needs clearing");
     }
 
     #[test]

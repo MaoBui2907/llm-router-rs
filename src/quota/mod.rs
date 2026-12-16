@@ -14,7 +14,7 @@
 //!    the reservation is what stops twenty concurrent requests from all fitting
 //!    into one remaining slot.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::client_key::KeyRow;
 use crate::cost;
@@ -326,11 +326,29 @@ async fn reserve_in(
 
 /// Give back a reservation without charging it (the request failed before it
 /// could produce usage). `pending` never goes negative.
-pub async fn release(pool: &SqlitePool, reservation: &Reservation, now_ms: i64) {
+///
+/// HYP-492: the `UPDATE` is a [`crate::proxy::usage::Writer`] command the caller
+/// awaits; queue full / writer gone falls back to an inline transaction so a
+/// failed request never leaks `pending_micro_usd`.
+pub async fn release(writer: &crate::proxy::usage::Writer, reservation: &Reservation, now_ms: i64) {
     if reservation.est_micro_usd == 0 {
         return;
     }
-    if let Err(error) = sqlx::query(
+    if let Err(error) = writer.release(reservation, now_ms).await {
+        tracing::error!(error = %error, "cannot release a quota reservation");
+    }
+}
+
+/// The `quota_window` half of a release, run inside the caller's transaction.
+pub(crate) async fn apply_release(
+    conn: &mut SqliteConnection,
+    reservation: &Reservation,
+    now_ms: i64,
+) -> Result<(), sqlx::Error> {
+    if reservation.est_micro_usd == 0 {
+        return Ok(());
+    }
+    sqlx::query(
         "UPDATE quota_window
             SET pending_micro_usd = MAX(pending_micro_usd - ?, 0), updated_at = ?
           WHERE client_key_id = ? AND period_kind = ? AND period_start = ?",
@@ -340,36 +358,54 @@ pub async fn release(pool: &SqlitePool, reservation: &Reservation, now_ms: i64) 
     .bind(reservation.client_key_id)
     .bind(reservation.period.as_str())
     .bind(reservation.period_start)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(error = %error, "cannot release a quota reservation");
-    }
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Charge `usage` to the window and drop the pending reservation
-/// (`docs/schema.md §7.3`, the same statements the usage writer runs inside its
-/// batch transaction).
+/// (`docs/schema.md §7.3`).
 ///
-/// `warn_ratio_pct` is the key's own threshold: crossing it stamps `warned_at`
-/// once per period so the dashboard can mark the key without re-deriving usage.
+/// The charge, `client_key.last_used_at` and the once-per-period `warned_at`
+/// stamp travel as one [`crate::proxy::usage::Writer`] command and commit in the
+/// same batch transaction as `INSERT usage_log`; the returned [`WindowView`] is
+/// read inside that transaction *after* the UPDATE and delivered only after the
+/// commit, so `x-quota-used-micro-usd` / `x-quota-warning` still describe this
+/// request exactly. HYP-492 removed the per-statement autocommit path; a full
+/// queue / dead writer falls back to an inline transaction.
 pub async fn settle(
-    pool: &SqlitePool,
+    writer: &crate::proxy::usage::Writer,
     reservation: &Reservation,
     usage: Usage,
     warn_ratio_pct: i64,
     now_ms: i64,
 ) -> Result<WindowView, sqlx::Error> {
-    // HYP-485: wall time of the settlement, emitted on the request log.
+    // HYP-485: wall time of the settlement, emitted on the request log. The
+    // wrapper surrounds the whole call, including waiting for the writer's ack.
     crate::timing::timed(
         crate::timing::Wait::QuotaSettle,
-        settle_inner(pool, reservation, usage, warn_ratio_pct, now_ms),
+        settle_inner(writer, reservation, usage, warn_ratio_pct, now_ms),
     )
     .await
 }
 
 async fn settle_inner(
-    pool: &SqlitePool,
+    writer: &crate::proxy::usage::Writer,
+    reservation: &Reservation,
+    usage: Usage,
+    warn_ratio_pct: i64,
+    now_ms: i64,
+) -> Result<WindowView, sqlx::Error> {
+    writer
+        .settle(reservation, usage, warn_ratio_pct, now_ms)
+        .await
+}
+
+/// The `quota_window` / `client_key` / `warned_at` half of a settle, run inside
+/// the usage writer's batch transaction. Returns the window as seen after this
+/// request's UPDATE.
+pub(crate) async fn apply_settle(
+    conn: &mut SqliteConnection,
     reservation: &Reservation,
     usage: Usage,
     warn_ratio_pct: i64,
@@ -391,19 +427,19 @@ async fn settle_inner(
     .bind(reservation.client_key_id)
     .bind(reservation.period.as_str())
     .bind(reservation.period_start)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if usage.requests_key_touched {
         sqlx::query("UPDATE client_key SET last_used_at = ? WHERE id = ?")
             .bind(now_ms)
             .bind(reservation.client_key_id)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
 
-    let view = load_window(
-        pool,
+    let view = load_window_in(
+        &mut *conn,
         reservation.client_key_id,
         reservation.period,
         reservation.period_start,
@@ -414,7 +450,7 @@ async fn settle_inner(
     if let Some(limit) = reservation.limit_micro_usd {
         if view.is_warning(Some(limit), warn_ratio_pct) {
             // Written exactly once per period; a second crossing is a no-op.
-            let _ = sqlx::query(
+            if let Err(error) = sqlx::query(
                 "UPDATE quota_window SET warned_at = ?
                   WHERE client_key_id = ? AND period_kind = ? AND period_start = ?
                     AND warned_at IS NULL",
@@ -423,8 +459,11 @@ async fn settle_inner(
             .bind(reservation.client_key_id)
             .bind(reservation.period.as_str())
             .bind(reservation.period_start)
-            .execute(pool)
-            .await;
+            .execute(&mut *conn)
+            .await
+            {
+                tracing::warn!(error = %error, "cannot stamp quota_window.warned_at");
+            }
         }
     }
     Ok(view)
@@ -456,6 +495,34 @@ async fn load_window(
     .bind(period.as_str())
     .bind(period_start)
     .fetch_optional(pool)
+    .await?;
+    Ok(
+        row.map(|(period_end, used, pending, tokens, requests)| WindowView {
+            period_start,
+            period_end,
+            used_micro_usd: used,
+            pending_micro_usd: pending,
+            used_tokens: tokens,
+            used_requests: requests,
+        }),
+    )
+}
+
+async fn load_window_in(
+    conn: &mut SqliteConnection,
+    client_key_id: i64,
+    period: Period,
+    period_start: i64,
+) -> Result<Option<WindowView>, sqlx::Error> {
+    let row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT period_end, used_micro_usd, pending_micro_usd, used_tokens, used_requests
+           FROM quota_window
+          WHERE client_key_id = ? AND period_kind = ? AND period_start = ?",
+    )
+    .bind(client_key_id)
+    .bind(period.as_str())
+    .bind(period_start)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(
         row.map(|(period_end, used, pending, tokens, requests)| WindowView {

@@ -394,7 +394,8 @@ impl Run<'_> {
                                 .unwrap_or(false)
                         {
                             if let Some(candidate) = &candidate {
-                                self.record_key_success(candidate.key.id).await;
+                                self.record_key_success(candidate.key.id, candidate.needs_reset)
+                                    .await;
                             }
                             return Outcome::Won(Box::new(Won {
                                 target,
@@ -424,7 +425,8 @@ impl Run<'_> {
 
                         if status.is_success() || status.is_redirection() {
                             if let Some(candidate) = &candidate {
-                                self.record_key_success(candidate.key.id).await;
+                                self.record_key_success(candidate.key.id, candidate.needs_reset)
+                                    .await;
                             }
                             return Outcome::Won(Box::new(Won {
                                 target,
@@ -613,9 +615,12 @@ impl Run<'_> {
         }
     }
 
-    async fn record_key_success(&self, key_id: i64) {
+    async fn record_key_success(&self, key_id: i64, needs_reset: bool) {
+        if !needs_reset {
+            return;
+        }
         let now = self.state.now();
-        if let Err(error) = keys::record_success(self.state, key_id, now).await {
+        if let Err(error) = keys::record_success(self.state, key_id, true, now).await {
             tracing::error!(key_id, error = %error, "cannot clear the key cooldown");
         }
     }

@@ -395,20 +395,29 @@ Dashboard hiển thị badge **"thiếu usage"** + đếm `requests_missing_usag
 
 ### 7.3 Batching
 
-`usage::Writer` nhận `UsageRecord` qua `tokio::sync::mpsc` (capacity 4096, `try_send`; đầy → ghi thẳng đồng bộ để không mất log). Writer chạy tối đa `ROUTER_USAGE_FLUSH_MS` (250 ms) hoặc 200 record:
+`usage::Writer` nhận `UsageRecord` và lệnh quota (`settle`/`release`) qua `tokio::sync::mpsc` (capacity 4096, `try_send`; đầy hoặc writer chết → ghi thẳng đồng bộ để không mất log/quota). Writer chạy tối đa `ROUTER_USAGE_FLUSH_MS` (250 ms) hoặc 200 record; batch có lệnh chờ ack (settle/release/flush/shutdown) được ghi **ngay lập tức**:
 ```text
 BEGIN IMMEDIATE;
-  INSERT INTO usage_log (...) VALUES (...);   -- batch
-  INSERT INTO quota_window (...) VALUES (...) ON CONFLICT DO NOTHING;
+  INSERT INTO usage_log (...) VALUES (...);   -- batch records
+  -- lệnh quota trong cùng batch, theo thứ tự tới:
   UPDATE quota_window SET used_micro_usd = used_micro_usd + ?, pending_micro_usd = MAX(pending_micro_usd - ?, 0),
                           used_tokens = used_tokens + ?, used_requests = used_requests + 1, updated_at = ?
    WHERE client_key_id = ? AND period_kind = ? AND period_start = ?;
+  UPDATE client_key SET last_used_at = ? WHERE id = ?;
+  UPDATE quota_window SET warned_at = ? WHERE ... AND warned_at IS NULL;
+  -- release: UPDATE quota_window SET pending_micro_usd = MAX(pending_micro_usd - ?, 0), updated_at = ? WHERE ...;
 COMMIT;
 ```
+`quota::reserve` (admission, guard 429) vẫn là `BEGIN IMMEDIATE` **đồng bộ** trước khi gọi upstream và tạo `quota_window` lazily (`ON CONFLICT DO NOTHING`); row `quota_window` vì vậy luôn tồn tại trước khi settle/release vào batch.
 - `pending_micro_usd` giảm bằng đúng `est_cost` đã giữ lúc admission; dùng `MAX(..., 0)` để không âm khi ước lượng lệch.
 - Nếu crash giữa chừng: `pending` chỉ phình ra, **không** chặn oan quá 1 chu kỳ; job khởi động reconcile `pending = Σ est của request còn sống` (đơn giản: reset `pending = 0` khi boot vì request cũ đã chết).
 
-> **Triển khai thực tế (T4, HYP-308) — cần CTO xác nhận.** Batch của `proxy::usage::Writer` chỉ chứa `INSERT INTO usage_log`; `UPDATE quota_window` chạy **đồng bộ** trong `quota::settle` ngay sau khi upstream trả lời, trước khi ghi response. Lý do: response mang `x-quota-used-micro-usd` / `x-quota-warning` và phải phản ánh chi phí của *chính* request này, còn guard 429 của request kế tiếp đọc `used_micro_usd` — hoãn sang batch 250 ms sẽ khiến header báo số cũ và mở cửa sổ vượt hạn mức. Lặp lại `UPDATE` trong batch sẽ tính tiền hai lần. Phần được batch hoá là phần thực sự tăng theo tải: `usage_log` (4 index, 1 hàng/request); `quota_window` chỉ là 1 hàng nhỏ/key/kỳ. Nếu CTO muốn giữ đúng nguyên văn §7.3 thì phải đổi contract header `x-quota-*` sang "số liệu của request trước" và nới AC-7 của T3 (HYP-307).
+> **Triển khai thực tế (HYP-492, thay note T4/HYP-308).** `quota::settle`, `quota::release`, `client_key.last_used_at` và `quota_window.warned_at` đi qua đúng hàng đợi của `proxy::usage::Writer` và commit trong **cùng** transaction `BEGIN IMMEDIATE` với `INSERT INTO usage_log` (§7.3 ở trên). Mỗi lệnh settle/release mang một `oneshot` ack; `WindowView` được đọc trong transaction sau UPDATE và chỉ gửi trả **sau khi COMMIT**, nên:
+> - Non-stream: handler enqueue `INSERT usage_log` trước rồi `settle`, và **chờ ack sau commit** mới dựng header `x-quota-used-micro-usd` / `x-quota-warning` — header vẫn phản ánh đúng chi phí của chính request này; request kế tiếp đọc `used_micro_usd` đã commit nên guard 429 không lọt.
+> - Stream: finaliser (task tách rời) ghi row rồi `settle` và cũng chờ ack; client ngắt giữa stream vẫn được charge.
+> - Batch có settle/release **không chờ timer 250 ms** — writer flush ngay.
+> - `quota::reserve` (admission/429) và `routing::keys::select` (con trỏ round-robin) vẫn đồng bộ trong `BEGIN IMMEDIATE`; `keys::record_success` bỏ hẳn UPDATE no-op khi key đã sạch (`cooldown_until IS NULL AND backoff_level = 0 AND consecutive_failures = 0`).
+> - Hàng đợi đầy hoặc writer chết → settle/release/record chạy inline trong transaction riêng; nếu ack bị rơi, settle/release thử lại inline một lần.
 
 ### 7.4 Cost/allowance do upstream báo (`0007`, HYP-464)
 
@@ -428,7 +437,7 @@ Bốn cột `upstream_*` là **bản ghi lời khai của upstream**, không ph�
 - **Rollback:** `ALTER TABLE ADD COLUMN` thuần metadata, không dòng nào bị ghi đè → chạy lại binary cũ là
   đường lùi, nên `0007` **không** nằm trong `SNAPSHOT_MIGRATIONS` (cùng lý do `0006`).
 
-> **Triển khai thực tế (T5, HYP-309) — cần CTO xác nhận.** Request `stream: true` không thể settle lúc trả header: chi phí chỉ biết khi event cuối tới. Vì vậy đường stream chạy: admission giữ reservation như thường → response header `x-quota-used-micro-usd` / `x-quota-warning` phản ánh cửa sổ **trước** request này (đúng phương án "số liệu của request trước" mà note T4 nêu) → khi stream kết thúc (hoặc client đóng, hoặc upstream lỗi) một task `finalize` **tách rời** gọi `quota::settle` + ghi `usage_log` (`stream=1`, `ttft_ms`). Hệ quả cần biết: (a) `quota_window.used_micro_usd` chỉ nhích sau khi stream đóng, nên hai stream song song cùng key có thể cùng lọt qua guard 429 nếu tổng vượt hạn mức — chấp nhận ở MVP vì `pending_micro_usd` vẫn giữ chỗ và chặn request **mới**; (b) `stream=1` nghĩa là **client yêu cầu stream**, kể cả khi upstream trả JSON lỗi (khi đó `usage_source='missing'`); (c) lỗi transport giữa stream → `outcome='upstream_error'`, client nhận kết nối bị cắt chứ không phải body kết thúc sạch.
+> **Triển khai thực tế (T5, HYP-309) — cần CTO xác nhận.** Request `stream: true` không thể settle lúc trả header: chi phí chỉ biết khi event cuối tới. Vì vậy đường stream chạy: admission giữ reservation như thường → response header `x-quota-used-micro-usd` / `x-quota-warning` phản ánh cửa sổ **trước** request này (số liệu cửa sổ trước request này (header stream không thể biết chi phí cuối)) → khi stream kết thúc (hoặc client đóng, hoặc upstream lỗi) một task `finalize` **tách rời** gọi `quota::settle` + ghi `usage_log` (`stream=1`, `ttft_ms`). Hệ quả cần biết: (a) `quota_window.used_micro_usd` chỉ nhích sau khi stream đóng, nên hai stream song song cùng key có thể cùng lọt qua guard 429 nếu tổng vượt hạn mức — chấp nhận ở MVP vì `pending_micro_usd` vẫn giữ chỗ và chặn request **mới**; (b) `stream=1` nghĩa là **client yêu cầu stream**, kể cả khi upstream trả JSON lỗi (khi đó `usage_source='missing'`); (c) lỗi transport giữa stream → `outcome='upstream_error'`, client nhận kết nối bị cắt chứ không phải body kết thúc sạch.
 
 ## 8. `setting`
 
