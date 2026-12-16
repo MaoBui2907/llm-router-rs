@@ -392,8 +392,43 @@ async fn static_assets_are_served_from_the_binary() {
     assert_eq!(htmx.status, 200);
     assert!(htmx.body.contains("htmx"));
 
+    // HYP-478: icon set + web manifest are embedded and served with the right
+    // content type; the root `/favicon.ico` is the same bytes as the static one.
+    let ico = browser.get("/static/favicon.ico").await;
+    assert_eq!(ico.status, 200);
+    assert_eq!(ico.header("content-type"), Some("image/x-icon"));
+    assert!(!ico.body.is_empty());
+
+    let root_ico = browser.get("/favicon.ico").await;
+    assert_eq!(root_ico.status, 200);
+    assert_eq!(root_ico.header("content-type"), Some("image/x-icon"));
+    assert_eq!(root_ico.body, ico.body);
+
+    let svg = browser.get("/static/favicon.svg").await;
+    assert_eq!(svg.status, 200);
+    assert_eq!(svg.header("content-type"), Some("image/svg+xml"));
+    assert!(svg.body.contains("<svg") && svg.body.contains("#1b1f24"));
+
+    let touch = browser.get("/static/apple-touch-icon.png").await;
+    assert_eq!(touch.status, 200);
+    assert_eq!(touch.header("content-type"), Some("image/png"));
+    assert!(touch.body.contains("PNG") && touch.body.contains("IHDR"));
+
+    let manifest = browser.get("/static/site.webmanifest").await;
+    assert_eq!(manifest.status, 200);
+    assert_eq!(
+        manifest.header("content-type"),
+        Some("application/manifest+json")
+    );
+    assert!(manifest.body.contains("\"icons\"") && manifest.body.contains("\"theme_color\""));
+
     // No path traversal surface: only the known names exist.
-    for path in ["/static/../Cargo.toml", "/static/base.html", "/static/nope"] {
+    for path in [
+        "/static/../Cargo.toml",
+        "/static/base.html",
+        "/static/nope",
+        "/static/favicon.png",
+    ] {
         let reply = browser.get(path).await;
         assert_eq!(reply.status, 404, "{path}");
     }

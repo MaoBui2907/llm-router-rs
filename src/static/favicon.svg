@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="llm-router">
+  <rect width="64" height="64" rx="14" fill="#1b1f24"/>
+  <g fill="#ffffff">
+    <circle cx="17" cy="32" r="6.8"/>
+    <circle cx="46" cy="19" r="5.6"/>
+    <circle cx="46" cy="45" r="5.6"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="5.2" stroke-linecap="round">
+    <path d="M17 32 46 19"/>
+    <path d="M17 32 46 45"/>
+  </g>
+</svg>

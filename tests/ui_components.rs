@@ -68,6 +68,29 @@ fn assert_component_library(body: &str, page: &str) {
     assert!(!body.contains("style=\""), "{page}: còn inline style");
 }
 
+/// HYP-478: every page shell declares the shared icon set and basic site
+/// metadata inside `<head>`, and never falls back to the empty `data:,` icon.
+fn assert_site_metadata(body: &str, page: &str) {
+    let head = body.split("</head>").next().unwrap_or("");
+    assert!(!head.is_empty(), "{page}: thiếu <head>");
+    for needle in [
+        "<link rel=\"icon\" href=\"/static/favicon.ico\" sizes=\"any\">",
+        "<link rel=\"icon\" href=\"/static/favicon.svg\" type=\"image/svg+xml\">",
+        "<link rel=\"apple-touch-icon\" href=\"/static/apple-touch-icon.png\">",
+        "<link rel=\"manifest\" href=\"/static/site.webmanifest\">",
+        "<meta name=\"description\" content=\"",
+        "<meta name=\"theme-color\" content=\"#1b1f24\">",
+        "<meta property=\"og:title\" content=\"",
+        "<meta name=\"twitter:card\" content=\"summary\">",
+    ] {
+        assert!(head.contains(needle), "{page}: <head> thiếu {needle}");
+    }
+    assert!(
+        !head.contains("href=\"data:,\""),
+        "{page}: còn favicon rỗng data:,"
+    );
+}
+
 /// Read the flash copy out of the `HX-Trigger` JSON.
 ///
 /// The header is ASCII-only (`json_escape` writes `\uXXXX` for every non-ASCII
@@ -287,6 +310,28 @@ async fn error_page_uses_the_same_card() {
     let api = admin.get("/v1/khong-co").await;
     assert_eq!(api.status, 404);
     assert!(!api.body.contains("<!DOCTYPE html>"));
+}
+
+#[tokio::test]
+async fn every_shell_declares_icons_and_site_metadata() {
+    let harness = Harness::start().await;
+
+    // Unauthenticated shell: login.
+    let mut browser = harness.client();
+    let login = browser.get("/login").await;
+    assert_eq!(login.status, 200);
+    assert_site_metadata(&login.body, "login");
+
+    // Authenticated shell: every page extends base.html.
+    let mut admin = harness.admin().await;
+    let dashboard = admin.get("/").await;
+    assert_eq!(dashboard.status, 200);
+    assert_site_metadata(&dashboard.body, "dashboard");
+
+    // Error shell: rendered on unknown admin URLs.
+    let error = admin.get("/khong-ton-tai").await;
+    assert_eq!(error.status, 404);
+    assert_site_metadata(&error.body, "error");
 }
 
 #[tokio::test]

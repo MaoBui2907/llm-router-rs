@@ -411,6 +411,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     Router::new()
         .route("/login", get(login_page).post(login))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/static/{*path}", get(static_file))
         .merge(protected)
         // A mistyped admin URL is still an operator looking at the dashboard, so
@@ -755,6 +756,22 @@ async fn static_file(Path(path): Path<String>) -> Response {
             include_str!("../static/vendor/bootstrap.bundle.min.js").as_bytes(),
             "application/javascript; charset=utf-8",
         ),
+        "favicon.ico" => (
+            include_bytes!("../static/favicon.ico").as_slice(),
+            "image/x-icon",
+        ),
+        "favicon.svg" => (
+            include_str!("../static/favicon.svg").as_bytes(),
+            "image/svg+xml",
+        ),
+        "apple-touch-icon.png" => (
+            include_bytes!("../static/apple-touch-icon.png").as_slice(),
+            "image/png",
+        ),
+        "site.webmanifest" => (
+            include_str!("../static/site.webmanifest").as_bytes(),
+            "application/manifest+json",
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (
@@ -766,6 +783,12 @@ async fn static_file(Path(path): Path<String>) -> Response {
         body.to_vec(),
     )
         .into_response()
+}
+
+/// `GET /favicon.ico` — browsers ask for the root path by default even when the
+/// document declares `<link rel="icon">`. Same embedded bytes as `/static/favicon.ico`.
+async fn favicon_ico() -> Response {
+    static_file(Path("favicon.ico".to_string())).await
 }
 
 /// A valid argon2id PHC string with the spec parameters, used to spend the same
