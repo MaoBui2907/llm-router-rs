@@ -1195,25 +1195,20 @@ USAGE
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌ .table-scroll  role=region aria-label  tabindex=0  max-height 70vh ────────┐
-│ THỜI ĐIỂM        KEY    ALIAS     MODEL UPSTREAM     PROMPT  COMPL  CACHED │
-│                                                       token   token  token  │
-│ CHI PHÍ  KẾT QUẢ            LATENCY  TTFT                                  │
+│ THỜI ĐIỂM   KEY    ALIAS     PROVIDER  MODEL UPSTREAM   KẾT QUẢ   LATENCY  TTFT │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ 03/12 13:58      laptop ds-flash  deepseek-chat SSE   1 245   318   1 024  │
-│ $0,000502  200 ok            1 412 ms  296 ms                             │
-│ 03/12 13:52 ⚠    laptop ds-flash  deepseek-chat       —       —     —      │
-│ —          502 upstream_error 30 001 ms  —            ← .row-error        │
-│ 03/12 13:39      laptop ds-flash  deepseek-chat SSE   —       —     —      │
-│ —          200 ok · thiếu usage  2 208 ms  711 ms                         │
+│ 03/12 13:58 laptop ds-flash  deepseek  deepseek-chat SSE  200 ok     1 412 ms 296 ms │
+│ 03/12 13:52 laptop ds-flash  deepseek  deepseek-chat      502 upstream_error 30 001 ms — │
+│ 03/12 13:39 laptop ds-flash  deepseek  deepseek-chat SSE  200 ok · thiếu usage 2 208 ms 711 ms │
 └───────────────────────────────────────────────────────────────────────────┘
 trang 1 · 100 dòng/trang      [ Về đầu ]  [ Trang tiếp → ]
 ```
 
-- **11 cột**: gộp `Status` + `Outcome` thành `KẾT QUẢ` (mã HTTP + badge). Đây là cặp luôn đọc cùng nhau.
-- `th` có dòng phụ `.th-unit` (`token`) — thay vì nhồi `(token)` vào nhãn.
-- `CHI PHÍ` canh phải, mono, 6 chữ số thập phân (test assert `1.234567`, `3.000000`).
+- **8 cột (HYP-491)**: đúng thứ tự `Thời điểm · Key · Alias · Provider · Model upstream · Kết quả · Latency · TTFT`. `Provider` lấy từ `UsageRowView.provider` (đã có sẵn trong query list, không thêm query), in `—` khi trống. Hàng sentinel/kết thúc dùng `colspan="8"`.
+- `Kết quả` gộp `Status` + `Outcome` thành một ô (mã HTTP + badge). Đây là cặp luôn đọc cùng nhau.
+- Token (Prompt/Completion/Cached), chi phí nội bộ, upstream cost + list price, hạn mức request này, Request ID, số lần thử và bảng retry **không ở bảng** — chỉ hiện trong dialog chi tiết (`usage/detail.html`, `GET /usage/{request_id}/dialog`).
 - `.row-error`: viền trái 3px `--danger` + nền `--danger-tint` rất nhạt (không tô đỏ chữ).
-- Hàng `ok` im lặng; chỉ 2 badge có nghĩa: `ok`, `thiếu usage` (warn), `upstream_error` (danger). Badge `ok` **vẫn phải render** (test `>ok<`).
+- Hàng `ok` im lặng; chỉ 2 badge có nghĩa: `ok`, `thiếu usage` (warn), `upstream_error` (danger). Badge `ok` **vẫn phải render** (test `>ok<`). Badge `SSE` giữ cạnh Model.
 - `data-request-id` giữ trên `<tr>` (test).
 - Latency/TTFT: render `1 412 ms` (thin space), `900 ms` khi đúng 900 — test assert `"900 ms"`.
 - Head sticky: `thead th { position: sticky; top: 0 }` trong `.table-scroll` (đã kiểm: dính đúng ở `scrollTop` bất kỳ).

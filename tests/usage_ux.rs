@@ -79,6 +79,64 @@ fn count(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
 }
 
+/// Visible text of an HTML fragment: tags dropped, whitespace collapsed.
+fn visible_text(fragment: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in fragment.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The `<th>` labels of the page table, in document order.
+fn header_labels(html: &str) -> Vec<String> {
+    let start = html.find("<thead>").expect("a thead");
+    let end = html.find("</thead>").expect("a closing thead");
+    let mut rest = &html[start..end];
+    let mut labels = Vec::new();
+    while let Some(index) = rest.find("<th") {
+        rest = &rest[index..];
+        let open_end = rest.find('>').expect("th opens") + 1;
+        let close = rest.find("</th>").expect("th closes");
+        labels.push(visible_text(&rest[open_end..close]));
+        rest = &rest[close + 5..];
+    }
+    labels
+}
+
+/// The `<td>` texts of every data row (`<tr data-request-id=...>`), in order.
+/// The sentinel row has no `data-request-id`, so it is not counted here.
+fn data_row_cells(html: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut rest = html;
+    while let Some(index) = rest.find("<tr data-request-id=") {
+        rest = &rest[index..];
+        let end = rest.find("</tr>").expect("row closes") + 5;
+        let block = &rest[..end];
+        let mut cells = Vec::new();
+        let mut cell_rest = block;
+        while let Some(td) = cell_rest.find("<td") {
+            cell_rest = &cell_rest[td..];
+            let open_end = cell_rest.find('>').expect("td opens") + 1;
+            let close = cell_rest.find("</td>").expect("td closes");
+            cells.push(visible_text(&cell_rest[open_end..close]));
+            cell_rest = &cell_rest[close + 5..];
+        }
+        rows.push(cells);
+        rest = &rest[end..];
+    }
+    rows
+}
+
 /// The `href` of the sentinel row's no-JS fallback link, if there is one.
 fn sentinel_href(html: &str) -> Option<String> {
     let start = html.find("tải thêm")?;
@@ -279,7 +337,7 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
     // The count lives inside the sentinel's `<td>`, which is what makes it legal.
     let sentinel_cell = fragment
         .body
-        .split("<td colspan=\"13\"")
+        .split("<td colspan=\"8\"")
         .nth(1)
         .expect("a sentinel cell");
     assert!(
@@ -361,6 +419,104 @@ async fn last_page_cursor(browser: &mut Browser) -> String {
             .expect("a page that is not the last one offers another");
     }
     panic!("pagination must reach the last page");
+}
+
+// ---------------------------------------------------------------------------
+// HYP-491 — the table keeps only the 8 requested columns; the rest live in the
+// row dialog
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_usage_table_has_exactly_the_eight_requested_columns_and_hides_the_rest() {
+    let (_harness, mut browser, _key_id) = seeded(3).await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        header_labels(&page.body),
+        vec![
+            "Thời điểm",
+            "Key",
+            "Alias",
+            "Provider",
+            "Model upstream",
+            "Kết quả",
+            "Latency",
+            "TTFT",
+        ],
+        "the table header must be exactly the 8 requested columns, in order: {}",
+        page.body
+    );
+
+    let rows = data_row_cells(&page.body);
+    assert_eq!(rows.len(), 3, "one row per request: {}", page.body);
+    for cells in &rows {
+        assert_eq!(
+            cells.len(),
+            8,
+            "every data row has one cell per header column: {cells:?}"
+        );
+        assert_eq!(cells[1], "key-ux");
+        assert_eq!(cells[2], "ds-flash");
+        assert_eq!(cells[3], "deepseek", "provider is now a table column");
+        assert!(
+            cells[4].starts_with("deepseek-chat") && cells[4].contains("SSE"),
+            "model cell keeps the SSE badge: {cells:?}"
+        );
+        assert!(
+            cells[5].contains("200") && cells[5].contains("ok"),
+            "status cell keeps HTTP code + outcome badge: {cells:?}"
+        );
+        assert_eq!(cells[6], "900 ms");
+        assert_eq!(cells[7], "120 ms");
+    }
+
+    // Sentinel / end-of-list rows span all 8 columns, not 13.
+    assert!(
+        page.body.contains(r#"<td colspan="8""#),
+        "the sentinel spans the 8 columns: {}",
+        page.body
+    );
+    assert!(
+        !page.body.contains(r#"colspan="13""#),
+        "no row still spans the old 13 columns: {}",
+        page.body
+    );
+
+    // Token counts, costs and allowance are no longer in the table body.
+    let tbody_start = page.body.find("<tbody>").expect("tbody");
+    let tbody_end = page.body.find("</tbody>").expect("/tbody");
+    let tbody = &page.body[tbody_start..tbody_end];
+    for gone in [
+        "1\u{202f}000", // prompt tokens
+        "1.234567",     // internal cost
+        "Hạn mức",      // allowance column
+        "Prompt",
+        "Cached",
+    ] {
+        assert!(
+            !tbody.contains(gone),
+            "the table body must not show {gone}: {tbody}"
+        );
+    }
+
+    // ...but the dialog for the row still carries them.
+    let dialog = browser.get("/usage/ux-000/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    for kept in [
+        "deepseek",
+        "1\u{202f}000", // prompt tokens
+        "500",          // completion tokens
+        "1.234567",     // internal cost
+        "Hạn mức (request này)",
+        "— upstream không báo",
+    ] {
+        assert!(
+            dialog.body.contains(kept),
+            "the dialog must keep {kept}: {}",
+            dialog.body
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

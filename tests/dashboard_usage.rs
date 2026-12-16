@@ -1144,12 +1144,24 @@ async fn usage_lists_rows_newest_first_with_all_columns() {
         "newest first"
     );
 
-    assert!(page.body.contains("1\u{202f}000"), "prompt tokens");
-    assert!(page.body.contains("1.234567"), "cost in micro-USD");
+    // HYP-491: the table keeps Time · Key · Alias · Provider · Model · Status ·
+    // Latency · TTFT; tokens and cost moved to the row dialog.
     assert!(page.body.contains("900 ms"), "latency");
     assert!(page.body.contains("deepseek-chat"), "upstream model");
     assert!(page.body.contains("usage-a"), "key label");
     assert!(page.body.contains(">ok<"), "outcome badge");
+    let tbody_start = page.body.find("<tbody>").expect("tbody");
+    let tbody_end = page.body.find("</tbody>").expect("/tbody");
+    let tbody = &page.body[tbody_start..tbody_end];
+    assert!(
+        !tbody.contains("1\u{202f}000") && !tbody.contains("1.234567"),
+        "token and cost columns left the table: {tbody}"
+    );
+
+    let dialog = browser.get("/usage/u-new/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(dialog.body.contains("1\u{202f}000"), "prompt tokens");
+    assert!(dialog.body.contains("1.234567"), "cost in micro-USD");
 }
 
 /// AC-2: every filter narrows the same query — date range, key, alias, outcome,
@@ -2434,36 +2446,55 @@ async fn usage_shows_the_upstream_cost_and_allowance_beside_our_price() {
 
     let page = browser.get("/usage").await;
     assert_eq!(page.status, 200, "{}", page.body);
+    // HYP-491: the money columns left the table; the row dialog still carries
+    // the three separate numbers side by side.
+    let tbody_start = page.body.find("<tbody>").expect("tbody");
+    let tbody_end = page.body.find("</tbody>").expect("/tbody");
+    let tbody = &page.body[tbody_start..tbody_end];
+    for moved in ["1.234567", "0.000045", "list 0.000001"] {
+        assert!(
+            !tbody.contains(moved),
+            "{moved} belongs to the row dialog, not the table: {tbody}"
+        );
+    }
+
+    let go = browser.get("/usage/go-1/dialog").await;
+    assert_eq!(go.status, 200, "{}", go.body);
     assert!(
-        page.body.contains("1.234567"),
+        go.body.contains("1.234567"),
         "our own price is still shown: {}",
-        page.body
+        go.body
     );
     assert!(
-        page.body.contains("0.000000"),
+        go.body.contains("0.000000"),
         "an upstream cost of 0 is a real report and must be shown: {}",
-        page.body
+        go.body
     );
     assert!(
-        page.body.contains("0.000045"),
+        go.body.contains("0.000045"),
         "the allowance this request consumed: {}",
-        page.body
+        go.body
     );
     assert!(
-        page.body.contains("list 0.000001 · go"),
+        go.body.contains("list 0.000001 · go"),
         "list price and billing source on the second line: {}",
-        page.body
+        go.body
     );
-    // Exactly one row has no upstream numbers, and it says so instead of 0.
+
+    // The row without a billing block says so instead of faking 0, on both
+    // money fields of the dialog.
+    let plain = browser.get("/usage/plain-1/dialog").await;
+    assert_eq!(plain.status, 200, "{}", plain.body);
     assert_eq!(
-        page.body.matches("Upstream không báo cost").count(),
-        1,
-        "the row without a billing block gets the label, not a fake 0"
+        plain.body.matches("— upstream không báo").count(),
+        2,
+        "the dialog without upstream numbers says so for cost and allowance: {}",
+        plain.body
     );
-    assert_eq!(
-        page.body.matches("Upstream không báo hạn mức").count(),
-        1,
-        "same for the allowance column"
+    assert!(
+        !plain.body.contains("0.000000 USD") && !plain.body.contains("list "),
+        "no fake 0 or list note where the upstream reported nothing: {}",
+        plain.body
     );
 }
 
@@ -2542,14 +2573,11 @@ async fn usage_list_and_dialog_show_list_price_without_the_charge() {
 
     let page = browser.get("/usage").await;
     assert_eq!(page.status, 200, "{}", page.body);
+    // HYP-491: the list price and the missing-charge note moved off the table;
+    // they are read in the row dialog below.
     assert!(
-        page.body.contains("giá list 0.750000 · go"),
-        "the list price and billing source are shown without a usage.cost: {}",
-        page.body
-    );
-    assert!(
-        page.body.contains("Upstream không báo cost"),
-        "the missing charge stays an em dash with its note: {}",
+        !page.body.contains("giá list 0.750000 · go"),
+        "the list price is no longer a table column: {}",
         page.body
     );
 

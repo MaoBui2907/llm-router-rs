@@ -5,8 +5,8 @@
 
     Read-only: no form, no CSRF token, nothing to submit — so no secret can reach
     this fragment and a closed dialog is the only state it has. Every field the
-    table shows is repeated here plus the provider, the request id and the
-    missing-usage note, which the table has no room for. -#}
+    table shows is repeated here, plus the token counts, costs, allowance,
+    request id and retry trail that the table leaves to this dialog (HYP-491). -#}
 {% import "macros.html" as ui %}
 <dialog id="usage-row-dialog" class="provider-dialog modal-shell border-0 p-0"
         aria-labelledby="usage-row-dialog-title" data-open-on-swap
@@ -75,6 +75,7 @@
             {% else %}
               <span class="text-body-secondary">— upstream không báo</span>
             {% endif %}
+            <span class="d-block small text-body-secondary">USD request này ăn vào hạn mức tháng của gói; không quy ra % vì router không biết hạn mức tháng của từng model.</span>
           </dd>
 
           <dt class="col-sm-4 text-body-secondary">Latency</dt>

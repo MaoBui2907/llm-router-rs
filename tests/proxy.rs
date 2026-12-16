@@ -1816,18 +1816,33 @@ async fn upstream_reported_cost_and_allowance_are_logged_beside_our_price() {
     assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
 
     // The dashboard shows both halves, so the operator can compare them.
+    // HYP-491: the table keeps 8 columns; the billing detail is in the row dialog.
     let usage = browser.get("/usage").await;
     assert_eq!(usage.status, 200, "{}", usage.body);
     assert!(usage.body.contains("0.000010"), "our price: {}", usage.body);
     assert!(
-        usage.body.contains("0.000046"),
-        "the allowance the upstream reported: {}",
+        !usage.body.contains("list 0.000123"),
+        "list price moved off the table: {}",
         usage.body
     );
+    let dialog = browser
+        .get(&format!("/usage/{}/dialog", row.request_id))
+        .await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        usage.body.contains("list 0.000123 · go"),
+        dialog.body.contains("0.000046"),
+        "the allowance the upstream reported: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("list 0.000123 · go"),
         "list price + billing source: {}",
-        usage.body
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("0.000000 USD"),
+        "the upstream's 0 charge: {}",
+        dialog.body
     );
 }
 
