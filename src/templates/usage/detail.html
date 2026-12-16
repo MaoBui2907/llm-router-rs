@@ -4,9 +4,11 @@
     via `hx-trigger="load"`.
 
     Read-only: no form, no CSRF token, nothing to submit — so no secret can reach
-    this fragment and a closed dialog is the only state it has. Every field the
-    table shows is repeated here plus the provider, the request id and the
-    missing-usage note, which the table has no room for. -#}
+    this fragment and a closed dialog is the only state it has. Since HYP-491 the
+    table keeps 8 columns (time, key, alias, provider, model, status, latency,
+    ttft) and everything else lives here: token counts, our cost and the
+    upstream's charge/list price, the allowance this request consumed, the
+    request id, the retry trail and the missing-usage note. -#}
 {% import "macros.html" as ui %}
 <dialog id="usage-row-dialog" class="provider-dialog modal-shell border-0 p-0"
         aria-labelledby="usage-row-dialog-title" data-open-on-swap

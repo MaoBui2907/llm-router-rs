@@ -192,18 +192,19 @@
         itself and one scroll walks the whole log (HYP-454 QA D1). -#}
     <table class="table table-sm table-hover align-middle mb-0" data-usage-table>
       <caption class="px-3">{{ page_requests }} request mỗi trang, mới nhất trước · thời điểm theo UTC</caption>
+      {#- HYP-491: the table carries the 8 columns an operator scans by; every
+          other field (tokens, cost, upstream billing, allowance, request id,
+          retry trail) lives in that row's detail dialog. Eight columns here
+          must match the 8 `<td>`s in `row_macros.html` (`usage_row`) and the
+          sentinel `colspan=8` in `rows.html`; the live poll renders the same
+          macro, so a polled row stays 8 cells too. -#}
       <thead>
         <tr>
           <th scope="col">Thời điểm</th>
           <th scope="col">Key</th>
           <th scope="col">Alias</th>
+          <th scope="col">Provider</th>
           <th scope="col">Model upstream</th>
-          <th scope="col" class="text-end">Prompt<span class="d-block small text-body-secondary">token</span></th>
-          <th scope="col" class="text-end">Completion<span class="d-block small text-body-secondary">token</span></th>
-          <th scope="col" class="text-end">Cached<span class="d-block small text-body-secondary">token</span></th>
-          <th scope="col" class="text-end">{{ label_internal_cost }}<span class="d-block small text-body-secondary">USD · giá alias × token</span></th>
-          <th scope="col" class="text-end">{{ label_upstream_cost }}<span class="d-block small text-body-secondary">USD · upstream báo đã trừ</span></th>
-          <th scope="col" class="text-end">Hạn mức<span class="d-block small text-body-secondary">USD request này</span></th>
           <th scope="col">Kết quả</th>
           <th scope="col" class="text-end">Latency</th>
           <th scope="col" class="text-end">TTFT</th>
@@ -223,16 +224,20 @@
   {{ page_label }} · bảng tải theo trang khi cuộn tới cuối, không nạp cả lịch sử một lần; khi JS tắt mỗi trang vẫn tải được bằng liên kết “Trang tiếp”.
 </p>
 <p class="small text-body-secondary mt-2 mb-0">
-  Hai cột tiền đầu là hai câu trả lời khác nhau, đừng đọc lẫn:
+  Bấm một dòng để mở chi tiết: provider, token Prompt/Completion/Cached, chi phí, số upstream báo đã trừ,
+  hạn mức request này và các lần thử thất bại đều nằm trong dialog — bảng chỉ giữ 8 cột để quét nhanh.
+  “Thiếu usage” nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.
+</p>
+<p class="small text-body-secondary mt-2 mb-0">
+  Trong dialog, hai mục tiền trả lời hai câu hỏi khác nhau, đừng đọc lẫn:
   <strong>{{ label_internal_cost }}</strong> là giá alias × token đã chốt lúc request (1 USD = 1.000.000 micro-USD), cột
-  <code>cost_micro_usd</code> — số quota nội bộ dùng để chặn; alias không cấu hình giá thì cột này là <strong>0</strong>.
+  <code>cost_micro_usd</code> — số quota nội bộ dùng để chặn; alias không cấu hình giá thì mục này là <strong>0</strong>.
   <strong>{{ label_upstream_cost }}</strong> (<code>usage.cost</code>) là số chính upstream báo đã trừ balance — <strong>0 là một câu trả lời thật</strong>
   khi request còn trong hạn mức gói (OpenCode Go), khác hẳn <span class="font-monospace">—</span> là upstream không báo.
-  Dòng thứ hai của ô đó là <strong>{{ label_upstream_list }}</strong> (<code>opencode.list_cost</code>) — giá pay-per-token của cùng request, để đối chiếu,
+  <strong>{{ label_upstream_list }}</strong> (<code>opencode.list_cost</code>) là giá pay-per-token của cùng request, để đối chiếu,
   kèm nguồn billing (<code>opencode.billing_source</code>).
   “Hạn mức” là USD request này ăn vào hạn mức tháng của gói; <em>không</em> quy ra % vì router không biết
   hạn mức tháng của từng model.
-  “Thiếu usage” nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.
 </p>
 {% endif %}
 </div>
