@@ -14,6 +14,102 @@ Dữ liệu thô (commit trong repo):
 | **sau hotfix — T1** | `scripts/qa/results/bench-20261214-posthotfix-t1/` | đúng ô từng hỏng nặng nhất (`ds-pro/nonstream`, 10 mẫu/ô, 20 request) — xem §P1 |
 | **sau hotfix — T2** | `scripts/qa/results/bench-20261214-posthotfix/` | đo A/B đầy đủ 80 request (2 alias × 2 endpoint × 2 mode, 10 mẫu/ô) trên bản đã vá — xem §P1 |
 
+## HYP-483 — thử nâng `MAX_CONNECTIONS` 8 → 64: pool wait chuyển sang write-lock wait, giữ nguyên cấu hình (16/12/2026)
+
+Tiếp nối HYP-476 (`docs/perf-analysis.md` §4 mục 3) và HYP-480. Câu hỏi: ở c = 8/32/64/128, nới pool ceiling
+(`SqlitePool` max 8, `src/db/mod.rs`) có giảm thời gian chờ nội bộ và latency không, hay nên giữ nguyên? Phạm vi
+thay đổi ứng viên: chỉ `MAX_CONNECTIONS` 8 → 64, giữ nguyên schema, store SQLite/WAL/`synchronous=NORMAL`/
+`busy_timeout=5000`/`foreign_keys=ON`. `temp_store=MEMORY`, `mmap_size=30MB`, `cache_size=-64000` chỉ được
+screening sơ bộ bằng env tạm (không có thắng ổn định qua các lần xen kẽ) nên không đưa vào bản đo chính thức và
+không áp dụng.
+
+**Kết luận ngắn:** nới pool lên 64 làm `db_acquire_us` giảm mạnh, nhưng thời gian chờ chỉ **chuyển sang write
+lock** (`tx_begin_immediate_us` và `quota_reserve_us` tăng vọt ở p95) vì mỗi request vẫn `BEGIN IMMEDIATE` ghi
+quota đồng bộ trên một single writer; throughput không tăng, đuôi latency (p95/p99) xấu hơn ở c ≥ 32. Đã
+**revert** `MAX_CONNECTIONS` về 8 (`a93f2ad`). Cả hai chiến dịch 0 lỗi HTTP, 0 `database is locked`/5xx,
+`tx_busy_retries = 0`. Hướng tiếp theo có bằng chứng vẫn là giảm số transaction ghi/request (`docs/perf-analysis.md`
+§4 mục 1 — ngoài phạm vi issue này), không phải nới pool hay tách writer connection.
+
+Dữ liệu thô (đã commit, mỗi thư mục gồm `results.jsonl` · `summary.json` · `report.md`):
+
+| lần chạy | thư mục | binary release |
+|---|---|---|
+| trước (baseline) | `scripts/qa/results/bench-concurrency-20261216-hyp483/before/` | `../hyp483-bin-before`, dựng từ `f9629d8`, `MAX_CONNECTIONS=8` |
+| sau (ứng viên) | `scripts/qa/results/bench-concurrency-20261216-hyp483/after/` | `../hyp483-bin-after`, dựng từ `b6a8229` (`f7d795b` chỉ rustfmt test), `MAX_CONNECTIONS=64` — revert ở `a93f2ad` |
+
+> Lưu ý: `report.md`/`summary.json` ghi trường `commit` = HEAD của worktree lúc harness chạy (`f7d795b`), không
+> phải commit build binary. Hai binary là release tĩnh đã copy ra ngoài repo (`--bin ../hyp483-bin-before` và
+> `--bin ../hyp483-bin-after`), nên before/sau chỉ khác nhau đúng hằng `MAX_CONNECTIONS` (8 vs 64).
+
+Cách chạy (cùng harness `scripts/qa/bench-concurrency.mjs --local`, chỉ khác `--bin`/`--out`):
+
+```bash
+node scripts/qa/bench-concurrency.mjs --local --bin ../hyp483-bin-before \
+  --levels 8,32,64,128 --rounds 4 --mode both --aliases ds-flash --warmup 2 \
+  --out scripts/qa/results/bench-concurrency-20261216-hyp483/before
+node scripts/qa/bench-concurrency.mjs --local --bin ../hyp483-bin-after \
+  --levels 8,32,64,128 --rounds 4 --mode both --aliases ds-flash --warmup 2 \
+  --out scripts/qa/results/bench-concurrency-20261216-hyp483/after
+```
+
+Điều kiện đo: cùng host Linux x86_64 6.12, `nproc` = 4, cgroup `cpu.max = 300000 100000` (3 CPU), `memory.max`
+= 4 GiB, node v22.24.0; hai chiến dịch chạy nối tiếp trong cùng phiên: before `10:08:35.8Z` (10:08:34–10:08:51Z),
+after `10:08:53.0Z` (10:08:51–10:09:13Z) ngày 16/12/2026. `/proc/loadavg` (host chia sẻ) 14,87 → 14,72 lúc
+before và → 15,84 lúc after; `nr_throttled` của cgroup **không tăng** trong cả hai cửa sổ (8210 → 8210 → 8210).
+Mock upstream trễ 0 (TTFT 0 ms, token gap 0 ms, 4 token, body 0 ms), SQLite file mới, alias `ds-flash`,
+`max_tokens=32`, prompt `c1-short-vi`, 4 round/level, warm-up 2 request/endpoint/mode. Mỗi chiến dịch
+**1856/1856 request HTTP 200, 0 lỗi**, `matchedEvents == requests` mọi cell, `tx_busy_retries = 0` mọi cell.
+
+### HTTP ngoài — trước → sau (cùng ô, cùng round)
+
+| mode | c | req ok/total | req/s trước → sau | lat p50 ms | lat p95 ms | lat p99 ms | TTFT p50 ms |
+|---|---:|---|---|---|---|---|---|
+| stream | 8 | 32/32 | 102,70 → 104,51 | 73,2 → 71,8 | 95,6 → 106,1 | 146,1 → 110,4 | 41,4 → 38,8 |
+| stream | 32 | 128/128 | 141,75 → 135,61 | 198,8 → 122,4 | 330,7 → 584,9 | 353,1 → 897,7 | 177,8 → 98,0 |
+| stream | 64 | 256/256 | 162,84 → 114,57 | 355,9 → 267,1 | 553,0 → 1111,9 | 587,5 → 1361,6 | 355,7 → 252,2 |
+| stream | 128 | 512/512 | 200,23 → 105,52 | 600,3 → 853,0 | 813,2 → 2046,3 | 851,8 → 2579,0 | 597,3 → 852,9 |
+| nonstream | 8 | 32/32 | 204,21 → 147,26 | 32,2 → 41,9 | 81,2 → 104,8 | 99,4 → 178,3 | — |
+| nonstream | 32 | 128/128 | 173,23 → 118,95 | 147,4 → 101,5 | 204,3 → 294,8 | 311,7 → 919,7 | — |
+| nonstream | 64 | 256/256 | 222,20 → 137,60 | 256,9 → 328,0 | 371,8 → 1136,8 | 451,5 → 1461,4 | — |
+| nonstream | 128 | 512/512 | 192,55 → 143,98 | 581,7 → 548,7 | 985,2 → 1270,9 | 1034,0 → 1694,0 | — |
+
+### Thời gian chờ nội bộ (µs, p50/p95; trước → sau)
+
+Năm bucket top-level không rời nhau: `quota_reserve_us`/`key_select_us` chứa `tx_begin_immediate_us`/`db_acquire_us`,
+và `tx_begin_immediate_us` chứa `db_acquire_us` — **không cộng dồn**.
+
+| mode | c | `db_acquire_us` | `tx_begin_immediate_us` | `quota_reserve_us` | `quota_settle_us` |
+|---|---:|---|---|---|---|
+| stream | 8 | 131,0/1305,3 → 274,5/3214,1 | 583,5/22843,1 → 1439,0/10742,6 | 1382,5/22098,8 → 1370,5/6729,1 | 3533,0/24541,0 → 1905,5/10609,1 |
+| stream | 32 | 1019,5/10756,5 → 258,0/5784,1 | 3077,0/32646,2 → 11440,0/408834,3 | 1765,5/19802,6 → 8692,0/310708,5 | 2927,5/24340,8 → 9136,0/100816,3 |
+| stream | 64 | 7875,0/104497,0 → 1614,0/24098,0 | 18069,5/116307,3 → 79385,5/847890,0 | 9537,0/64673,0 → 21436,5/576394,3 | 16266,0/121185,3 → 25258,5/467744,5 |
+| stream | 128 | 89489,0/191372,6 → 41446,5/191091,5 | 101976,0/232489,4 → 157852,5/1320452,3 | 41095,5/103325,3 → 66616,0/1151308,9 | 144865,0/373445,0 → 123860,5/597318,0 |
+| nonstream | 8 | 568,0/2836,7 → 227,5/3381,0 | 3758,0/29563,3 → 5350,5/29790,0 | 2482,5/20535,5 → 2584,0/27957,7 | 2293,0/15132,3 → 2657,0/26250,2 |
+| nonstream | 32 | 21210,5/40231,8 → 411,0/3409,2 | 27188,5/86097,4 → 19862,0/208658,9 | 12960,0/57309,4 → 6589,0/136644,7 | 23270,0/56309,3 → 4314,0/65747,6 |
+| nonstream | 64 | 33779,5/72352,0 → 854,0/8945,0 | 40801,0/93390,3 → 58294,5/824204,5 | 20089,5/55308,0 → 20990,5/700937,5 | 57913,5/113701,0 → 12519,5/205917,0 |
+| nonstream | 128 | 84065,5/188817,3 → 26077,0/88989,8 | 95096,0/205296,3 → 80033,5/634911,8 | 42628,0/111920,1 → 35075,0/435235,0 | 102692,5/263644,8 → 64996,5/422736,1 |
+
+Đọc số:
+
+- **Pool acquire giảm đúng như kỳ vọng:** nonstream c=64 `db_acquire_us` p50 33,8 ms → 0,85 ms, p95 72,4 → 8,9 ms;
+  stream c=64 p50 7,9 → 1,6 ms, p95 104,5 → 24,1 ms; nonstream c=32 p50 21,2 → 0,41 ms, p95 40,2 → 3,4 ms.
+  Các bucket đọc cũng bớt chờ acquire: `select_client_key_us` p50 stream c=64 4,7 → 1,7 ms; `select_targets_us`
+  p50 stream c=64 4,3 → 1,1 ms.
+- **Nhưng chờ write lock tăng tương ứng:** `tx_begin_immediate_us` p95 stream c=32 32,6 → 408,8 ms, c=64
+  116,3 → 847,9 ms; nonstream c=64 93,4 → 824,2 ms; stream c=128 232,5 → 1320,5 ms. `quota_reserve_us` p95
+  stream c=64 64,7 → 576,4 ms; `quota_settle_us` p95 stream c=64 121,2 → 467,7 ms; `key_select_us` p95 stream
+  c=64 76,2 → 238,8 ms. Nới pool chỉ đưa nhiều waiter hơn (tới 64 thay vì 8) vào cùng một SQLite writer lock;
+  `busy_timeout=5000` biến chúng thành chờ bên trong thay vì lỗi, nên vẫn 0 retry/0 `database is locked`, nhưng
+  tail latency bị kéo dài.
+- **End-to-end không cải thiện:** throughput trước/sau không tăng ở bất kỳ ô nào (stream c=32 141,75 → 135,61;
+  c=64 162,84 → 114,57; c=128 200,23 → 105,52 req/s; nonstream c=32 173,23 → 118,95; c=64 222,20 → 137,60;
+  c=128 192,55 → 143,98), p95/p99 latency xấu hơn ở c ≥ 32 (trừ p50 một số ô nhiễu). Không có ô nào chứng minh
+  lợi ích bù được việc tăng bộ nhớ/tail.
+
+**Quyết định:** giữ `MAX_CONNECTIONS = 8`; revert thay đổi ứng viên. Tách writer connection không giải quyết
+được vì SQLite vẫn chỉ cho một writer lock và mỗi request vẫn cần `BEGIN IMMEDIATE` cho quota; muốn giảm chờ
+write lock cần giảm số transaction ghi trên hot path (mục 1 `docs/perf-analysis.md` §4, issue riêng).
+
 ## HYP-480 — đo thời gian chờ nội bộ DB ở c=64/128 (16/12/2026)
 
 Tiếp nối HYP-476 và dùng instrumentation HYP-485 (merge ở `c53705e`). Mục tiêu: đo **thời gian chờ bên trong
