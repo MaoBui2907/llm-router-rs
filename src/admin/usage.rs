@@ -116,6 +116,9 @@ pub fn routes() -> Router<AppState> {
         // a row answers its own dialog. Both are fragments, so neither has the
         // page's layout statements — the `/usage` budget of 3 stays untouched.
         .route("/usage/rows", get(rows_fragment))
+        // HYP-495: the newest-row poll the usage page fires every ~5s. A fragment
+        // of rows only, so the page's own budget of 3 stays untouched.
+        .route("/usage/live", get(live_fragment))
         .route("/usage/{request_id}/dialog", get(row_dialog))
         .route("/usage/export.csv", get(export))
 }
@@ -150,6 +153,11 @@ pub struct Filters {
     /// `<ts>_<id>` of the last row of the previous page.
     #[serde(default)]
     pub cursor: String,
+    /// `<ts>_<id>` of the newest row already on screen — `/usage/live` asks for
+    /// rows strictly newer than this. Named `after` (not `cursor`) so the page's
+    /// existing no-JS `cursor=` fallback link stays unambiguous.
+    #[serde(default)]
+    pub after: String,
     /// How many rows the table had already appended. Carried in the sentinel's
     /// own URL so the fragment can add its page to a running total without a
     /// `COUNT` (which would break the `/usage` budget of 3 statements). Display
@@ -196,6 +204,20 @@ pub struct SqlFilter {
     pub stream: String,
     pub missing: String,
     pub limit_raw: String,
+}
+
+/// Parse a `<ts>_<id>` position cursor (pagination `cursor=` or the live poll's
+/// `after=`). Empty is `None`; anything else must be two integers joined by `_`.
+fn parse_position(raw: &str) -> Result<Option<(i64, i64)>, AdminError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string());
+    let (ts, id) = trimmed.split_once('_').ok_or_else(invalid)?;
+    let ts: i64 = ts.parse().map_err(|_| invalid())?;
+    let id: i64 = id.parse().map_err(|_| invalid())?;
+    Ok(Some((ts, id)))
 }
 
 fn parse_day(raw: &str, field: &str) -> Result<Option<(String, i64)>, AdminError> {
@@ -310,20 +332,7 @@ impl Filters {
             String::new()
         };
 
-        let cursor = if self.cursor.trim().is_empty() {
-            None
-        } else {
-            let (ts, id) = self.cursor.trim().split_once('_').ok_or_else(|| {
-                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
-            })?;
-            let ts: i64 = ts.parse().map_err(|_| {
-                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
-            })?;
-            let id: i64 = id.parse().map_err(|_| {
-                AdminError::BadRequest("Cursor phân trang không hợp lệ.".to_string())
-            })?;
-            Some((ts, id))
-        };
+        let cursor = parse_position(&self.cursor)?;
 
         let limit = match self.limit.trim() {
             "" => DEFAULT_PAGE_SIZE,
@@ -742,6 +751,12 @@ struct UsageTemplate {
     page_requests: usize,
     first_ts: String,
     last_ts: String,
+    /// HYP-495: `/usage/live` URL for the polling anchor row, carrying the
+    /// current filters and the newest row's `<ts>_<id>`.
+    live_href: String,
+    /// `/usage` with the same filters — the empty state polls this so its first
+    /// arriving row can replace the whole empty block with the real table.
+    page_href: String,
 }
 
 /// Percent-encode one query-string value (only the characters the filters can
@@ -782,6 +797,30 @@ fn base_query(filter: &SqlFilter) -> String {
 /// `path` + the current filter + the cursor of the next page. Used for both the
 /// fragment the sentinel asks for and the no-JS fallback link (`/usage`), so the
 /// two can never disagree about what "next page" means.
+/// `path` + a query string, with no dangling `?` when the query is empty.
+fn with_query(path: &str, query: &str) -> String {
+    if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    }
+}
+
+/// The live-poll URL for the polling anchor: current filters plus the newest row
+/// already on screen. `/usage/live` answers rows strictly newer than `after`.
+fn live_href(filter: &SqlFilter, after: &str) -> String {
+    let mut base = base_query(filter);
+    if !after.is_empty() {
+        let param = format!("after={}", url_encode(after));
+        base = if base.is_empty() {
+            param
+        } else {
+            format!("{base}&{param}")
+        };
+    }
+    with_query("/usage/live", &base)
+}
+
 fn cursor_href(path: &str, filter: &SqlFilter, cursor: &str, loaded: usize) -> String {
     let mut base = base_query(filter);
     if loaded > 0 {
@@ -927,6 +966,76 @@ async fn rows_fragment(
     Ok(Html(template.render()?).into_response())
 }
 
+/// Newest rows that fit one live poll, oldest-first in SQL then reversed so the
+/// answer is newest-first for an `outerHTML` prepend.
+///
+/// Reading oldest-first is what makes a burst larger than `limit` safe: the first
+/// poll takes the oldest `limit` rows and advances `after` to the newest it took,
+/// the next poll picks up the rest, and each answer prepends above the previous
+/// one — so the table ends up newest-first with no skipped row. `LIMIT n+1` tells
+/// the handler the truncation happened without a `COUNT`.
+async fn fetch_live(
+    pool: &SqlitePool,
+    filter: &SqlFilter,
+    after: Option<(i64, i64)>,
+) -> Result<(Vec<UsageRow>, String), sqlx::Error> {
+    let mut sql = format!("{SELECT_COLUMNS}{}", filter.where_sql);
+    let mut binds = filter.binds.clone();
+    let previous = after.map(|(ts, id)| format!("{ts}_{id}"));
+    if let Some((ts, id)) = after {
+        sql.push_str(if filter.where_sql.is_empty() {
+            " WHERE "
+        } else {
+            " AND "
+        });
+        sql.push_str("(ts > ? OR (ts = ? AND id > ?))");
+        binds.push(Bind::I64(ts));
+        binds.push(Bind::I64(ts));
+        binds.push(Bind::I64(id));
+    }
+    sql.push_str(" ORDER BY ts ASC, id ASC LIMIT ?");
+    binds.push(Bind::I64(filter.limit + 1));
+
+    let query = bind_all(sqlx::query_as::<_, UsageRow>(&sql), &binds);
+    let mut rows: Vec<UsageRow> = query.fetch_all(pool).await?;
+    let has_more = rows.len() as i64 > filter.limit;
+    if has_more {
+        rows.truncate(filter.limit as usize);
+    }
+    let next_after = rows
+        .last()
+        .map(|row| format!("{}_{}", row.ts, row.id))
+        .or(previous)
+        .unwrap_or_default();
+    rows.reverse();
+    Ok((rows, next_after))
+}
+
+/// `GET /usage/live` — the newest matching rows after `?after=`, plus the next
+/// polling anchor row. The answer always starts with a `<tr>` (the anchor) so
+/// htmx's `<template>` parser keeps every row that follows.
+async fn live_fragment(
+    State(state): State<AppState>,
+    Extension(_session): Extension<AdminSession>,
+    Query(raw): Query<Filters>,
+) -> Result<Response, AdminError> {
+    let filter = raw.parse()?;
+    let after = parse_position(&raw.after)?;
+    let (rows, next_after) = fetch_live(&state.pool, &filter, after).await?;
+    let template = LiveTemplate {
+        rows: rows.into_iter().map(UsageRowView::from).collect(),
+        live_href: live_href(&filter, &next_after),
+    };
+    Ok(Html(template.render()?).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "usage/live.html")]
+struct LiveTemplate {
+    rows: Vec<UsageRowView>,
+    live_href: String,
+}
+
 #[derive(Template)]
 #[template(path = "usage/rows.html")]
 struct RowsTemplate {
@@ -1014,6 +1123,13 @@ async fn list(
 
     let (filter_count, filter_summary) = filter_summary(&filter, &keys);
     let has_filters = filter_count > 0;
+    // The live anchor starts just above the newest row already on page 1.
+    let newest_cursor = rows
+        .first()
+        .map(|row| format!("{}_{}", row.ts, row.id))
+        .unwrap_or_default();
+    let live_href = live_href(&filter, &newest_cursor);
+    let page_href = with_query("/usage", &base_query(&filter));
     let rows = rows_template(rows, &filter, has_more, 0);
     let next_href = rows.next_href.clone();
     let next_page_href = rows.next_page_href.clone();
@@ -1057,6 +1173,8 @@ async fn list(
         page_requests,
         first_ts,
         last_ts,
+        live_href,
+        page_href,
     };
     Ok(Html(body.render()?).into_response())
 }

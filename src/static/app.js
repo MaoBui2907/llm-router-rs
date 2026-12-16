@@ -690,4 +690,58 @@
     // untouched, so this is safe to run for every swap on the page.
     initFormFilters(document);
   });
+
+  /* --------------------------------- 7. usage live poll (HYP-495) */
+  // The /usage table refreshes itself every ~5s: the page renders one polling
+  // element (`[data-usage-live]` — the anchor row above the table, or the empty
+  // block), which carries `hx-trigger="lr-usage-refresh"`. This file owns the
+  // timer instead of `hx-trigger="every 5s"` for the three lifecycle rules a
+  // CSS-free htmx attribute cannot express:
+  //
+  //   * a hidden tab makes no requests;
+  //   * an open native dialog (a row's detail, a confirm) pauses the poll, so a
+  //     row swap can never repaint the table behind the dialog the operator is
+  //     reading (the dialog element itself is outside the swap target, but the
+  //     table underneath must stay put for the fields to keep matching it);
+  //   * a poll already in flight is not stacked — htmx marks the requesting
+  //     element with `htmx-request`, and `hx-sync="this:drop"` is the same rule
+  //     in the served markup. If the anchor is ever absent (other admin pages,
+  //     or a page mid-navigation), the tick simply does nothing.
+  //
+  // The anchor is re-resolved on every tick because the swap replaces it: the
+  // answer carries a fresh anchor with the advanced `after=` cursor.
+  var USAGE_REFRESH_MS = 5000;
+  var usageTimer = null;
+
+  function usageLiveElement() {
+    return document.querySelector('[data-usage-live]');
+  }
+
+  function usageRefreshAllowed() {
+    if (document.hidden || document.visibilityState === 'hidden') return false;
+    if (document.querySelector('dialog[open]')) return false;
+    return true;
+  }
+
+  function usageTick() {
+    var anchor = usageLiveElement();
+    if (!anchor) return;
+    if (!usageRefreshAllowed()) return;
+    if (anchor.classList.contains('htmx-request')) return;
+    anchor.dispatchEvent(new CustomEvent('lr-usage-refresh', { bubbles: true }));
+  }
+
+  function stopUsagePoll() {
+    if (usageTimer !== null) {
+      window.clearInterval(usageTimer);
+      usageTimer = null;
+    }
+  }
+
+  if (usageLiveElement()) {
+    usageTimer = window.setInterval(usageTick, USAGE_REFRESH_MS);
+    // Leaving the page (navigation, back/forward, tab discard) clears the
+    // interval so nothing keeps firing against a document that is gone.
+    window.addEventListener('pagehide', stopUsagePoll);
+  }
 })();

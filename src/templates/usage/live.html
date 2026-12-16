@@ -1,0 +1,11 @@
+{#- `GET /usage/live` — the polling anchor followed by the rows that arrived
+    since the page last checked, newest first. The first token is the anchor
+    `<tr>`, which keeps htmx's `<template>` parser in table mode; the swap
+    replaces the old anchor with this answer, so the anchor stays at the top and
+    the new rows appear above the rows already on screen. -#}
+{% import "usage/live_anchor.html" as live %}
+{% import "usage/row_macros.html" as row_table %}
+{% call live::live_anchor(live_href) %}
+{% for r in rows %}
+{% call row_table::usage_row(r) %}
+{% endfor %}

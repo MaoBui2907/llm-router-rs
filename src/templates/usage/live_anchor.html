@@ -1,0 +1,22 @@
+{#- The live-refresh anchor row (HYP-495): a `<tr>` at the top of the usage table
+    that replaces itself with `[this anchor, new rows…]` on each poll, so new rows
+    land newest-first above the existing ones while the cursor lazy-load sentinel
+    at the bottom is untouched.
+
+    Polling is driven by `app.js`, which fires `lr-usage-refresh` on this element
+    every ~5s and skips the tick while the tab is hidden, a dialog is open or a
+    previous request is still in flight. `hx-sync="this:drop"` is the same
+    no-overlap rule at the htmx layer. The anchor keeps no state outside its own
+    `hx-get` URL: the response's anchor carries the advanced `after=` cursor. -#}
+{% macro live_anchor(href) %}
+<tr data-usage-live
+    hx-get="{{ href }}"
+    hx-trigger="lr-usage-refresh"
+    hx-target="this"
+    hx-swap="outerHTML"
+    hx-sync="this:drop">
+  <td colspan="13" class="text-center small text-body-secondary">
+    <span aria-live="polite">Đang tự cập nhật mỗi 5 giây</span>
+  </td>
+</tr>
+{% endmacro %}
