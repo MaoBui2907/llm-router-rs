@@ -22,6 +22,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::crypto::KeyVerifyCache;
 use crate::db;
+use crate::hot_cache::HotCache;
 use crate::ratelimit::RateLimiter;
 
 /// Upstream connect timeout (`docs/api.md §1`): 10 s, independent of the total
@@ -35,6 +36,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub master_key: Arc<crate::config::MasterKey>,
     pub key_cache: Arc<KeyVerifyCache>,
+    /// In-process cache for the hot-path SELECTs (HYP-487).
+    pub hot_cache: Arc<HotCache>,
     pub http: reqwest::Client,
     /// Time source for every timestamp the router writes (`docs/schema.md §1`).
     /// A trait object because the quota tests must travel to "tomorrow" without
@@ -128,6 +131,7 @@ impl AppState {
             pool,
             master_key: Arc::new(config.master_key.clone()),
             key_cache: Arc::new(KeyVerifyCache::spec_default()),
+            hot_cache: Arc::new(HotCache::spec_default()),
             http,
             started_at_ms: clock.now_ms(),
             clock,

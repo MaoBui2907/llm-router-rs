@@ -411,6 +411,7 @@ pub async fn promote_none_to_bearer(
         .await?;
 
     tx.commit().await?;
+    state.hot_cache.invalidate_routing();
     tracing::info!(
         provider_id,
         provider_uid,
@@ -532,6 +533,7 @@ pub async fn demote_to_none(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    state.hot_cache.invalidate_routing();
     tracing::info!(
         provider_id = provider.id,
         provider = %provider.name,

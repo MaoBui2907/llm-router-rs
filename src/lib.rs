@@ -56,6 +56,7 @@ pub mod config;
 pub mod cost;
 pub mod crypto;
 pub mod db;
+pub mod hot_cache;
 pub mod maintenance;
 pub mod proxy;
 pub mod quota;

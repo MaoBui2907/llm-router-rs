@@ -245,32 +245,44 @@ struct KeyRecord {
     revoked_at: Option<i64>,
 }
 
-/// Load the row for `key_id` (public lookup, always executed).
+/// Load the row for `key_id`, through the in-process hot cache (HYP-487).
+///
+/// Admin writes to `client_key` invalidate the entry immediately; a direct SQL
+/// edit is visible within [`crate::hot_cache::DEFAULT_TTL`]. Unknown key ids are
+/// never cached.
 pub async fn find_by_key_id(
-    pool: &SqlitePool,
+    state: &AppState,
     key_id: &str,
 ) -> Result<Option<KeyRow>, sqlx::Error> {
-    // HYP-485: wall time of the client-key SELECT on the request log.
+    // HYP-485: wall time of the client-key lookup on the request log. A cache hit
+    // returns without touching the pool, so this bucket drops under load.
     crate::timing::timed(
         crate::timing::Wait::SelectClientKey,
-        find_by_key_id_inner(pool, key_id),
+        find_by_key_id_inner(state, key_id),
     )
     .await
 }
 
 async fn find_by_key_id_inner(
-    pool: &SqlitePool,
+    state: &AppState,
     key_id: &str,
 ) -> Result<Option<KeyRow>, sqlx::Error> {
+    if let Some(row) = state.hot_cache.key_row(key_id) {
+        return Ok(Some(row));
+    }
     let record: Option<KeyRecord> = sqlx::query_as(
         "SELECT id, key_id, label, secret_hash, auth_version, quota_period,
                 quota_limit_micro_usd, warn_ratio_pct, rpm_limit, expires_at, revoked_at
            FROM client_key WHERE key_id = ?1",
     )
     .bind(key_id)
-    .fetch_optional(pool)
+    .fetch_optional(&state.pool)
     .await?;
-    Ok(record.map(KeyRecord::into_row))
+    let row = record.map(KeyRecord::into_row);
+    if let Some(row) = &row {
+        state.hot_cache.put_key_row(key_id, row.clone());
+    }
+    Ok(row)
 }
 
 impl KeyRecord {
@@ -313,7 +325,7 @@ pub async fn authenticate(
     let token = bearer(authorization).ok_or(AuthError::MissingKey)?;
     let parts = parse(token).ok_or(AuthError::Unauthorized)?;
 
-    let Some(row) = find_by_key_id(&state.pool, parts.key_id)
+    let Some(row) = find_by_key_id(state, parts.key_id)
         .await
         .map_err(|error| {
             tracing::error!(error = %error, "client_key lookup failed");

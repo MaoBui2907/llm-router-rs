@@ -674,6 +674,7 @@ async fn append_target(
     };
 
     crate::db::commit(conn).await?;
+    state.hot_cache.invalidate_routing();
     Ok(result)
 }
 
@@ -1557,6 +1558,7 @@ async fn create(
     .await?;
 
     tx.commit().await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(
         alias = %input.alias,
@@ -1774,6 +1776,7 @@ async fn update(
     }
 
     tx.commit().await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(
         alias_id = existing.id,
@@ -1962,6 +1965,7 @@ async fn update_target(
     .bind(id)
     .execute(&state.pool)
     .await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(
         alias_id = existing.id,
@@ -2048,6 +2052,7 @@ async fn move_target(
     // write lock (`HYP-473`, `HYP-475`).
     move_target_in(&mut conn, id, target_id, delta, &desired, now).await?;
     crate::db::commit(conn).await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(alias_id = id, target_id, delta, "alias target moved");
     Ok(form_redirect(&format!("/models/{}?ok=target_moved", id)))
@@ -2151,6 +2156,7 @@ async fn toggle_target(
     .bind(now_ms())
     .execute(&state.pool)
     .await?;
+    state.hot_cache.invalidate_routing();
     Ok(form_redirect(&format!("/models/{}?ok=target_toggled", id)))
 }
 
@@ -2183,6 +2189,7 @@ async fn archive_target(
     .bind(now)
     .execute(&state.pool)
     .await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(
         alias_id = id,
@@ -2233,6 +2240,7 @@ async fn toggle(
             .await?
             .answer("danger", "Alias không tồn tại hoặc đã bị archive.");
     }
+    state.hot_cache.invalidate_routing();
     let message = view::flash_ok("alias_toggled").unwrap_or_default();
     TableTemplate::load(&state, &session)
         .await?
@@ -2260,6 +2268,7 @@ async fn archive(
             .await?
             .answer("danger", "Alias không tồn tại hoặc đã bị archive.");
     }
+    state.hot_cache.invalidate_routing();
     tracing::info!(alias_id = id, "alias archived");
     let message = view::flash_ok("alias_archived").unwrap_or_default();
     TableTemplate::load(&state, &session)
