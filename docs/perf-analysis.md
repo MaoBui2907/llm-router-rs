@@ -6,6 +6,7 @@ cách chạy ở `scripts/qa/bench-concurrency.md`, dữ liệu thô ở:
 
 - `scripts/qa/results/bench-concurrency-20261215/` (c = 1,4,8,16,32; 2 round/level)
 - `scripts/qa/results/bench-concurrency-20261215-c64/` (c = 64; 1 round/level)
+- `scripts/qa/results/bench-concurrency-20261216-hyp480/` (HYP-480: local mock + timing nội bộ, c = 4,8,64,128; 4 round/level, 1632 request — xem `docs/bench.md` §HYP-480)
 
 9Router được đọc đối chiếu ở checkout read-only `decolua/9router` commit `44e0aa4`, **không copy code** sang repo
 này. Không sửa `src/**`, `migrations/**` hay `.github/**` trong issue này.
@@ -113,12 +114,12 @@ từ lần đo này cho thấy nó là điểm nghẽn chính. Đây là yếu t
 **rsrouter [Code verified].**
 
 - Mở DB: WAL, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`, `max_connections=8`,
-  `min_connections=1`, `idle_timeout=600s` (`src/db/mod.rs:113-155`).
-- Việc đọc: xác thực key vẫn `SELECT` theo key id (`src/client_key.rs:304`), xác minh argon2 được cache theo
-  `auth_version` (`src/client_key.rs:296-334`); alias/target đọc SQL mỗi request (`src/routing/targets.rs:96-117`).
+  `min_connections=1`, `idle_timeout=600s` (`src/db/mod.rs:110-160`).
+- Việc đọc: xác thực key vẫn `SELECT` theo key id (`src/client_key.rs:249-275`), xác minh argon2 được cache theo
+  `auth_version` (`src/client_key.rs:306-334`); alias/target đọc SQL mỗi request (`src/routing/targets.rs:85-134`).
 - Việc ghi: `quota::reserve` mở `BEGIN IMMEDIATE` và ghi `quota_window` **đồng bộ trước khi gọi upstream**
-  (`src/proxy/mod.rs:359`; `src/quota/mod.rs:186-280`); response xong `quota::settle` cập nhật `quota_window`
-  (+ đọc lại window, có thể update warning/last_used) **đồng bộ** (`src/proxy/mod.rs:548`; `src/quota/mod.rs:340-395`).
+  (`src/proxy/mod.rs:378`; `src/quota/mod.rs:186-235`); response xong `quota::settle` cập nhật `quota_window`
+  (+ đọc lại window, có thể update warning/last_used) **đồng bộ** (`src/proxy/mod.rs:577`; `src/quota/mod.rs:356-431`).
 - `usage_log` thì đã được batch: writer task gom tối đa `BATCH_MAX = 200` dòng hoặc `ROUTER_USAGE_FLUSH_MS`
   (mặc định 250 ms) vào một `BEGIN IMMEDIATE` (`src/proxy/usage.rs:47,208-262`); queue đầy mới fallback ghi inline.
 - Hệ quả: mỗi request vẫn có 2 lượt ghi SQLite đồng bộ (reserve + settle) tranh write lock; pool 8 connection.
@@ -139,10 +140,12 @@ từ lần đo này cho thấy nó là điểm nghẽn chính. Đây là yếu t
   `src/lib/db/repos/requestDetailsRepo.js:10-30,90+`).
 - Driver SQLite là native sync trên event loop (hoặc `sql.js` WASM chậm nếu native fail; `src/lib/db/driver.js:87-98`).
 
-**Liên hệ số đo [Giả thuyết chưa đo].** Ở tải cao, 9Router cộng thêm nhiều truy vấn đọc đồng bộ + một transaction ghi
+**Liên hệ số đo [Đo được — HYP-480].** Ở tải cao, 9Router cộng thêm nhiều truy vấn đọc đồng bộ + một transaction ghi
 mỗi request + mutex chọn credential, tất cả chạy trên một event loop; đây là lời giải thích hợp lý cho p95/p99 nở
-mạnh và throughput chững ở c=32/64. rsrouter đã đưa `usage_log` ra khỏi hot path nhưng **reserve + settle vẫn đồng
-bộ**, nên nếu muốn tăng trần hơn nữa thì đây là chỗ đầu tiên cần đo và tối ưu (xem §4).
+mạnh và throughput chững ở c=32/64. Về phía rsrouter, HYP-480 đo trực tiếp bằng timing nội bộ trên mock độ trễ 0
+(xem `docs/bench.md` §HYP-480 và §4 dưới): từ c=64, chờ pool/write-lock chiếm phần lớn latency p50, với
+`quota_reserve`/`quota_settle`/`key_select` và hai SELECT đọc là các bucket lớn nhất. `usage_log` đã ra khỏi hot
+path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có bằng chứng đo được.
 
 ### 3.5. Tổng hợp ánh xạ số đo ↔ code
 
@@ -154,23 +157,45 @@ bộ**, nên nếu muốn tăng trần hơn nữa thì đây là chỗ đầu ti
 | 9Router p99 tăng vọt ở c=32/64 (14–16 s) | node event loop/DB sync/mutex gây queueing; hoặc backpressure upstream do prompt lớn hơn | Giả thuyết chưa đo (chưa tách được khỏi workload) |
 | rsrouter 0 lỗi ở 744/744 request | hot path không thấy lỗi trong cửa sổ này; quota write sync vẫn là rủi ro tiềm năng khi vượt c=64 | Đo được; rủi ro còn lại: Code verified |
 | keep-alive/upstream pool | cả hai đều có keep-alive; 9Router còn tinh chỉnh undici Agent, nên không phải nguyên nhân chính đã chứng minh | Code verified (loại trừ giả thuyết đơn giản) |
+| c=64/128: chờ DB/pool nội bộ chiếm 58–61 % latency p50 (nonstream), `db_acquire_us` p50 17,8–19,2 ms ở c=128 | `quota::reserve`/`quota::settle` ghi đồng bộ + `keys::select` `BEGIN IMMEDIATE` + 2 SELECT đọc trên pool `max_connections=8`, `busy_timeout=5000` | Đo được (local mock độ trễ 0; xem HYP-480) |
 
 ## 4. Đề xuất tối ưu cho rsrouter (xếp theo tác động ước tính, không sửa code trong HYP-476)
 
-1. **Cao — giảm chi phí ghi đồng bộ của quota trên mỗi request.** Hiện `reserve` + `settle` là hai lượt ghi SQLite
-   đồng bộ/request (`src/proxy/mod.rs:359,548`; `src/quota/mod.rs:186-390`), cạnh tranh write lock và pool 8
-   connection. Hướng: gom settle + usage log vào một writer task (có ack khi cần header quota), hoặc giữ reservation
-   trong bộ nhớ cho key có quota rồi flush định kỳ nhưng phải bảo toàn tính đúng của 429 và `x-quota-used-*`;
-   trước khi sửa cần instrumentation thời gian chờ `begin_immediate`/`settle` ở c=64–128 để xác nhận [Giả thuyết
-   chưa đo — tác động cao nếu DB là nghẽn].
-2. **Trung bình — giảm truy vấn đọc trên hot path.** Cache row client key (kèm `auth_version`), alias + target list
-   theo TTL/invalidation để bỏ các `SELECT` mỗi request (`src/client_key.rs:304`, `src/routing/targets.rs:96-117`).
-   Hiệu quả rõ ở tải cao nếu pool bị tranh bởi đọc/ghi [Giả thuyết chưa đo].
-3. **Trung bình/thấp — tuning SQLite/pool.** Cân nhắc `mmap_size`/`cache_size` (9Router đang dùng 30 MB/64 MiB —
-   `src/lib/db/schema.js`), nâng `MAX_CONNECTIONS` quá 8 (`src/db/mod.rs:28`) hoặc tách connection cho writer; đo lại
-   thời gian chờ pool trước khi đổi [Giả thuyết chưa đo].
-4. **Thấp — tuning HTTP client upstream.** Đặt tường minh `pool_max_idle_per_host`, TCP keepalive, HTTP/2 nếu
-   upstream hỗ trợ (`src/state.rs:117-123`); hiện chưa có bằng chứng là nghẽn [Giả thuyết chưa đo].
+> **Cập nhật HYP-480 (16/12/2026):** bốn mục 1–4 đã được đo bằng timing nội bộ HYP-485 ở c=4,8,64,128
+> (`scripts/qa/results/bench-concurrency-20261216-hyp480/`, phân tích ở `docs/bench.md` §HYP-480). Lần đo chạy
+> local với router release `c53705e` trước mock độ trễ 0 (không có key live ở runner), nên là **upper-bound tranh
+> chấp nội bộ**, không phải số live; kết luận dưới đây dựa trên các bucket đo được, không suy diễn throughput.
+
+1. **Cao — giảm chi phí ghi đồng bộ của quota trên mỗi request. `[Có bằng chứng — đáng làm]`**
+   Hiện `reserve` + `settle` là hai lượt ghi SQLite đồng bộ/request (`src/proxy/mod.rs:378,577`;
+   `src/quota/mod.rs:186-235,356-431`), cạnh tranh write lock và pool 8 connection. Số đo HYP-480 ở c=128:
+   `quota_reserve_us` p50/p95 = **8,9/18,9 ms** (nonstream) và **9,4/31,1 ms** (stream);
+   `quota_settle_us` p50/p95 = **26,7/40,4 ms** (nonstream) và **30,3/52,1 ms** (stream); riêng hai bucket này
+   cộng lại đã ~35,6 ms (nonstream) / ~39,7 ms (stream) p50. Hướng: gom settle + usage log vào một writer task
+   (có ack khi cần header quota), hoặc giữ reservation trong bộ nhớ cho key có quota rồi flush định kỳ nhưng phải
+   bảo toàn tính đúng của 429 và `x-quota-used-*`; đo lại cùng harness sau khi đổi.
+2. **Trung bình — giảm truy vấn đọc trên hot path. `[Có bằng chứng — đáng làm; phần lớn là chờ pool, không phải chi phí query thuần]`**
+   Cache row client key (kèm `auth_version`), alias + target list theo TTL/invalidation để bỏ các `SELECT` mỗi
+   request (`src/client_key.rs:249-275`, `src/routing/targets.rs:85-134`). Số đo HYP-480 ở c=128:
+   `select_client_key_us` p50/p95 = **7,3/17,8 ms** (nonstream), **8,8/17,6 ms** (stream);
+   `select_targets_us` p50/p95 = **7,5/17,7 ms** (nonstream), **8,3/14,0 ms** (stream); ở c=64 p95 là
+   5,7–7,0 ms. Hai timing này bao gồm cả thời gian acquire connection đọc (không nằm trong `db_acquire_us`), nên
+   bỏ được hai round-trip pool/request sẽ giảm áp lực pool rõ rệt; cần đo lại sau khi sửa pool để tách phần query
+   thuần.
+3. **Trung bình/thấp — tuning SQLite/pool. `[Có bằng chứng — đáng làm phần pool/writer; riêng mmap_size/cache_size chưa chứng minh]`**
+   `db_acquire_us` p50 tăng từ ~0,05 ms ở c=8 lên **4,5–7,4 ms** ở c=64 và **17,8–19,2 ms** ở c=128; p95 ở c=128 là
+   **28,2–40,1 ms** trên pool `max_connections=8` (`src/db/mod.rs:28,142-143`). `tx_begin_immediate_us` cũng tăng
+   tương ứng (p95 31,9–42,2 ms ở c=128) trong khi `tx_busy_retries` = 0 — `busy_timeout=5000` (`src/db/mod.rs:118`)
+   biến tranh chấp thành thời gian chờ chứ không thành lỗi/retry. Hướng có bằng chứng: tách/điều phối writer
+   connection, tăng hoặc tách pool đọc/ghi, tránh giữ connection qua transaction dài (`src/db/mod.rs:419-480`), rồi
+   đo lại `db_acquire_us`/`tx_begin_immediate_us`. `mmap_size`/`cache_size` (9Router dùng 30 MB/64 MiB —
+   `src/lib/db/schema.js`) vẫn là giả thuyết chưa tách riêng trong lần đo này.
+4. **Thấp — tuning HTTP client upstream. `[Không có bằng chứng — bác bỏ ưu tiên ở vòng này]`**
+   Mọi bucket timing nội bộ đo được đều tập trung ở DB/pool; ở c=128 (nonstream) tổng 5 bucket top-level chiếm
+   **60,9 %** latency p50 (59 880 µs / 98,3 ms), và không có bucket nào đo thời gian chờ connection HTTP tới
+   upstream. Chưa có bằng chứng `pool_max_idle_per_host`/TCP keepalive/HTTP2 (`src/state.rs:117-123`) là nghẽn,
+   nên **bác bỏ việc ưu tiên sửa mục này** trước 1–3; nếu vẫn muốn xét, cần thêm instrumentation thời gian chờ
+   connection/upstream với upstream thật trước khi kết luận.
 5. **Không phải tối ưu code — tách phép đo thuần proxy.** Nếu muốn con số overhead router không lẫn prompt chèn,
    tắt injection phía 9Router (thao tác cấu hình ngoài repo) rồi chạy lại cùng harness với n≥30 mẫu/ô và soak
    15–30 phút; ghi CPU/lock/connection cả hai bên để chuyển các giả thuyết §3 sang bằng chứng định lượng.
@@ -183,5 +208,11 @@ bộ**, nên nếu muốn tăng trần hơn nữa thì đây là chỗ đầu ti
   một round ở cửa sổ riêng sau lần chính.
 - **Một alias/prompt:** chỉ `ds-flash`, prompt ngắn `c1-short-vi`, `max_tokens=32`; chưa đo prompt dài/code-heavy,
   stream dài, nhiều alias đồng thời hay soak dài.
+- **HYP-480 là phép đo local, không phải live:** mock upstream độ trễ 0 + SQLite mới/trống trên runner 14 CPU; là
+  upper-bound tranh chấp nội bộ, không dùng để so throughput với HYP-476. c=4/8 chỉ có 16/32 request/cell nên
+  p95/p99 ở các mức đó nhiễu; `quota_settle_us` của stream chạy trong finaliser sau `[DONE]`, nên tỷ lệ "DB wait /
+  latency" của stream là mức chiếm tài nguyên/chờ gián tiếp, không hoàn toàn trên đường trả response. Timing chưa
+  tách thời gian acquire pool của read query khỏi thời gian chạy câu SELECT, và chưa đo thời gian chờ connection
+  HTTP upstream.
 - Vì vậy các % trong `docs/bench.md` là **quan sát trong cửa sổ đo**, không phải hằng số; kết luận nhân quả ở §3
   được đánh dấu rõ mức bằng chứng và cần profiling để xác nhận.

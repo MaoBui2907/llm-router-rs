@@ -14,7 +14,90 @@ Dữ liệu thô (commit trong repo):
 | **sau hotfix — T1** | `scripts/qa/results/bench-20261214-posthotfix-t1/` | đúng ô từng hỏng nặng nhất (`ds-pro/nonstream`, 10 mẫu/ô, 20 request) — xem §P1 |
 | **sau hotfix — T2** | `scripts/qa/results/bench-20261214-posthotfix/` | đo A/B đầy đủ 80 request (2 alias × 2 endpoint × 2 mode, 10 mẫu/ô) trên bản đã vá — xem §P1 |
 
-## HYP-476 — benchmark tải song song 15/12/2026 (mới nhất)
+## HYP-480 — đo thời gian chờ nội bộ DB ở c=64/128 (16/12/2026)
+
+Tiếp nối HYP-476 và dùng instrumentation HYP-485 (merge ở `c53705e`). Mục tiêu: đo **thời gian chờ bên trong
+router** (reserve/settle/BEGIN IMMEDIATE/busy-retry, chọn key, acquire pool, SELECT client key, SELECT
+alias+targets) ở c = 64 và 128, tách khỏi nhiễu upstream, để chốt mục nào trong `docs/perf-analysis.md` §4 có
+bằng chứng.
+
+Runner của campaign này **không có key live** (`RSROUTER_API_KEY`/`NINEROUTER_API_KEY` không có trong môi
+trường), nên lần đo chạy ở chế độ `--local` của `scripts/qa/bench-concurrency.mjs`: router release dựng từ
+`c53705e` trước `scripts/qa/mock-upstream-latency.mjs` độ trễ 0 (TTFT 0 ms, token gap 0 ms, 4 token, body 0 ms),
+SQLite file mới, seed provider preset → mock URL + alias `ds-flash` + client key hạn mức vô hạn qua form admin.
+Đây là **upper-bound tranh chấp nội bộ**; throughput tuyệt đối **không so được** với số live HYP-476.
+
+Dữ liệu thô (đã commit):
+
+| lần chạy | thư mục | nội dung |
+|---|---|---|
+| chính | `scripts/qa/results/bench-concurrency-20261216-hyp480/` | `ds-flash`, stream + nonstream, c = 4,8,64,128, 4 round/level (16/32/256/512 request mỗi mode, tổng 1632), 3 file `results.jsonl` · `summary.json` · `report.md` |
+
+Điều kiện: 2026-12-16 05:34:39–05:34:45 UTC (`05:34:39.388 → 05:34:45.774` theo `summary.json`),
+Linux x86_64 14 CPU, node v22.24.0, router release commit `c53705e`, harness commit `3b967c2`, warm-up 2
+request/endpoint/mode, `max_tokens=32`, prompt `c1-short-vi`, `LOG_FORMAT=json` (log router cục bộ, đã gitignore).
+**1632/1632 request HTTP 200, 0 lỗi**, `matchedEvents == requests` cho mọi cell, 0 dòng log lỗi parse.
+`tx_busy_retries = 0` ở mọi cell.
+
+### HTTP ngoài (tham chiếu, không so với live)
+
+| mode | c | req ok/total | req/s | lat p50 ms | lat p95 ms | lat p99 ms | TTFT p50 ms |
+|---|---:|---|---:|---:|---:|---:|---:|
+| stream | 64 | 256/256 | 801,25 | 70,3 | 102,8 | 111,8 | 40,6 |
+| stream | 128 | 512/512 | 966,40 | 114,7 | 152,0 | 161,0 | 83,3 |
+| nonstream | 64 | 256/256 | 1152,63 | 44,8 | 61,0 | 90,6 | — |
+| nonstream | 128 | 512/512 | 1161,79 | 98,3 | 119,9 | 135,5 | — |
+
+### Thời gian chờ nội bộ — top-level buckets (µs, p50 / p95)
+
+Năm bucket **rời nhau** (không lồng nhau): `quota_reserve_us`, `quota_settle_us`, `key_select_us`,
+`select_client_key_us`, `select_targets_us`. `tx_begin_immediate_us` và `db_acquire_us` **lồng** trong
+reserve/key_select (và `db_acquire_us` nằm trong `tx_begin_immediate_us`) — không cộng dồn; `db_acquire_us` chỉ
+đếm acquire của `BEGIN IMMEDIATE`, còn thời gian acquire pool bên trong hai câu SELECT đọc nằm trong chính
+`select_client_key_us`/`select_targets_us`.
+
+| mode | c | db_acquire | tx_begin_immediate | quota_reserve | quota_settle | key_select | select_client_key | select_targets |
+|---|---:|---|---|---|---|---|---|---|
+| stream | 64 | 4515,5 / 13405,0 | 7601,5 / 19611,8 | 3076,0 / 11264,5 | 8741,0 / 20183,3 | 3772,0 / 10340,0 | 1791,0 / 6311,3 | 1979,5 / 7017,0 |
+| stream | 128 | 19211,5 / 40065,8 | 20868,0 / 42247,7 | 9387,0 / 31056,4 | 30332,0 / 52088,9 | 10321,5 / 16585,4 | 8762,5 / 17637,8 | 8270,0 / 13956,1 |
+| nonstream | 64 | 7448,0 / 14290,0 | 8458,5 / 17139,8 | 4056,0 / 11583,5 | 11492,0 / 21125,3 | 4414,5 / 9015,5 | 3100,0 / 5676,8 | 3250,0 / 5618,8 |
+| nonstream | 128 | 17790,0 / 28228,3 | 18922,5 / 31906,1 | 8886,0 / 18929,9 | 26692,0 / 40383,3 | 9517,0 / 18347,8 | 7287,5 / 17750,8 | 7497,5 / 17734,5 |
+
+Ở mức thấp (c=4/8, n=16/32 mỗi cell) p50 vẫn ~0,05–0,2 ms cho các bucket trên (trừ dao động đơn lẻ làm p95
+vài ms); p50 tổng 5 bucket top-level chỉ chiếm ~2–19 % latency p50. Từ c=64, p50 `db_acquire` tăng lên
+4,5–7,4 ms và tới c=128 là **17,8–19,2 ms**; p95 `db_acquire` ở c=128 là **28,2–40,1 ms**. p50 tổng 5 bucket
+top-level so với latency p50:
+
+| mode | c | tổng top-level p50 (µs) | latency p50 (ms) | tỷ lệ |
+|---|---:|---:|---:|---:|
+| stream | 64 | 19 359,5 | 70,3 | 27,5 %* |
+| stream | 128 | 67 073,0 | 114,7 | 58,5 %* |
+| nonstream | 64 | 26 312,5 | 44,8 | 58,7 % |
+| nonstream | 128 | 59 880,0 | 98,3 | 60,9 % |
+
+\* Với stream, `quota_settle_us` chạy trong finaliser sau khi client đã nhận `[DONE]` (dòng `proxied stream`
+phát sau settle), nên tỷ lệ này là **mức chiếm tài nguyên/chờ gián tiếp**, không phải toàn bộ nằm trên đường
+trả response; với nonstream settle nằm trước khi trả response nên là critical path trực tiếp.
+
+### Quan sát chính
+
+- **Không có `tx_busy_retries`**: `busy_timeout=5000` hấp thụ tranh chấp; thời gian chờ lock thể hiện thành
+  `db_acquire_us`/`tx_begin_immediate_us`/`quota_reserve_us`/`key_select_us` chứ không thành retry SQLITE_BUSY.
+- **Từ c=64 trở lên, nghẽn nội bộ là DB/pool/write-lock**: pool `max_connections=8` bị bão hoà; p50
+  `db_acquire` nhảy ~100–400 lần so với c=8; `quota_reserve` + `quota_settle` + `key_select` + hai SELECT đọc
+  chiếm ~59–61 % latency p50 ở c=128 (nonstream).
+- **Quota write đồng bộ là ứng viên số 1** (`quota_reserve` p95 19–31 ms; `quota_settle` p95 40–52 ms ở c=128);
+  **hai SELECT đọc mỗi request cũng tốn** (`select_client_key` p95 17,6–17,8 ms, `select_targets` p95 14,0–17,7 ms
+  ở c=128) nhưng phần lớn là chờ pool chung với writer, không phải chi phí query thuần.
+- **Client HTTP upstream chưa có bằng chứng nghẽn**: mọi bucket đo được đều nằm ở DB/pool; không có timing
+  riêng cho thời gian chờ connection upstream. Kết luận theo từng mục §4 ở `docs/perf-analysis.md`.
+
+Giới hạn: mock độ trễ 0 + SQLite mới/trống + một alias/prompt + n nhỏ ở c=4/8; chưa đo CPU profile, chưa đo
+soak dài, chưa tách thời gian acquire pool của read query khỏi thời gian chạy câu SELECT. Cách tái lập:
+`cargo build --release && node scripts/qa/bench-concurrency.mjs --local --levels 4,8,64,128 --rounds 4 --mode both --aliases ds-flash --warmup 2 --out scripts/qa/results/bench-concurrency-20261216-hyp480`
+(chi tiết cờ ở `scripts/qa/bench-concurrency.md`).
+
+## HYP-476 — benchmark tải song song 15/12/2026
 
 Đo end-to-end `rsrouter.maobui.com` vs `router.maobui.com` bằng harness mới
 `scripts/qa/bench-concurrency.mjs` (cách chạy: `scripts/qa/bench-concurrency.md`). Khác với HYP-472 (tuần tự,
