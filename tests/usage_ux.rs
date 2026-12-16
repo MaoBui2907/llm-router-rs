@@ -279,7 +279,7 @@ async fn the_log_table_renders_one_page_and_asks_for_the_rest_with_a_cursor() {
     // The count lives inside the sentinel's `<td>`, which is what makes it legal.
     let sentinel_cell = fragment
         .body
-        .split("<td colspan=\"13\"")
+        .split("<td colspan=\"8\"")
         .nth(1)
         .expect("a sentinel cell");
     assert!(
@@ -361,6 +361,97 @@ async fn last_page_cursor(browser: &mut Browser) -> String {
             .expect("a page that is not the last one offers another");
     }
     panic!("pagination must reach the last page");
+}
+
+// ---------------------------------------------------------------------------
+// HYP-491 — the list keeps 8 columns, the rest lives in the row dialog
+// ---------------------------------------------------------------------------
+
+/// The header row's `<th>` texts, in document order, tags stripped.
+fn header_labels(html: &str) -> Vec<String> {
+    let Some(start) = html.find("<thead>") else {
+        return Vec::new();
+    };
+    let Some(end) = html[start..].find("</thead>") else {
+        return Vec::new();
+    };
+    html[start..start + end]
+        .split("<th")
+        .skip(1)
+        .filter_map(|chunk| {
+            let (_, rest) = chunk.split_once('>')?;
+            Some(rest.split("</th>").next()?.trim().to_string())
+        })
+        .collect()
+}
+
+/// HYP-491: `/usage` shows exactly the 8 columns the operator asked for, in the
+/// order Time · Key · Alias · Provider · Model · Status · Latency · TTFT; every
+/// row renders one cell per header, the sentinel spans 8, and the fields that
+/// left the table (tokens, cost) are still in that row's dialog.
+#[tokio::test]
+async fn the_usage_table_keeps_only_the_eight_requested_columns() {
+    let (_harness, mut browser, _key_id) = seeded(2).await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        header_labels(&page.body),
+        vec![
+            "Thời điểm",
+            "Key",
+            "Alias",
+            "Provider",
+            "Model upstream",
+            "Kết quả",
+            "Latency",
+            "TTFT",
+        ],
+        "the header is exactly the 8 requested columns, in order: {}",
+        page.body
+    );
+
+    let body_start = page.body.find("<tbody>").expect("a tbody");
+    let body_end = page.body.find("</tbody>").expect("a closing tbody");
+    let tbody = &page.body[body_start..body_end];
+
+    let mut cells_per_row = Vec::new();
+    for chunk in tbody.split("<tr data-request-id=\"").skip(1) {
+        let row = chunk.split("</tr>").next().unwrap_or("");
+        cells_per_row.push(row.matches("<td").count());
+    }
+    assert_eq!(cells_per_row, vec![8, 8], "each row carries 8 cells: {tbody}");
+    assert!(
+        tbody.contains("<td colspan=\"8\""),
+        "the sentinel spans the same 8 columns: {tbody}"
+    );
+    assert!(
+        !tbody.contains("colspan=\"13\""),
+        "no stale 13-column sentinel: {tbody}"
+    );
+    // Provider is the newly visible column, and it uses the row's real value.
+    assert!(
+        tbody.contains("<td>deepseek</td>"),
+        "the Provider cell renders the row's provider: {tbody}"
+    );
+
+    // Tokens and cost left the table, not the product.
+    for gone in ["Prompt", "Completion", "Cached", "1\u{202f}000", "1.234567"] {
+        assert!(
+            !tbody.contains(gone),
+            "{gone} must no longer be a table cell: {tbody}"
+        );
+    }
+
+    let dialog = browser.get("/usage/ux-001/dialog").await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    for expected in ["deepseek", "1\u{202f}000", "500", "200", "1.234567"] {
+        assert!(
+            dialog.body.contains(expected),
+            "the dialog still carries {expected}: {}",
+            dialog.body
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
