@@ -827,7 +827,10 @@ async fn insert_key(
         .await;
 
         match result {
-            Ok(done) => return Ok((done.last_insert_rowid(), generated)),
+            Ok(done) => {
+                state.hot_cache.invalidate_key(&generated.key_id);
+                return Ok((done.last_insert_rowid(), generated));
+            }
             Err(error) if is_unique_key_id(&error) && attempt < 4 => {
                 tracing::warn!(attempt, "key_id collision, regenerating");
                 continue;
@@ -891,6 +894,7 @@ async fn update(
     .bind(now_ms)
     .execute(&state.pool)
     .await?;
+    state.hot_cache.invalidate_key(&existing.key_id);
 
     tracing::info!(client_key_id = id, "client key updated");
     Ok(form_redirect("/keys?ok=key_updated"))
@@ -905,16 +909,16 @@ async fn revoke(
     session.verify_csrf(&form.csrf)?;
     let now_ms = state.now();
 
-    let result = sqlx::query(
+    let revoked_key_id: Option<String> = sqlx::query_scalar(
         "UPDATE client_key SET revoked_at = ?2, auth_version = auth_version + 1, updated_at = ?2 \
-          WHERE id = ?1 AND revoked_at IS NULL",
+          WHERE id = ?1 AND revoked_at IS NULL RETURNING key_id",
     )
     .bind(id)
     .bind(now_ms)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await?;
 
-    if result.rows_affected() == 0 {
+    let Some(key_id) = revoked_key_id else {
         // Either the key does not exist or it was already revoked — both mean the
         // session's cached view is stale. A refused write still answers `200`
         // with the unchanged table plus a `danger` flash: htmx does not swap a
@@ -923,9 +927,11 @@ async fn revoke(
         return TableTemplate::load(&state, &session)
             .await?
             .answer("danger", "Key không tồn tại hoặc đã bị thu hồi.");
-    }
+    };
 
-    // The bucket belongs to a key that must stop working *now*.
+    // The bucket belongs to a key that must stop working *now*, and the very next
+    // request must re-read the revoked row instead of the hot-cache copy.
+    state.hot_cache.invalidate_key(&key_id);
     state.rate_limiter.forget(id);
     tracing::info!(client_key_id = id, "client key revoked");
     let message = view::flash_ok("key_revoked").unwrap_or_default();
@@ -965,6 +971,7 @@ async fn rotate(
     .bind(now_ms)
     .execute(&state.pool)
     .await?;
+    state.hot_cache.invalidate_key(&existing.key_id);
 
     state.rate_limiter.forget(id);
     tracing::info!(client_key_id = id, "client key rotated");

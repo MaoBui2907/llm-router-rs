@@ -1427,6 +1427,9 @@ async fn a_decision_alias_cannot_shadow_the_llm_alias_of_the_same_name() {
         .execute(&harness.state.pool)
         .await
         .unwrap();
+    // HYP-487: this hand-edited row bypasses the admin write hooks, so flush the
+    // routing cache explicitly (the equivalent of waiting out the safety TTL).
+    harness.state.hot_cache.invalidate_routing();
     let reply = harness
         .client()
         .post_json("/v1/chat/completions", &chat_body("flash"), Some(&key))

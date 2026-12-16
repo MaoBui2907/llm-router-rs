@@ -100,13 +100,16 @@ async fn live_targets_inner(
     alias_id: i64,
     plane: &str,
 ) -> Result<Vec<Target>, sqlx::Error> {
+    if let Some(rows) = state.hot_cache.targets(alias_id, plane) {
+        return Ok(rows);
+    }
     // `a.plane = ?2` **and** the matching provider capability: an alias on the
     // decision plane that points at an LLM-only provider is a configuration the
     // admin API refuses (`plane_mismatch`), and if one ever reaches the data plane
     // (hand-edited row, capability toggled off after the alias existed) it must
     // fall out here as "no live target" instead of being sent to a `/systemone`
     // path the provider does not serve.
-    sqlx::query_as(
+    let rows: Vec<Target> = sqlx::query_as(
         "SELECT t.id, t.provider_id, p.uid AS provider_uid, p.name AS provider_name, \
                 p.base_url, p.auth_kind, p.key_strategy, p.key_sticky_limit, \
                 t.upstream_model, \
@@ -127,7 +130,9 @@ async fn live_targets_inner(
     .bind(alias_id)
     .bind(plane)
     .fetch_all(&state.pool)
-    .await
+    .await?;
+    state.hot_cache.put_targets(alias_id, plane, rows.clone());
+    Ok(rows)
 }
 
 /// How the alias rotates its targets (`docs/routing.md §3`).

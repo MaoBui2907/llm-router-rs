@@ -110,7 +110,10 @@ pub(crate) async fn resolve_alias(
     alias: &str,
     plane: Plane,
 ) -> Result<Option<Alias>, sqlx::Error> {
-    sqlx::query_as(
+    if let Some(row) = state.hot_cache.alias(alias, plane.as_str()) {
+        return Ok(Some(row));
+    }
+    let row: Option<Alias> = sqlx::query_as(
         "SELECT a.id, a.alias, a.enabled AS enabled, \
                 (a.archived_at IS NOT NULL) AS archived, \
                 a.target_strategy, a.sticky_limit \
@@ -120,7 +123,13 @@ pub(crate) async fn resolve_alias(
     .bind(alias)
     .bind(plane.as_str())
     .fetch_optional(&state.pool)
-    .await
+    .await?;
+    if let Some(row) = &row {
+        state
+            .hot_cache
+            .put_alias(alias, plane.as_str(), row.clone());
+    }
+    Ok(row)
 }
 
 /// Whether `alias` exists at all, on **either** plane.

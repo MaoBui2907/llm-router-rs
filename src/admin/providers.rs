@@ -1872,6 +1872,10 @@ async fn enable_preset(
         }
     };
 
+    // Both branches above wrote a row the target query joins (`enabled` or the new
+    // provider row): drop every cached alias/target list before answering.
+    state.hot_cache.invalidate_routing();
+
     // The first key is optional here: Ollama takes none, and an admin may want to
     // enable the connection before pasting a key. A pasted key goes through the
     // same validation as every other key entry.
@@ -2071,6 +2075,8 @@ async fn create(
         }
         Err(err) => return Err(err.into()),
     };
+
+    state.hot_cache.invalidate_routing();
 
     // The provider row exists but carries no key: `auth_kind='none'` is a legal
     // interim state, and it is exactly what keeps B1 true if the key insert
@@ -2359,6 +2365,7 @@ async fn update(
         .bind(now_ms())
         .execute(&state.pool)
         .await?;
+        state.hot_cache.invalidate_routing();
         tracing::info!(
             provider_id = existing.id,
             key_strategy = %key_strategy,
@@ -2482,6 +2489,11 @@ async fn update(
         Err(err) => return Err(err.into()),
     }
 
+    // The provider columns that feed [`crate::routing::targets::Target`] (base_url,
+    // auth_kind comes from the key path below, capabilities, headers, strategy)
+    // changed: evict the cached target lists immediately.
+    state.hot_cache.invalidate_routing();
+
     if remove_key {
         demote_to_none(&state, &existing).await?;
     } else if let Some(key) = input.api_key.as_deref() {
@@ -2534,6 +2546,7 @@ async fn toggle(
             "Provider không tồn tại hoặc đã bị archive.".to_string(),
         ));
     }
+    state.hot_cache.invalidate_routing();
     // The grid is the answer: `#providers-grid` is swapped in place, so the
     // switch flips without a reload, without a scroll jump and without the old
     // `?open=<slug>` second/third request that made the dialog flicker.
@@ -2577,6 +2590,7 @@ async fn archive(
         .bind(now_ms())
         .execute(&state.pool)
         .await?;
+    state.hot_cache.invalidate_routing();
 
     tracing::info!(provider_id = row.id, provider = %row.name, "provider archived");
     let message = view::flash_ok("provider_archived").unwrap_or_default();
