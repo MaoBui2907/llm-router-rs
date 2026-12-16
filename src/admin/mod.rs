@@ -411,6 +411,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     Router::new()
         .route("/login", get(login_page).post(login))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/static/{*path}", get(static_file))
         .merge(protected)
         // A mistyped admin URL is still an operator looking at the dashboard, so
@@ -755,15 +756,43 @@ async fn static_file(Path(path): Path<String>) -> Response {
             include_str!("../static/vendor/bootstrap.bundle.min.js").as_bytes(),
             "application/javascript; charset=utf-8",
         ),
+        // Site icons + web manifest (HYP-478): same embedded-only rule, so the
+        // dashboard still needs no writable static directory at runtime.
+        "favicon.ico" => (
+            include_bytes!("../static/favicon.ico").as_slice(),
+            "image/x-icon",
+        ),
+        "favicon.svg" => (
+            include_str!("../static/favicon.svg").as_bytes(),
+            "image/svg+xml",
+        ),
+        "apple-touch-icon.png" => (
+            include_bytes!("../static/apple-touch-icon.png").as_slice(),
+            "image/png",
+        ),
+        "site.webmanifest" => (
+            include_str!("../static/site.webmanifest").as_bytes(),
+            "application/manifest+json",
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
+    embedded_asset(body, content_type)
+}
+
+/// `GET /favicon.ico` — browsers ask for this at the origin root even when the
+/// `<head>` declares `/static/favicon.ico`; same embedded bytes, no disk read.
+async fn favicon_ico() -> Response {
+    embedded_asset(include_bytes!("../static/favicon.ico"), "image/x-icon")
+}
+
+fn embedded_asset(body: &'static [u8], content_type: &'static str) -> Response {
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
-        body.to_vec(),
+        body,
     )
         .into_response()
 }

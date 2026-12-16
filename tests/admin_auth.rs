@@ -392,8 +392,59 @@ async fn static_assets_are_served_from_the_binary() {
     assert_eq!(htmx.status, 200);
     assert!(htmx.body.contains("htmx"));
 
+    // HYP-478: icons + web manifest are embedded and served with their own
+    // content types, at `/static/...` and at the root `/favicon.ico` browsers
+    // request by default.
+    let ico = browser.get("/static/favicon.ico").await;
+    assert_eq!(ico.status, 200);
+    assert_eq!(ico.header("content-type"), Some("image/x-icon"));
+    assert!(
+        ico.body.starts_with("\u{0}\u{0}\u{1}\u{0}"),
+        "ICO magic số 1"
+    );
+    assert_eq!(ico.header("cache-control"), Some("public, max-age=3600"));
+    let root_ico = browser.get("/favicon.ico").await;
+    assert_eq!(root_ico.status, 200);
+    assert_eq!(root_ico.header("content-type"), Some("image/x-icon"));
+    assert_eq!(root_ico.body, ico.body, "root và /static phải cùng byte");
+
+    let svg = browser.get("/static/favicon.svg").await;
+    assert_eq!(svg.status, 200);
+    assert_eq!(svg.header("content-type"), Some("image/svg+xml"));
+    assert!(svg.body.contains("<svg") && svg.body.contains("viewBox"));
+
+    let touch = browser.get("/static/apple-touch-icon.png").await;
+    assert_eq!(touch.status, 200);
+    assert_eq!(touch.header("content-type"), Some("image/png"));
+    assert!(
+        touch.body.contains("\u{fffd}PNG\r\n\u{1a}\n"),
+        "PNG signature (byte 0x89 bị decode lossy thành U+FFFD)"
+    );
+
+    let manifest = browser.get("/static/site.webmanifest").await;
+    assert_eq!(manifest.status, 200);
+    assert_eq!(
+        manifest.header("content-type"),
+        Some("application/manifest+json")
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&manifest.body).expect("manifest phải là JSON hợp lệ");
+    assert!(parsed["name"].as_str().is_some_and(|v| !v.is_empty()));
+    let icons = parsed["icons"].as_array().expect("manifest có icons");
+    assert!(icons
+        .iter()
+        .any(|icon| icon["src"] == "/static/favicon.svg"));
+    assert!(icons
+        .iter()
+        .any(|icon| icon["src"] == "/static/apple-touch-icon.png"));
+
     // No path traversal surface: only the known names exist.
-    for path in ["/static/../Cargo.toml", "/static/base.html", "/static/nope"] {
+    for path in [
+        "/static/../Cargo.toml",
+        "/static/base.html",
+        "/static/nope",
+        "/static/favicon.ico/../Cargo.toml",
+    ] {
         let reply = browser.get(path).await;
         assert_eq!(reply.status, 404, "{path}");
     }
