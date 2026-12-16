@@ -131,7 +131,11 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
     // records its internal wait times here; without a scope those helpers are
     // no-ops, so admin paths and unit tests are unaffected.
     let timings = timing::RequestTimings::new();
-    timing::scope(timings.clone(), proxy_completions_inner(state, request, plane, timings)).await
+    timing::scope(
+        timings.clone(),
+        proxy_completions_inner(state, request, plane, timings),
+    )
+    .await
 }
 
 async fn proxy_completions_inner(

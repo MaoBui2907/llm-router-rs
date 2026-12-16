@@ -363,7 +363,7 @@ const POSITIVE_TIMING_FIELDS: [&str; 7] = [
 ];
 
 /// Find the JSON log line carrying `event` and return its `fields` object.
-fn fields_of<'a>(stdout: &'a str, event: &str) -> &'a serde_json::Map<String, serde_json::Value> {
+fn fields_of(stdout: &str, event: &str) -> serde_json::Map<String, serde_json::Value> {
     let line = stdout
         .lines()
         .rfind(|line| line.contains(event))
