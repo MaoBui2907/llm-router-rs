@@ -158,8 +158,8 @@ async fn the_four_stat_cards_summarise_only_the_100_most_recent_requests() {
         page.body
     );
     assert!(
-        page.body.contains("khoảng 99 giây"),
-        "the note names the wall-clock span: {}",
+        page.body.contains("khoảng 1.6 phút"),
+        "the note names the wall-clock span (99 s = 1.65 min → 1.6 phút): {}",
         page.body
     );
     // The 10 older rows are outside the window: their numbers must not leak in.
@@ -215,7 +215,7 @@ async fn an_empty_usage_log_shows_four_dashes_and_no_panic() {
 async fn a_single_request_has_no_rate_but_still_has_averages() {
     let (harness, mut browser, key_id) = boot_with_key().await;
     let mut tx = harness.state.pool.begin().await.expect("tx");
-    insert_row(&mut tx, key_id, &SeedRow::full("only".to_string(), NOW)).await;
+    insert_row(&mut *tx, key_id, &SeedRow::full("only".to_string(), NOW)).await;
     tx.commit().await.expect("commit");
 
     let page = browser.get("/usage").await;

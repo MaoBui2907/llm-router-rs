@@ -1621,7 +1621,7 @@ mod tests {
         assert_eq!(window.token_rate, "1515.15");
         assert_eq!(window.avg_ttft, "120 ms");
         assert_eq!(window.avg_latency, "900 ms");
-        assert!(window.span_note.contains("99 giây"));
+        assert!(window.span_note.contains("1.6 phút"));
         assert_eq!(window.window_label, "100 request gần nhất");
     }
 
