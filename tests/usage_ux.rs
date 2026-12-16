@@ -376,7 +376,7 @@ fn header_labels(html: &str) -> Vec<String> {
         return Vec::new();
     };
     html[start..start + end]
-        .split("<th")
+        .split("<th scope=\"col\"")
         .skip(1)
         .filter_map(|chunk| {
             let (_, rest) = chunk.split_once('>')?;
