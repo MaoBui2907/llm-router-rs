@@ -1,0 +1,40 @@
+{#- One usage data row, shared by page 1 (`usage/rows.html`) and the live poll
+    (`usage/live.html`) so a row that arrives by polling has exactly the same
+    cells, badges and row-dialog hook as one that arrived with the page. -#}
+{% import "macros.html" as ui %}
+{% macro usage_row(r) %}
+<tr data-request-id="{{ r.request_id }}" tabindex="0"
+    hx-get="/usage/{{ r.request_id }}/dialog" hx-target="#usage-row-dialog"
+    hx-swap="outerHTML" hx-push-url="false"
+    hx-trigger="click, keyup[key=='Enter']">
+  <td class="font-monospace">{{ r.ts }}</td>
+  <td>{{ r.key }}</td>
+  <td class="font-monospace">{{ r.alias }}</td>
+  <td class="font-monospace">{{ r.upstream_model }}{% if r.stream %} <span class="badge text-bg-info">SSE</span>{% endif %}</td>
+  <td class="text-end font-monospace">{{ r.prompt }}</td>
+  <td class="text-end font-monospace">{{ r.completion }}</td>
+  <td class="text-end font-monospace">{{ r.cached }}</td>
+  <td class="text-end font-monospace">{{ r.cost }}</td>
+  <td class="text-end font-monospace">
+    {% if !r.upstream_cost.is_empty() %}
+      {{ r.upstream_cost }}<span class="d-block small text-body-secondary">{% if r.upstream_note.is_empty() %}{{ r.upstream_cost_label }}{% else %}{{ r.upstream_cost_label }} · {{ r.upstream_note }}{% endif %}</span>
+    {% else %}
+      <span class="text-body-secondary" title="Upstream không báo cost cho request này — để trống, không phải 0">—</span>{% if !r.upstream_note.is_empty() %}<span class="d-block small text-body-secondary">{{ r.upstream_note }}</span>{% endif %}
+    {% endif %}
+  </td>
+  <td class="text-end font-monospace">
+    {% if !r.upstream_allowance.is_empty() %}
+      {{ r.upstream_allowance }}
+    {% else %}
+      <span class="text-body-secondary" title="Upstream không báo hạn mức cho request này — để trống, không phải 0">—</span>
+    {% endif %}
+  </td>
+  <td>
+    <span class="font-monospace">{{ r.status }}</span>
+    {% call ui::badge(r.badge_variant, r.outcome) %}
+    {% if r.missing_usage %}{% call ui::badge("warning", "thiếu usage") %}{% endif %}
+  </td>
+  <td class="text-end font-monospace">{{ r.latency }}</td>
+  <td class="text-end font-monospace">{{ r.ttft }}</td>
+</tr>
+{% endmacro %}

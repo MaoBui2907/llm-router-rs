@@ -440,3 +440,356 @@ async fn a_row_opens_a_dialog_with_that_rows_fields() {
         dialog.body
     );
 }
+
+// ---------------------------------------------------------------------------
+// HYP-495 — the usage log refreshes itself every ~5s
+// ---------------------------------------------------------------------------
+
+/// The `hx-get` URL of the page's polling element (the anchor row on a table
+/// page, or the empty state block), with HTML entities decoded.
+fn live_get_href(html: &str) -> String {
+    let start = html
+        .find("data-usage-live")
+        .unwrap_or_else(|| panic!("no live polling element: {html}"));
+    let rest = &html[start..];
+    let open = rest
+        .find("hx-get=\"")
+        .unwrap_or_else(|| panic!("live element has no hx-get: {html}"))
+        + 8;
+    let end = rest[open..].find('"').expect("closing quote");
+    rest[open..open + end].replace("&amp;", "&")
+}
+
+#[tokio::test]
+async fn usage_rows_refresh_every_five_seconds_without_reloading_the_page() {
+    let (harness, mut browser, key_id) = seeded(3).await;
+
+    let page = browser.get("/usage").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+
+    // The polling anchor is a table row, carries the auto-updating indicator and
+    // is driven by `app.js`'s custom event — no meta refresh, no full-page poll.
+    assert!(
+        page.body.contains("data-usage-live")
+            && page.body.contains("hx-trigger=\"lr-usage-refresh\"")
+            && page.body.contains("hx-target=\"this\"")
+            && page.body.contains("hx-swap=\"outerHTML\"")
+            && page.body.contains("hx-sync=\"this:drop\""),
+        "page carries the polling anchor: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("Đang tự cập nhật mỗi 5 giây"),
+        "the page says it is auto-updating: {}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("http-equiv=\"refresh\""),
+        "refreshing rows must not reload the whole page: {}",
+        page.body
+    );
+
+    // The anchor asks for rows newer than the newest row already on page 1
+    // (seeded(3): ux-002 is at NOW), preserving the current filters.
+    let live_href = live_get_href(&page.body);
+    assert!(
+        live_href.starts_with("/usage/live?") && live_href.contains(&format!("after={NOW}_")),
+        "anchor asks for rows newer than the newest shown: {live_href}"
+    );
+    assert!(
+        !live_href.contains("cursor="),
+        "the live poll must not share the pagination cursor: {live_href}"
+    );
+    let filtered = browser.get("/usage?alias=ds-flash&limit=25").await;
+    let filtered_href = live_get_href(&filtered.body);
+    assert!(
+        filtered_href.contains("alias=ds-flash")
+            && filtered_href.contains("limit=25")
+            && filtered_href.contains(&format!("after={NOW}_")),
+        "live poll preserves active filters and page size: {filtered_href}"
+    );
+
+    // The JS contract: a 5s timer owned by app.js, paused for hidden tabs / open
+    // dialogs / in-flight polls, cleared on pagehide. Browser behavior is verified
+    // on handover; this asserts the served script still implements those guards.
+    let script = browser.get("/static/app.js").await;
+    assert_eq!(script.status, 200, "{}", script.body);
+    for needle in [
+        "var USAGE_REFRESH_MS = 5000;",
+        "data-usage-live",
+        "lr-usage-refresh",
+        "document.hidden",
+        "dialog[open]",
+        "htmx-request",
+        "pagehide",
+        "clearInterval",
+    ] {
+        assert!(
+            script.body.contains(needle),
+            "app.js is missing the live-poll guard {needle:?}: {}",
+            script.body
+        );
+    }
+
+    // Simulate the poll after a request settles: the same anchor URL now returns
+    // the new row, a fresh anchor whose `after` advanced past it, and the row's
+    // own dialog hook — markup only, no page chrome, first token `<tr>`.
+    insert(
+        &harness.state.pool,
+        "ux-live-new",
+        NOW + 5_000,
+        key_id,
+        "ds-flash",
+    )
+    .await;
+    let live = browser.get(&live_href).await;
+    assert_eq!(live.status, 200, "{}", live.body);
+    assert!(
+        live.body.trim_start().starts_with("<tr"),
+        "the live answer must begin with a table row so htmx parses it in table context: {}",
+        live.body
+    );
+    assert!(
+        !live.body.contains("<html") && !live.body.contains("<table"),
+        "the live answer is a fragment, not a page: {}",
+        live.body
+    );
+    assert_eq!(
+        data_request_ids(&live.body),
+        vec!["ux-live-new".to_string()],
+        "the poll returns exactly the row that arrived after the anchor: {}",
+        live.body
+    );
+    assert!(
+        live.body.find("data-usage-live").unwrap() < live.body.find("data-request-id=\"").unwrap(),
+        "the replacement anchor must come before the prepended row: {}",
+        live.body
+    );
+    let next_href = live_get_href(&live.body);
+    assert!(
+        next_href.contains(&format!("after={}_", NOW + 5_000)),
+        "the returned anchor advances `after` to the new newest row: {next_href}"
+    );
+    assert!(
+        live.body.contains("/usage/ux-live-new/dialog")
+            && live.body.contains(r##"hx-target="#usage-row-dialog""##),
+        "a polled row is clickable like a page-1 row: {}",
+        live.body
+    );
+
+    // Nothing new: the poll returns only the (re-rendered) anchor, no rows.
+    let idle = browser.get(&next_href).await;
+    assert_eq!(idle.status, 200, "{}", idle.body);
+    assert!(idle.body.trim_start().starts_with("<tr"));
+    assert!(idle.body.contains("data-usage-live"));
+    assert!(
+        data_request_ids(&idle.body).is_empty(),
+        "an idle poll returns no duplicate rows: {}",
+        idle.body
+    );
+
+    // Filtering still applies to live rows: one matching / one non-matching arrival.
+    insert(
+        &harness.state.pool,
+        "ux-live-other-alias",
+        NOW + 6_000,
+        key_id,
+        "ds-pro",
+    )
+    .await;
+    insert(
+        &harness.state.pool,
+        "ux-live-match",
+        NOW + 7_000,
+        key_id,
+        "ds-flash",
+    )
+    .await;
+    let filtered_live = browser.get(&filtered_href).await;
+    assert_eq!(filtered_live.status, 200, "{}", filtered_live.body);
+    assert_eq!(
+        data_request_ids(&filtered_live.body),
+        vec!["ux-live-match".to_string()],
+        "the live poll applies the page's filters: {}",
+        filtered_live.body
+    );
+
+    // Newest-first ordering in the response, and malformed inputs are 400s.
+    let unfiltered_after_idle = {
+        // Same cursor the idle anchor carried, but unfiltered: both arrivals match.
+        let after = idle
+            .body
+            .split("after=")
+            .nth(1)
+            .and_then(|rest| rest.split(['&', '"']).next())
+            .expect("idle anchor carries after cursor");
+        browser.get(&format!("/usage/live?after={after}")).await
+    };
+    assert_eq!(
+        unfiltered_after_idle.status, 200,
+        "{}",
+        unfiltered_after_idle.body
+    );
+    assert_eq!(
+        data_request_ids(&unfiltered_after_idle.body),
+        vec![
+            "ux-live-match".to_string(),
+            "ux-live-other-alias".to_string()
+        ],
+        "live rows are rendered newest first: {}",
+        unfiltered_after_idle.body
+    );
+    let bad_after = browser.get("/usage/live?after=not-a-cursor").await;
+    assert_eq!(bad_after.status, 400, "{}", bad_after.body);
+    let bad_filter = browser.get("/usage/live?outcome=bogus").await;
+    assert_eq!(bad_filter.status, 400, "{}", bad_filter.body);
+}
+
+#[tokio::test]
+async fn a_burst_larger_than_one_live_page_is_drained_in_order_without_skips() {
+    let (harness, mut browser, key_id) = seeded(2).await;
+    // Page size 2, then 5 rows arrive before the first poll.
+    let page = browser.get("/usage?limit=2").await;
+    let mut href = live_get_href(&page.body);
+    for index in 1..=5 {
+        insert(
+            &harness.state.pool,
+            &format!("ux-burst-{index}"),
+            NOW + index * 1_000,
+            key_id,
+            "ds-flash",
+        )
+        .await;
+    }
+
+    let mut displayed: Vec<String> = Vec::new();
+    let mut delivered: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        let answer = browser.get(&href).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert!(answer.body.trim_start().starts_with("<tr"));
+        let batch = data_request_ids(&answer.body);
+        delivered.extend(batch.iter().cloned());
+        // htmx replaces the anchor with `[anchor, batch…]` above the existing
+        // rows, so the batch lands in front of everything already displayed.
+        let mut next = batch;
+        next.extend(displayed);
+        displayed = next;
+        href = live_get_href(&answer.body);
+    }
+    // Across the polls every burst row is delivered exactly once (no skip, no
+    // duplicate), and prepending each answer leaves the complete log newest-first.
+    delivered.sort();
+    assert_eq!(
+        delivered,
+        vec![
+            "ux-burst-1".to_string(),
+            "ux-burst-2".to_string(),
+            "ux-burst-3".to_string(),
+            "ux-burst-4".to_string(),
+            "ux-burst-5".to_string(),
+        ],
+        "every burst row is delivered exactly once"
+    );
+    assert_eq!(
+        displayed,
+        vec![
+            "ux-burst-5".to_string(),
+            "ux-burst-4".to_string(),
+            "ux-burst-3".to_string(),
+            "ux-burst-2".to_string(),
+            "ux-burst-1".to_string(),
+        ],
+        "prepending each batch reconstructs the full newest-first table"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_usage_page_also_polls_and_shows_the_first_row() {
+    let (harness, mut browser, key_id) = seeded(0).await;
+    let empty = browser.get("/usage").await;
+    assert_eq!(empty.status, 200, "{}", empty.body);
+    assert!(
+        empty.body.contains("Không có request nào khớp bộ lọc"),
+        "empty state stays intact: {}",
+        empty.body
+    );
+    assert!(
+        empty.body.contains("data-usage-live")
+            && empty.body.contains("hx-select=\"#usage-content\"")
+            && empty.body.contains("Đang tự cập nhật mỗi 5 giây"),
+        "the empty state also refreshes itself: {}",
+        empty.body
+    );
+    let poll_href = live_get_href(&empty.body);
+    assert!(
+        poll_href.starts_with("/usage?") && !poll_href.contains("/usage/live"),
+        "an empty page re-checks the filtered page until a row exists: {poll_href}"
+    );
+
+    insert(
+        &harness.state.pool,
+        "ux-first",
+        NOW + 1_000,
+        key_id,
+        "ds-flash",
+    )
+    .await;
+    let arrived = browser.get(&poll_href).await;
+    assert_eq!(arrived.status, 200, "{}", arrived.body);
+    assert_eq!(
+        data_request_ids(&arrived.body),
+        vec!["ux-first".to_string()]
+    );
+    let anchor = live_get_href(&arrived.body);
+    assert!(
+        anchor.starts_with("/usage/live?") && anchor.contains(&format!("after={}_", NOW + 1_000)),
+        "once a row arrives the table's own live anchor takes over: {anchor}"
+    );
+}
+
+#[tokio::test]
+async fn live_refresh_keeps_lazy_pagination_and_its_cursor_intact() {
+    let (harness, mut browser, key_id) = seeded(60).await;
+    let page = browser.get("/usage?limit=25").await;
+    let page_one = data_request_ids(&page.body);
+    assert_eq!(page_one.len(), 25);
+    let cursor = sentinel_href(&page.body).expect("page 1 has a lazy-load sentinel");
+    let live_href = live_get_href(&page.body);
+
+    insert(
+        &harness.state.pool,
+        "ux-live-new",
+        NOW + 5_000,
+        key_id,
+        "ds-flash",
+    )
+    .await;
+    let live = browser.get(&live_href).await;
+    assert_eq!(
+        data_request_ids(&live.body),
+        vec!["ux-live-new".to_string()],
+        "the poll returns only the new row: {}",
+        live.body
+    );
+
+    // The lazy-load sentinel (untouched at the bottom) still fetches page 2 from
+    // page 1's oldest row — no overlap with page 1, no gap, no live-row duplicate.
+    let page_two = browser.get(&cursor).await;
+    assert_eq!(page_two.status, 200, "{}", page_two.body);
+    let second = data_request_ids(&page_two.body);
+    assert_eq!(second.len(), 25);
+    assert_eq!(second.first().map(String::as_str), Some("ux-034"));
+    assert!(
+        second
+            .iter()
+            .all(|id| !page_one.contains(id) && id != "ux-live-new"),
+        "page 2 continues the original keyset window: {}",
+        page_two.body
+    );
+    assert!(
+        page_two.body.contains("hx-trigger=\"revealed\"") && page_two.body.contains("tải thêm"),
+        "the lazy-load sentinel is still served on the next page: {}",
+        page_two.body
+    );
+}

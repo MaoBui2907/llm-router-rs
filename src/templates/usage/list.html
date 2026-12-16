@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as ui %}
+{% import "usage/live_anchor.html" as live %}
 {% block title %}Usage{% endblock %}
 {% block content %}
 <div class="d-flex align-items-start justify-content-between gap-3 mb-3">
@@ -100,6 +101,23 @@
 </form>
 </details>
 
+{#- HYP-495: the usage log refreshes itself every ~5s without a page reload.
+    With rows on screen the polling anchor (`usage/live_anchor.html`) sits at the
+    top of the table and prepends only rows newer than the newest one shown. The
+    empty state has no table to prepend into, so it polls the filtered `/usage`
+    page and swaps this whole block once — the first arriving row replaces the
+    empty state with the real table (which then carries the row-level anchor). -#}
+{% if rows.is_empty() %}
+<div id="usage-content" data-usage-live
+     hx-get="{{ page_href }}"
+     hx-trigger="lr-usage-refresh"
+     hx-target="this"
+     hx-swap="outerHTML"
+     hx-select="#usage-content"
+     hx-sync="this:drop">
+{% else %}
+<div id="usage-content">
+{% endif %}
 {#- The running total ("Đã tải N dòng") is printed by the table's own last row
     (`usage/rows.html`), so it grows as rows append without a `COUNT` query and
     without an out-of-band swap — a sibling element before the rows would break
@@ -154,6 +172,7 @@
       {#- Page 1 comes from the same partial `GET /usage/rows` answers with, so the
           first page and the lazy-loaded pages can never diverge. -#}
       <tbody>
+        {% call live::live_anchor(live_href) %}
         {% include "usage/rows.html" %}
       </tbody>
     </table>
@@ -176,6 +195,7 @@
   “Thiếu usage” nghĩa là upstream không trả <code>usage</code> nên token và cost để trống — không phải 0.
 </p>
 {% endif %}
+</div>
 
 {#- The page's single row-detail dialog. Every `<tr>` targets it (`hx-swap=
     outerHTML`), the fragment replaces it and `app.js` opens it; a NotFound answer
