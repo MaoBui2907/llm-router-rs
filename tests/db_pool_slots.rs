@@ -62,7 +62,12 @@ async fn every_pool_slot_is_usable_and_carries_the_connection_pragmas() {
                 .await
                 .expect("runs a query on the slot");
             release.wait().await;
-            (journal.to_lowercase(), synchronous, busy_timeout, foreign_keys)
+            (
+                journal.to_lowercase(),
+                synchronous,
+                busy_timeout,
+                foreign_keys,
+            )
         }));
     }
 
