@@ -110,10 +110,8 @@ impl HotCache {
             return None;
         }
         let mut inner = self.lock();
-        let expired = match inner.keys.peek(key_id) {
-            Some(entry) => entry.inserted_at.elapsed() >= ttl,
-            None => return None,
-        };
+        let entry = inner.keys.peek(key_id)?;
+        let expired = entry.inserted_at.elapsed() >= ttl;
         if expired {
             inner.keys.pop(key_id);
             return None;
@@ -148,10 +146,8 @@ impl HotCache {
         }
         let key = (alias.to_string(), plane.to_string());
         let mut inner = self.lock();
-        let expired = match inner.aliases.peek(&key) {
-            Some(entry) => entry.inserted_at.elapsed() >= ttl,
-            None => return None,
-        };
+        let entry = inner.aliases.peek(&key)?;
+        let expired = entry.inserted_at.elapsed() >= ttl;
         if expired {
             inner.aliases.pop(&key);
             return None;
@@ -182,10 +178,8 @@ impl HotCache {
         }
         let key = (alias_id, plane.to_string());
         let mut inner = self.lock();
-        let expired = match inner.targets.peek(&key) {
-            Some(entry) => entry.inserted_at.elapsed() >= ttl,
-            None => return None,
-        };
+        let entry = inner.targets.peek(&key)?;
+        let expired = entry.inserted_at.elapsed() >= ttl;
         if expired {
             inner.targets.pop(&key);
             return None;
