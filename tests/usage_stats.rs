@@ -29,7 +29,7 @@ struct SeedRow<'a> {
     alias: &'a str,
 }
 
-impl<'a> SeedRow<'a> {
+impl SeedRow<'_> {
     fn full(request_id: String, ts: i64) -> Self {
         Self {
             request_id,
