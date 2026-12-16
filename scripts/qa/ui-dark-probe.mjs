@@ -193,84 +193,114 @@ function auditPage() {
 }
 
 const browser = await chromium.launch();
-const context = await browser.newContext({
-  viewport: { width: 1280, height: 900 },
-  colorScheme: 'no-preference',
-});
-const page = await context.newPage();
-const pageErrors = [];
-page.on('pageerror', (e) => pageErrors.push(String(e)));
-
 const report = { base, generatedAt: new Date().toISOString(), screens: [] };
+const viewports = [
+  ['desktop', { width: 1200, height: 900 }],
+  ['mobile', { width: 360, height: 800 }],
+];
 
-async function audit(label, path) {
-  const response = await page.goto(`${base}${path}`, { waitUntil: 'load' });
-  const status = response?.status() ?? 0;
-  const data = await page.evaluate(auditPage);
-  const file = join(shots, `${label}.png`);
-  await page.screenshot({ path: file, fullPage: true });
-  report.screens.push({ label, path, status, screenshot: file, ...data });
+async function runViewport(viewportName, viewport) {
+  // A fresh context per viewport = no stored preference (`no-preference`), so
+  // both runs prove the same first-visit default.
+  const context = await browser.newContext({ viewport, colorScheme: 'no-preference' });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
 
-  const themeOk =
-    data.bsTheme === 'dark' &&
-    /dark/.test(data.colorScheme) &&
-    data.canvasLuminance < 0.15;
-  check(
-    `${label}: mở mặc định ở theme tối`,
-    themeOk,
-    `data-bs-theme=${data.bsTheme}, color-scheme=${data.colorScheme}, canvas=${data.canvas} (L=${data.canvasLuminance})`,
-  );
-  check(
-    `${label}: không còn mảng nền sáng`,
-    data.whitePatches.length === 0,
-    data.whitePatches.length
-      ? data.whitePatches
-          .slice(0, 5)
-          .map((p) => `${p.selector} ${p.background} ${p.box}`)
-          .join('; ')
-      : '0 mảng nền sáng',
-  );
-  check(
-    `${label}: chữ đạt tương phản WCAG AA`,
-    data.contrastFailureCount === 0,
-    `${data.contrastTotal} nút chữ, ${data.contrastFailureCount} lỗi; thấp nhất: ${data.worst.join(' | ')}` +
-      (data.contrastFailureCount
-        ? ` — lỗi: ${data.contrastFailures
-            .slice(0, 8)
-            .map((f) => `${f.selector} "${f.text}" ${f.ratio}:1 < ${f.required}`)
-            .join('; ')}`
-        : ''),
-  );
-  check(`${label}: HTTP ${status === 200 || status === 404 ? 'đúng' : 'lỗi'}`, status === 200 || status === 404, String(status));
+  async function audit(label, path) {
+    const response = await page.goto(`${base}${path}`, { waitUntil: 'load' });
+    const status = response?.status() ?? 0;
+    const data = await page.evaluate(auditPage);
+    const file = join(shots, `${label}-${viewportName}.png`);
+    await page.screenshot({ path: file, fullPage: true });
+    report.screens.push({
+      label,
+      viewport: viewportName,
+      size: `${viewport.width}x${viewport.height}`,
+      path,
+      status,
+      screenshot: file,
+      ...data,
+    });
+
+    const tag = `${label} [${viewportName} ${viewport.width}px]`;
+    const themeOk =
+      data.bsTheme === 'dark' &&
+      /dark/.test(data.colorScheme) &&
+      data.canvasLuminance < 0.15;
+    check(
+      `${tag}: mở mặc định ở theme tối`,
+      themeOk,
+      `data-bs-theme=${data.bsTheme}, color-scheme=${data.colorScheme}, canvas=${data.canvas} (L=${data.canvasLuminance})`,
+    );
+    check(
+      `${tag}: không còn mảng nền sáng`,
+      data.whitePatches.length === 0,
+      data.whitePatches.length
+        ? data.whitePatches
+            .slice(0, 5)
+            .map((p) => `${p.selector} ${p.background} ${p.box}`)
+            .join('; ')
+        : '0 mảng nền sáng',
+    );
+    check(
+      `${tag}: chữ đạt tương phản WCAG AA`,
+      data.contrastFailureCount === 0,
+      `${data.contrastTotal} nút chữ, ${data.contrastFailureCount} lỗi; thấp nhất: ${data.worst.join(' | ')}` +
+        (data.contrastFailureCount
+          ? ` — lỗi: ${data.contrastFailures
+              .slice(0, 8)
+              .map((f) => `${f.selector} "${f.text}" ${f.ratio}:1 < ${f.required}`)
+              .join('; ')}`
+          : ''),
+    );
+    check(
+      `${tag}: HTTP ${status === 200 || status === 404 ? 'đúng' : 'lỗi'}`,
+      status === 200 || status === 404,
+      String(status),
+    );
+  }
+
+  try {
+    // 1. /login before any session (also screenshot the logged-out shell).
+    await audit('login', '/login');
+
+    await page.fill('#email', email);
+    await page.fill('#password', password);
+    await Promise.all([
+      page.waitForURL(`${base}/`),
+      page.click('form[action="/login"] button[type=submit]'),
+    ]);
+
+    for (const [label, path] of [
+      ['dashboard', '/'],
+      ['providers', '/providers'],
+      ['provider-new', '/providers/new'],
+      ['models', '/models'],
+      ['model-new', '/models/new'],
+      ['keys', '/keys'],
+      ['key-new', '/keys/new'],
+      ['usage', '/usage'],
+      ['settings', '/settings'],
+      ['not-found', '/khong-ton-tai'],
+    ]) {
+      await audit(label, path);
+    }
+
+    check(
+      `không có page error [${viewportName}]`,
+      pageErrors.length === 0,
+      pageErrors.slice(0, 3).join(' | '),
+    );
+  } finally {
+    await context.close();
+  }
 }
 
 try {
-  // 1. /login before any session (also screenshot the logged-out shell).
-  await audit('login', '/login');
-
-  await page.fill('#email', email);
-  await page.fill('#password', password);
-  await Promise.all([
-    page.waitForURL(`${base}/`),
-    page.click('form[action="/login"] button[type=submit]'),
-  ]);
-
-  for (const [label, path] of [
-    ['dashboard', '/'],
-    ['providers', '/providers'],
-    ['provider-new', '/providers/new'],
-    ['models', '/models'],
-    ['model-new', '/models/new'],
-    ['keys', '/keys'],
-    ['key-new', '/keys/new'],
-    ['usage', '/usage'],
-    ['settings', '/settings'],
-    ['not-found', '/khong-ton-tai'],
-  ]) {
-    await audit(label, path);
+  for (const [name, viewport] of viewports) {
+    await runViewport(name, viewport);
   }
-
-  check('không có page error', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 } finally {
   writeFileSync(join(shots, 'report.json'), JSON.stringify(report, null, 2));
   await browser.close();

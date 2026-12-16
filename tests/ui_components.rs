@@ -323,7 +323,10 @@ async fn dark_theme_is_the_default_shell() {
             "{page}: color-scheme phải là dark"
         );
         for stale in ["bg-white", "text-bg-dark"] {
-            assert!(!body.contains(stale), "{page}: còn lớp nền tối kiểu sáng {stale}");
+            assert!(
+                !body.contains(stale),
+                "{page}: còn lớp nền tối kiểu sáng {stale}"
+            );
         }
     };
 
@@ -349,6 +352,10 @@ async fn dark_theme_is_the_default_shell() {
         "--lr-on-primary: #fff;",
         ".btn-dark {",
         "--bs-btn-bg: var(--bs-primary);",
+        "--lr-outline-color: #c5cedb;",
+        ".btn-outline-secondary {",
+        ".btn-outline-danger {",
+        "--lr-danger-outline-color: #ea868f;",
     ] {
         assert!(theme.contains(token), "theme.css thiếu token tối {token}");
     }

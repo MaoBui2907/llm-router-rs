@@ -207,8 +207,20 @@ test('theme.css: selector .btn-dark đã ghi tên (HYP-479) không bị chặn',
   assert.ok(!failing(runGate(root)).includes('theme-css-is-tokens'));
 });
 
-test('ngân sách dòng theme.css của HYP-479 là 240', () => {
-  assert.equal(THEME_CSS_LINE_BUDGET, 240);
+test('theme.css: selector .btn-outline-secondary / .btn-outline-danger đã ghi tên (HYP-479) không bị chặn', () => {
+  const root = fixture();
+  write(
+    root,
+    'src/static/theme.css',
+    ':root { --bs-body-bg: #161a20; }\n' +
+      '.btn-outline-secondary { --bs-btn-color: var(--lr-outline-color); }\n' +
+      '.btn-outline-danger { --bs-btn-color: var(--lr-danger-outline-color); }\n',
+  );
+  assert.ok(!failing(runGate(root)).includes('theme-css-is-tokens'));
+});
+
+test('ngân sách dòng theme.css của HYP-479 là 270', () => {
+  assert.equal(THEME_CSS_LINE_BUDGET, 270);
 });
 
 test('theme.css: selector form thứ năm vẫn bị chặn', () => {

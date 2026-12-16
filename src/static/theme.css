@@ -11,10 +11,11 @@
    block `dialog.provider-dialog` (HYP-444 — native `<dialog>` có padding/border
    của UA và không có rule width nào), 4 selector form (HYP-453 — focus ring /
    checked của Bootstrap là literal `#86b7fe`/`#0d6efd`, không token nào với
-   tới), 1 block `table[data-usage-table]` (HYP-454) và `.btn-dark` (HYP-479 —
-   Bootstrap biên dịch nút thành literal `#212529`, không token nào với tới
-   trong nền tối). Thêm selector nữa thì phải sửa gate — không lách bằng
-   selector khác.
+   tới), 1 block `table[data-usage-table]` (HYP-454), `.btn-dark` và 2 nút
+   outline `.btn-outline-secondary` / `.btn-outline-danger` (HYP-479 —
+   Bootstrap biên dịch nút thành literal `#212529`/`#6c757d`/`#dc3545`, không
+   token nào với tới trong nền tối; đo bằng `scripts/qa/ui-dark-probe.mjs`).
+   Thêm selector nữa thì phải sửa gate — không lách bằng selector khác.
    ========================================================================== */
 
 :root {
@@ -58,6 +59,14 @@
   --bs-link-hover-color-rgb: 139, 185, 254;
   --bs-focus-ring-color: rgba(79, 140, 255, .55);
   --bs-focus-ring-width: .2rem;
+  --lr-outline-color: #c5cedb;       /* 11.0:1 on body-bg */
+  --lr-outline-border: #7f8b9c;      /* 5.1:1 on body-bg */
+  --lr-outline-hover-bg: #2a3341;    /* 8.0:1 with --lr-outline-color */
+  --lr-outline-active-bg: #343f50;
+  --lr-danger-outline-color: #ea868f;    /* 6.9:1 on body-bg */
+  --lr-danger-outline-border: #d95c69;   /* 4.7:1 on body-bg */
+  --lr-danger-outline-hover-bg: #c93241; /* white 5.2:1, 3.3:1 on body-bg */
+  --lr-danger-outline-active-bg: #a02431;
 
   /* ---- state (the only place colour carries meaning; always + a word) -- */
   --bs-success-text-emphasis: #75b798;   /* 7.7:1 on success-bg-subtle */
@@ -211,6 +220,40 @@ dialog.provider-dialog > .modal-dialog {
   --bs-btn-disabled-color: var(--lr-on-primary);
   --bs-btn-disabled-bg: var(--bs-primary);
   --bs-btn-disabled-border-color: var(--bs-primary);
+}
+
+/* Outline buttons (HYP-479, named in the gate) — `.btn-outline-secondary` /
+   `.btn-outline-danger` compile literal `#6c757d` / `#dc3545` on the component,
+   which fall below 4.5:1 on the dark surfaces (measured 3.49–4.03:1 by
+   `scripts/qa/ui-dark-probe.mjs`). Both blocks read tokens only: a readable
+   foreground, a ≥3:1 border, and hover/active steps that stay readable with
+   the shared on-action colour. */
+.btn-outline-secondary {
+  --bs-btn-color: var(--lr-outline-color);
+  --bs-btn-border-color: var(--lr-outline-border);
+  --bs-btn-hover-color: var(--lr-outline-color);
+  --bs-btn-hover-bg: var(--lr-outline-hover-bg);
+  --bs-btn-hover-border-color: var(--lr-outline-border);
+  --bs-btn-focus-shadow-rgb: var(--bs-secondary-bg-rgb);
+  --bs-btn-active-color: var(--lr-outline-color);
+  --bs-btn-active-bg: var(--lr-outline-active-bg);
+  --bs-btn-active-border-color: var(--lr-outline-border);
+  --bs-btn-disabled-color: var(--lr-outline-color);
+  --bs-btn-disabled-border-color: var(--lr-outline-border);
+}
+
+.btn-outline-danger {
+  --bs-btn-color: var(--lr-danger-outline-color);
+  --bs-btn-border-color: var(--lr-danger-outline-border);
+  --bs-btn-hover-color: var(--lr-on-primary);
+  --bs-btn-hover-bg: var(--lr-danger-outline-hover-bg);
+  --bs-btn-hover-border-color: var(--lr-danger-outline-hover-bg);
+  --bs-btn-focus-shadow-rgb: var(--bs-danger-rgb);
+  --bs-btn-active-color: var(--lr-on-primary);
+  --bs-btn-active-bg: var(--lr-danger-outline-active-bg);
+  --bs-btn-active-border-color: var(--lr-danger-outline-active-bg);
+  --bs-btn-disabled-color: var(--lr-danger-outline-color);
+  --bs-btn-disabled-border-color: var(--lr-danger-outline-border);
 }
 
 /* `table[data-usage-table]` (HYP-454, named in the gate): the `/usage` log table
