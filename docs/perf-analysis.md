@@ -175,7 +175,7 @@ path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có b�
    cộng lại đã ~35,6 ms (nonstream) / ~39,7 ms (stream) p50. Hướng: gom settle + usage log vào một writer task
    (có ack khi cần header quota), hoặc giữ reservation trong bộ nhớ cho key có quota rồi flush định kỳ nhưng phải
    bảo toàn tính đúng của 429 và `x-quota-used-*`; đo lại cùng harness sau khi đổi.
-2. **Trung bình — giảm truy vấn đọc trên hot path. `[Có bằng chứng — đáng làm; phần lớn là chờ pool, không phải chi phí query thuần]`**
+2. **Trung bình — giảm truy vấn đọc trên hot path. `[Đã đo lại HYP-482 (16/12/2026) — cache hiệu quả, đóng hướng này]`**
    Cache row client key (kèm `auth_version`), alias + target list theo TTL/invalidation để bỏ các `SELECT` mỗi
    request (`src/client_key.rs:249-275`, `src/routing/targets.rs:85-134`). Số đo HYP-480 ở c=128:
    `select_client_key_us` p50/p95 = **7,3/17,8 ms** (nonstream), **8,8/17,6 ms** (stream);
@@ -183,6 +183,16 @@ path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có b�
    5,7–7,0 ms. Hai timing này bao gồm cả thời gian acquire connection đọc (không nằm trong `db_acquire_us`), nên
    bỏ được hai round-trip pool/request sẽ giảm áp lực pool rõ rệt; cần đo lại sau khi sửa pool để tách phần query
    thuần.
+
+   **Kết quả HYP-482** (cache HYP-482a merge `786bde5`, baseline `6f669a7`, cùng harness local mock c=8/32/64,
+   raw tại `scripts/qa/results/bench-concurrency-20261216-hyp482-{before,after}/`, chi tiết
+   `docs/bench.md` §HYP-482): `select_client_key_us` p50/p95 giảm từ 0,14–12,0 ms / 0,93–212,9 ms xuống
+   **1,5–3 µs / 3–4 µs**; `select_targets_us` từ 0,16–5,4 ms / 0,67–17,1 ms xuống **2–3 µs / 3–5 µs** trên mọi
+   cell stream/nonstream c=8/32/64 — giảm 3–4 bậc độ lớn, hai round-trip đọc đã ra khỏi critical path. Phần chờ nội
+   bộ còn lại vẫn là `db_acquire_us` / `quota_reserve_us` / `quota_settle_us` (pool + ghi quota), thuộc mục 1/3.
+   Lưu ý run đơn trên runner dùng chung có nhiễu lớn nên throughput/latency end-to-end không dùng để quy kết nhân
+   quả. **Khuyến nghị: giữ cache, đóng mục 2 — không cần thêm tối ưu SELECT trên hot path; dồn sang quota write
+   path (mục 1) và pool/writer (mục 3).**
 3. **Trung bình/thấp — tuning SQLite/pool. `[Có bằng chứng — đáng làm phần pool/writer; riêng mmap_size/cache_size chưa chứng minh]`**
    `db_acquire_us` p50 tăng từ ~0,05 ms ở c=8 lên **4,5–7,4 ms** ở c=64 và **17,8–19,2 ms** ở c=128; p95 ở c=128 là
    **28,2–40,1 ms** trên pool `max_connections=8` (`src/db/mod.rs:28,142-143`). `tx_begin_immediate_us` cũng tăng

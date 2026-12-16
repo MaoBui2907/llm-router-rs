@@ -110,6 +110,108 @@ và `tx_begin_immediate_us` chứa `db_acquire_us` — **không cộng dồn**.
 được vì SQLite vẫn chỉ cho một writer lock và mỗi request vẫn cần `BEGIN IMMEDIATE` cho quota; muốn giảm chờ
 write lock cần giảm số transaction ghi trên hot path (mục 1 `docs/perf-analysis.md` §4, issue riêng).
 
+## HYP-482 — đo trước/sau cache SELECT hot path (c=8/32/64, local mock, 16/12/2026)
+
+Tiếp nối HYP-480 và đo hiệu quả của cache in-process HYP-482a (PR #86, merge `786bde5`): cache row client key
+(`find_by_key_id`), row alias (`resolve_alias`) và target list (`live_targets`), TTL an toàn 60 s + invalidate ngay khi
+admin ghi. Mục tiêu: kiểm tra bằng cùng harness HYP-480 xem hai bucket SELECT đọc trên hot path có biến mất khỏi
+critical path không.
+
+### Điều kiện đo
+
+- **Trước (baseline)**: checkout `6f669a7b945cb49b70ee81e633f17d71fda42515` — `main` ngay trước khi merge PR #86
+  (đã gồm PR #84/#85, để chênh lệch chỉ phản ánh cache SELECT chứ không lẫn quota write-behind). Chạy
+  `2026-12-16T11:14:09.749Z → 11:14:17.829Z`. Raw:
+  `scripts/qa/results/bench-concurrency-20261216-hyp482-before/{results.jsonl,summary.json,report.md}`.
+- **Sau**: checkout `786bde50fad515b8fc0e1dd7bb230cee3fecceb8` — merge PR #86 (HYP-487). Chạy
+  `2026-12-16T11:19:13.871Z → 11:19:19.409Z`. Raw:
+  `scripts/qa/results/bench-concurrency-20261216-hyp482-after/{results.jsonl,summary.json,report.md}`.
+- Cùng một lệnh harness, **không sửa** `scripts/qa/bench-concurrency.mjs`, DB SQLite mới mỗi lần (`--local` tự dựng):
+  `node scripts/qa/bench-concurrency.mjs --local --levels 8,32,64 --rounds 4 --mode both --aliases ds-flash --warmup 2`.
+- Alias `ds-flash`, prompt `c1-short-vi`, `max_tokens=32`, requests/level `max(4×c, c)` = 32/128/256 request mỗi
+  cell-mode (tổng 832 request/lần), warm-up 2 request/endpoint/mode. Mock upstream độ trễ 0: TTFT 0 ms, token gap
+  0 ms, 4 token, body 0 ms. Runner Linux x86_64 14 CPU dùng chung, node v22.24.0, cargo 1.100.1.
+- **Kiểm tính toàn vẹn**: cả hai lần đều **832/832 request HTTP 200, 0 lỗi**, `matchedEvents == requests` mọi cell
+  (32/32, 128/128, 256/256), `invalidLines = 0`, `tx_busy_retries = 0` mọi cell.
+
+### HTTP ngoài (tham chiếu, không dùng để kết luận nhân quả)
+
+| mode | c | req/s trước → sau | lat p50 ms trước → sau | lat p95 ms trước → sau |
+|---|---:|---:|---:|---:|
+| stream | 8 | 170,3 → 186,3 | 47,1 → 46,9 | 55 → 53,7 |
+| stream | 32 | 404,6 → 448,8 | 65,7 → 63,4 | 108,8 → 104,3 |
+| stream | 64 | 363,2 → 686,5 | 113,8 → 78,6 | 330,4 → 127,1 |
+| nonstream | 8 | 360,8 → 207,3 | 17,3 → 18,3 | 45,9 → 88,7 |
+| nonstream | 32 | 97,6 → 500,2 | 266,9 → 45,7 | 693,9 → 100,3 |
+| nonstream | 64 | 461 → 526,1 | 88,3 → 115,7 | 279,2 → 179,3 |
+
+### Thời gian chờ nội bộ (µs, p50/p95) — cùng mét, cùng tên field log
+
+Năm bucket top-level rời nhau; `db_acquire_us` lồng trong `tx_begin_immediate_us` lồng trong `quota_reserve_us`/`key_select_us`.
+
+| bucket (µs) | mode | c | trước p50/p95 | sau p50/p95 |
+|---|---|---:|---:|---:|
+| `select_client_key_us` | stream | 8 | 137 / 4379,3 | 2 / 3 |
+| `select_client_key_us` | stream | 32 | 1510,5 / 9119,1 | 2 / 3 |
+| `select_client_key_us` | stream | 64 | 12004,5 / 212922,5 | 1,5 / 3 |
+| `select_client_key_us` | nonstream | 8 | 161 / 927,5 | 3 / 4 |
+| `select_client_key_us` | nonstream | 32 | 643,5 / 3920,6 | 2 / 3 |
+| `select_client_key_us` | nonstream | 64 | 10372 / 171651,5 | 2 / 3 |
+| `select_targets_us` | stream | 8 | 155 / 790,4 | 3 / 4 |
+| `select_targets_us` | stream | 32 | 1295 / 4636,1 | 2 / 3 |
+| `select_targets_us` | stream | 64 | 5396 / 15728,3 | 2 / 3 |
+| `select_targets_us` | nonstream | 8 | 159 / 669 | 3 / 5 |
+| `select_targets_us` | nonstream | 32 | 756 / 2364,1 | 2 / 4 |
+| `select_targets_us` | nonstream | 64 | 3372 / 17058,5 | 2 / 4 |
+| `db_acquire_us` | stream | 8 | 100,5 / 4394,2 | 57 / 2566,7 |
+| `db_acquire_us` | stream | 32 | 3956 / 12071,8 | 6182,5 / 22533,1 |
+| `db_acquire_us` | stream | 64 | 20581,5 / 42611 | 18818,5 / 48072,3 |
+| `db_acquire_us` | nonstream | 8 | 90,5 / 407,9 | 190,5 / 548,4 |
+| `db_acquire_us` | nonstream | 32 | 1887,5 / 7033,5 | 7390,5 / 13836,5 |
+| `db_acquire_us` | nonstream | 64 | 14467 / 32179,3 | 30978,5 / 72203 |
+| `quota_reserve_us` | stream | 8 | 1186 / 13128,2 | 752 / 12236 |
+| `quota_reserve_us` | stream | 32 | 2537,5 / 31836,4 | 3594 / 40316,8 |
+| `quota_reserve_us` | stream | 64 | 9060 / 41307,5 | 9230 / 37364,5 |
+| `quota_reserve_us` | nonstream | 8 | 1337,5 / 13951,2 | 2209 / 19520,7 |
+| `quota_reserve_us` | nonstream | 32 | 2075 / 29890 | 4530,5 / 32250,1 |
+| `quota_reserve_us` | nonstream | 64 | 6356,5 / 58245,5 | 14462 / 54010,8 |
+| `quota_settle_us` | stream | 8 | 833 / 6017,2 | 1257,5 / 11638,5 |
+| `quota_settle_us` | stream | 32 | 8247,5 / 682268,1 | 6823,5 / 65783,7 |
+| `quota_settle_us` | stream | 64 | 21475 / 46454,5 | 25184 / 78929 |
+| `quota_settle_us` | nonstream | 8 | 3884 / 24119,8 | 3755,5 / 18640,8 |
+| `quota_settle_us` | nonstream | 32 | 216272 / 654906,3 | 9777,5 / 58018,7 |
+| `quota_settle_us` | nonstream | 64 | 14834,5 / 48255,3 | 20605 / 34450,8 |
+| `tx_begin_immediate_us` | stream | 8 | 1255 / 13761,2 | 1234,5 / 12066,4 |
+| `tx_begin_immediate_us` | stream | 32 | 7550,5 / 55002,4 | 8947,5 / 51391,8 |
+| `tx_begin_immediate_us` | stream | 64 | 24382,5 / 85419,8 | 25792 / 63560,5 |
+| `tx_begin_immediate_us` | nonstream | 8 | 1484,5 / 13808,3 | 2724 / 81021,1 |
+| `tx_begin_immediate_us` | nonstream | 32 | 5709,5 / 31959,5 | 11370,5 / 42810,7 |
+| `tx_begin_immediate_us` | nonstream | 64 | 16962 / 76471,3 | 35347,5 / 96193,3 |
+
+### Kết luận
+
+- **Cache SELECT loại bỏ hẳn chi phí đọc trên hot path.** `select_client_key_us` giảm từ p50 0,14–12,0 ms /
+  p95 0,93–212,9 ms (trước) xuống **1,5–3 µs p50 / 3–4 µs p95** (sau) ở mọi cell c=8/32/64; `select_targets_us`
+  từ p50 0,16–5,4 ms / p95 0,67–17,1 ms xuống **2–3 µs p50 / 3–5 µs p95**. Đây là mức hit cache thuần (1–5 µs,
+  giảm 3–4 bậc độ lớn), không còn phụ thuộc tải hay pool; harness đọc đúng tên field cũ (timing ngoài cùng giữ
+  nguyên). Các cell sau warm-up đều hit cache vì DB tĩnh, TTL 60 s và không có admin write trong lúc đo.
+- **Phần chờ nội bộ còn lại là pool + ghi quota**, không phải SELECT: `db_acquire_us`, `quota_reserve_us`,
+  `quota_settle_us` vẫn ở mức ms chục đến hàng trăm ở c=32/64. Đây là các bucket thuộc hướng quota write
+  path/tuning pool (HYP-481/HYP-483), không phải cache đọc.
+- **Không kết luận được cải thiện end-to-end từ lần chạy này**: đây là một run đơn trên runner dùng chung và
+  nhiễu rất lớn — trước có outlier tới 213 ms `select_client_key_us` và 655 ms `quota_settle_us` p95, còn
+  throughput/latency đảo chiều giữa các cell (ví dụ nonstream c=32 trước 97,6 rps → sau 500,2 rps, nhưng nonstream
+  c=8 trước 360,8 → sau 207,3). Baseline cũng cao hơn rõ rệt so với HYP-480 cùng c=64 (ví dụ `select_client_key_us`
+  p95 213 ms ở đây so với 5,7–7,0 ms ở HYP-480), xác nhận nhiễu do runner dùng chung. Vì vậy bảng HTTP ngoài chỉ để
+  tham chiếu; kết luận tin cậy là ở bucket SELECT — phía sau cache hit ổn định 1–5 µs bất kể baseline dao động, chênh
+  lệch 3–4 bậc độ lớn so với mọi cell trước, vượt xa nhiễu.
+- **Khuyến nghị**: đóng hướng cache thêm SELECT trên hot path — hai câu đọc đã không còn đóng góp thời gian; các
+  vòng tối ưu tiếp theo nên dồn vào quota write/quá trình giữ connection/`db_acquire_us` (mục 1 và 3 §4
+  `docs/perf-analysis.md`).
+
+Cách tái lập: checkout đúng commit từng lần, `cargo build --release`, rồi chạy lệnh harness ở trên với `--out`
+trỏ thư mục tương ứng.
+
 ## HYP-480 — đo thời gian chờ nội bộ DB ở c=64/128 (16/12/2026)
 
 Tiếp nối HYP-476 và dùng instrumentation HYP-485 (merge ở `c53705e`). Mục tiêu: đo **thời gian chờ bên trong
