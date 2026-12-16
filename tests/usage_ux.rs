@@ -609,8 +609,13 @@ async fn usage_rows_refresh_every_five_seconds_without_reloading_the_page() {
     assert_eq!(filtered_live.status, 200, "{}", filtered_live.body);
     assert_eq!(
         data_request_ids(&filtered_live.body),
-        vec!["ux-live-match".to_string()],
-        "the live poll applies the page's filters: {}",
+        vec!["ux-live-match".to_string(), "ux-live-new".to_string()],
+        "the live poll applies the page's filters (ds-flash only, newest first): {}",
+        filtered_live.body
+    );
+    assert!(
+        !filtered_live.body.contains("ux-live-other-alias"),
+        "a non-matching arrival never reaches the filtered live poll: {}",
         filtered_live.body
     );
 
