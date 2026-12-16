@@ -41,6 +41,7 @@
 //! `usage_source='missing'` when it never saw one (`docs/schema.md §7.2`).
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -245,6 +246,9 @@ pub struct StreamContext {
     pub prices: Prices,
     pub reservation: Reservation,
     pub upstream_request_id: Option<String>,
+    /// HYP-485: the request's timing carrier, shared with the handler so the
+    /// detached finaliser records `quota_settle_us` and emits the same fields.
+    pub timings: Arc<crate::timing::RequestTimings>,
 }
 
 /// Build the streaming response body for an upstream SSE response.
@@ -254,7 +258,10 @@ pub struct StreamContext {
 pub fn body(state: AppState, upstream: reqwest::Response, ctx: StreamContext) -> Body {
     let started = ctx.started;
     let (tx, rx) = oneshot::channel();
-    tokio::spawn(finalize(state, ctx, rx));
+    // `tokio::spawn` does not inherit task-locals: re-enter the request's timing
+    // scope so `quota::settle` in the finaliser lands in the same carrier.
+    let timings = ctx.timings.clone();
+    tokio::spawn(crate::timing::scope(timings, finalize(state, ctx, rx)));
 
     let stream = SsePassThrough {
         inner: Box::pin(upstream.bytes_stream()),
@@ -426,6 +433,7 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
     }
 
     let latency_ms = elapsed_ms(ctx.started);
+    let timings = ctx.timings.snapshot();
     tracing::info!(
         request_id = %ctx.request_id,
         client_key_id = ctx.client_key_id,
@@ -441,6 +449,14 @@ async fn finalize(state: AppState, ctx: StreamContext, rx: oneshot::Receiver<Str
         total_tokens = usage.total_tokens,
         ttft_ms = ttft_ms.unwrap_or(-1),
         latency_ms,
+        db_acquire_us = timings.db_acquire_us,
+        tx_begin_immediate_us = timings.tx_begin_immediate_us,
+        tx_busy_retries = timings.tx_busy_retries,
+        quota_reserve_us = timings.quota_reserve_us,
+        quota_settle_us = timings.quota_settle_us,
+        key_select_us = timings.key_select_us,
+        select_client_key_us = timings.select_client_key_us,
+        select_targets_us = timings.select_targets_us,
         "proxied stream"
     );
 

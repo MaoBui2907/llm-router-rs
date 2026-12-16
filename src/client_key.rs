@@ -250,6 +250,18 @@ pub async fn find_by_key_id(
     pool: &SqlitePool,
     key_id: &str,
 ) -> Result<Option<KeyRow>, sqlx::Error> {
+    // HYP-485: wall time of the client-key SELECT on the request log.
+    crate::timing::timed(
+        crate::timing::Wait::SelectClientKey,
+        find_by_key_id_inner(pool, key_id),
+    )
+    .await
+}
+
+async fn find_by_key_id_inner(
+    pool: &SqlitePool,
+    key_id: &str,
+) -> Result<Option<KeyRow>, sqlx::Error> {
     let record: Option<KeyRecord> = sqlx::query_as(
         "SELECT id, key_id, label, secret_hash, auth_version, quota_period,
                 quota_limit_micro_usd, warn_ratio_pct, rpm_limit, expires_at, revoked_at

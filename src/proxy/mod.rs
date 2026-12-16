@@ -48,6 +48,7 @@ use crate::quota::{self, Denied};
 use crate::ratelimit::Decision;
 use crate::routing;
 use crate::state::AppState;
+use crate::timing;
 
 /// Body cap from `docs/api.md §3` (`413 payload_too_large`).
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -125,6 +126,24 @@ async fn systemone_redirect() -> Response {
 /// ```
 ///
 async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> Response {
+    // HYP-485: one read-only timing carrier per request. Everything inside the
+    // handler (and the detached stream finaliser, which gets the same `Arc`)
+    // records its internal wait times here; without a scope those helpers are
+    // no-ops, so admin paths and unit tests are unaffected.
+    let timings = timing::RequestTimings::new();
+    timing::scope(
+        timings.clone(),
+        proxy_completions_inner(state, request, plane, timings),
+    )
+    .await
+}
+
+async fn proxy_completions_inner(
+    state: AppState,
+    request: Request,
+    plane: Plane,
+    timings: std::sync::Arc<timing::RequestTimings>,
+) -> Response {
     let request_id = uuid::Uuid::now_v7();
     let started = Instant::now();
     let ts = state.now();
@@ -455,6 +474,7 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
                 },
             )
             .await;
+            let timings = timings.snapshot();
             tracing::info!(
                 request_id = %request_id,
                 client_key_id = key.id,
@@ -463,6 +483,14 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
                 error_code = %failed.error_code,
                 attempts = failed.attempts,
                 stream,
+                db_acquire_us = timings.db_acquire_us,
+                tx_begin_immediate_us = timings.tx_begin_immediate_us,
+                tx_busy_retries = timings.tx_busy_retries,
+                quota_reserve_us = timings.quota_reserve_us,
+                quota_settle_us = timings.quota_settle_us,
+                key_select_us = timings.key_select_us,
+                select_client_key_us = timings.select_client_key_us,
+                select_targets_us = timings.select_targets_us,
                 "proxied request failed"
             );
             return failure_response(request_id, failed, decision);
@@ -511,6 +539,7 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
                     prices: target.prices(),
                     reservation,
                     upstream_request_id,
+                    timings: timings.clone(),
                 },
                 decision,
             );
@@ -597,6 +626,7 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
     .await;
 
     let warning = window.is_warning(key.quota_limit(), warn_ratio_pct);
+    let timings = timings.snapshot();
     tracing::info!(
         request_id = %request_id,
         client_key_id = key.id,
@@ -611,6 +641,14 @@ async fn proxy_completions(state: AppState, request: Request, plane: Plane) -> R
         billing_source = billing.billing_source.as_deref().unwrap_or("-"),
         total_tokens = usage.total_tokens,
         used_micro_usd = window.used_micro_usd,
+        db_acquire_us = timings.db_acquire_us,
+        tx_begin_immediate_us = timings.tx_begin_immediate_us,
+        tx_busy_retries = timings.tx_busy_retries,
+        quota_reserve_us = timings.quota_reserve_us,
+        quota_settle_us = timings.quota_settle_us,
+        key_select_us = timings.key_select_us,
+        select_client_key_us = timings.select_client_key_us,
+        select_targets_us = timings.select_targets_us,
         "proxied request"
     );
 

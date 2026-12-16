@@ -432,14 +432,31 @@ fn backoff(attempt: u32) -> Duration {
 ///   incident. [`abort`] cleans or discards such a connection
 ///   before it goes back to the pool.
 pub async fn begin_immediate(pool: &SqlitePool) -> Result<Tx, sqlx::Error> {
+    // HYP-485: total wall time of the whole retry loop, emitted on the request
+    // log. Outside a request scope this is a no-op (see `crate::timing`).
+    crate::timing::timed(
+        crate::timing::Wait::TxBeginImmediate,
+        begin_immediate_inner(pool),
+    )
+    .await
+}
+
+async fn begin_immediate_inner(pool: &SqlitePool) -> Result<Tx, sqlx::Error> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let mut conn = match pool.acquire().await {
+        let acquired = {
+            let started = std::time::Instant::now();
+            let result = pool.acquire().await;
+            crate::timing::add(crate::timing::Wait::DbAcquire, started.elapsed());
+            result
+        };
+        let mut conn = match acquired {
             Ok(conn) => conn,
             Err(error) => {
                 if attempt < TX_ATTEMPTS && is_contended(&error) {
                     tracing::debug!(attempt, error = %error, "write transaction: no connection yet");
+                    crate::timing::inc_retry();
                     tokio::time::sleep(backoff(attempt)).await;
                     continue;
                 }
@@ -460,6 +477,7 @@ pub async fn begin_immediate(pool: &SqlitePool) -> Result<Tx, sqlx::Error> {
                 if !retry {
                     return Err(error);
                 }
+                crate::timing::inc_retry();
                 tokio::time::sleep(backoff(attempt)).await;
             }
         }

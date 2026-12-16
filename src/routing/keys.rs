@@ -94,6 +94,21 @@ pub async fn select(
     now_ms: i64,
     exclude: &[i64],
 ) -> Result<Candidate, SelectError> {
+    // HYP-485: every call is timed into the request's `key_select_us` (summed
+    // over the attempts of one client request).
+    crate::timing::timed(
+        crate::timing::Wait::KeySelect,
+        select_inner(state, pool, now_ms, exclude),
+    )
+    .await
+}
+
+async fn select_inner(
+    state: &AppState,
+    pool: &KeyPool,
+    now_ms: i64,
+    exclude: &[i64],
+) -> Result<Candidate, SelectError> {
     // One short write transaction: read the pool, decide, stamp the choice. The
     // alternative — read outside a transaction and update after — lets two
     // concurrent requests pick the same key. `db::begin_immediate` retries while

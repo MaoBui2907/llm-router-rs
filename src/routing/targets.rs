@@ -87,6 +87,19 @@ pub async fn live_targets(
     alias_id: i64,
     plane: &str,
 ) -> Result<Vec<Target>, sqlx::Error> {
+    // HYP-485: wall time of the alias + target list SELECT on the request log.
+    crate::timing::timed(
+        crate::timing::Wait::SelectTargets,
+        live_targets_inner(state, alias_id, plane),
+    )
+    .await
+}
+
+async fn live_targets_inner(
+    state: &AppState,
+    alias_id: i64,
+    plane: &str,
+) -> Result<Vec<Target>, sqlx::Error> {
     // `a.plane = ?2` **and** the matching provider capability: an alias on the
     // decision plane that points at an LLM-only provider is a configuration the
     // admin API refuses (`plane_mismatch`), and if one ever reaches the data plane
