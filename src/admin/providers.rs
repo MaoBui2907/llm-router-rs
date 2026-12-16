@@ -578,8 +578,9 @@ pub const PRESETS: [Preset; 6] = [
         capabilities: Capabilities::LLM_ONLY,
         note: "Catalogue riêng: GET https://opencode.ai/inference/go/v1/models (không cần key), \
                không phải base_url/models. Chỉ model khai báo `chat-completions` gọi được; model \
-               free-tier của OpenCode trả 403 cho client ngoài. Gói Go không có API số dư — xem usage \
-               trên console OpenCode.",
+               free-tier của OpenCode trả 403 cho client ngoài. Quota gói Go đọc được bằng chính key Go \
+               trong pool: dialog Quota của router gọi GET https://opencode.ai/inference/go/v1/usage \
+               (adapter go-usage) và hiện 3 meter rolling/weekly/monthly.",
     },
 ];
 

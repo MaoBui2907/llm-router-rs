@@ -185,6 +185,59 @@ async fn each_preset_fills_its_documented_base_url_and_auth_kind() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// HYP-490 — the opencode-go preset note must not disown the readable usage API
+// ---------------------------------------------------------------------------
+
+/// HYP-463/HYP-490: quota of the Go plan **is** readable with the chat key in the
+/// pool (`GET https://opencode.ai/inference/go/v1/usage`, adapter `go-usage`),
+/// so the preset note the admin reads on the provider form must say so — and
+/// never repeat the retracted "no balance API" line.
+#[tokio::test]
+async fn the_opencode_go_preset_note_points_at_the_readable_usage_endpoint() {
+    use llm_router::admin::providers::preset_by_slug;
+
+    let note = preset_by_slug("opencode-go").note;
+    for stale in [
+        "không có API số dư",
+        "Gói Go không có API",
+        "console OpenCode",
+    ] {
+        assert!(
+            !note.contains(stale),
+            "the retracted claim {stale:?} must not come back in the opencode-go note: {note}"
+        );
+    }
+    for expected in [
+        "https://opencode.ai/inference/go/v1/usage",
+        "go-usage",
+        "Quota",
+        "rolling/weekly/monthly",
+    ] {
+        assert!(
+            note.contains(expected),
+            "the opencode-go note must mention {expected:?}: {note}"
+        );
+    }
+
+    // AC-2: the add/edit provider form renders that same corrected note (and
+    // none of the retracted line) when the admin picks the preset.
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let reply = page(&mut browser, "/providers/new?preset=opencode-go").await;
+    assert!(
+        reply.body.contains("inference/go/v1/usage")
+            && reply.body.contains("rolling/weekly/monthly"),
+        "the form must render the corrected quota note: {}",
+        reply.body
+    );
+    assert!(
+        !reply.body.contains("không có API số dư") && !reply.body.contains("console OpenCode"),
+        "the form must not render the retracted note: {}",
+        reply.body
+    );
+}
+
 #[tokio::test]
 async fn a_provider_outside_the_preset_list_still_saves() {
     let harness = Harness::start().await;
