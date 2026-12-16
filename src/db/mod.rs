@@ -6,20 +6,11 @@
 //!   `foreign_keys=ON` — the last one is **per connection**, so it must be
 //!   applied in `after_connect`; setting it once on a pooled handle silently
 //!   stops enforcing FKs on every other connection.
-//! * `max_connections=64` with `min_connections=1`: SQLite allows exactly one
+//! * `max_connections=8` with `min_connections=1`: SQLite allows exactly one
 //!   writer, so write traffic is serialised by `busy_timeout` and the batched
 //!   usage writer (T4) uses a single connection. `sqlx` has no per-connection
 //!   read/write split, so the split is enforced at the call-site level: reader
 //!   queries only, and one writer task.
-//!
-//!   HYP-483 raised the ceiling from 8 to 64 after the local-mock concurrency
-//!   bench showed `db_acquire_us` waiting on pool slots from c=64 upwards while
-//!   `tx_busy_retries` stayed 0. Under WAL, readers proceed while writers queue
-//!   on the single write lock, so a wider pool removes the slot queue without
-//!   changing write serialisation. SQLite keeps its default page cache
-//!   (`cache_size=-2000`, ~2 MiB/connection), which bounds the 64-slot case;
-//!   `temp_store=MEMORY`, `mmap_size` and 9Router's `cache_size=-64000` were
-//!   measured and not adopted (`docs/bench.md` §HYP-483).
 //! * Migrations run at boot from the embedded `migrations/` directory
 //!   (`sqlx::migrate!`), forward-only, and are idempotent — a second boot on the
 //!   same file is a no-op (AC-3).
@@ -33,9 +24,8 @@ use sqlx::{ConnectOptions, Sqlite, SqlitePool};
 
 /// Busy timeout, milliseconds (`§7.4`).
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
-/// Pool ceiling (`§7.4`, widened by HYP-483 from 8 after pool-acquire wait
-/// dominated at c=64/128 in the local-mock bench — `docs/bench.md` §HYP-483).
-pub const MAX_CONNECTIONS: u32 = 64;
+/// Pool ceiling (`§7.4`).
+pub const MAX_CONNECTIONS: u32 = 8;
 /// Keep one connection warm so the first proxy request does not pay a connect.
 pub const MIN_CONNECTIONS: u32 = 1;
 
@@ -933,9 +923,7 @@ mod tests {
     fn production_acquire_budget_is_still_five_seconds() {
         assert_eq!(ACQUIRE_TIMEOUT, Duration::from_secs(5));
         assert_eq!(PoolTuning::Prod.acquire_timeout(), ACQUIRE_TIMEOUT);
-        // HYP-483: the ceiling was widened from 8; the rest of the contract
-        // (5 s acquire, 1 s floor, 5 s busy timeout) is unchanged.
-        assert_eq!(MAX_CONNECTIONS, 64);
+        assert_eq!(MAX_CONNECTIONS, 8);
         assert_eq!(MIN_CONNECTIONS, 1);
         assert_eq!(BUSY_TIMEOUT_MS, 5_000);
     }

@@ -1096,7 +1096,7 @@ async fn concurrent_target_creates_never_share_a_priority() {
     // the page, so a burst of parallel POSTs may reuse it exactly as a
     // double-clicked button would.
     let csrf = browser.csrf(&format!("/models/{alias_id}")).await;
-    // A burst of parallel writers shares the single SQLite writer lock, so the
+    // More writers than the pool has connections (`MAX_CONNECTIONS` = 8), so the
     // queue itself is exercised: contention must degrade into a bounded retry, not
     // into a 500 or a shared priority.
     let candidates = [
