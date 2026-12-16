@@ -49,6 +49,10 @@ pub const CSV_BATCH_ROWS: i64 = 1_000;
 const PAGE_SIZES: [u32; 4] = [25, 50, 100, 200];
 /// How many CSV chunks may wait in the channel before the database loop blocks.
 pub const CSV_CHANNEL_DEPTH: usize = 8;
+/// HYP-496: how many of the most recent requests the four stat cards summarise.
+/// The window is fixed (not the page's filters), so the numbers describe the
+/// router's recent throughput rather than the table currently on screen.
+pub const STATS_WINDOW: i64 = 100;
 
 /// CSV header — the same columns as the `/usage` table, `request_id` included
 /// (`docs/tasks.md §T6` AC-3).
@@ -431,10 +435,123 @@ fn bind_all<'q, O>(
 // ---------------------------------------------------------------------------
 
 #[derive(FromRow)]
-struct KeyOptionRow {
-    id: i64,
-    label: String,
+struct KeyAndStatsRow {
+    sample_count: i64,
+    stat_min_ts: Option<i64>,
+    stat_max_ts: Option<i64>,
+    stat_total_tokens: f64,
+    stat_avg_ttft: Option<f64>,
+    stat_avg_latency: Option<f64>,
+    key_id: Option<i64>,
+    key_label: Option<String>,
 }
+
+/// HYP-496: the raw aggregate over the most recent [`STATS_WINDOW`] requests.
+///
+/// One statement returns both the filter dropdown's key list and these numbers
+/// (`KEY_AND_STATS_SQL`), which is what keeps `/usage` at its AC-6 budget of
+/// three handler reads: settings, page rows, keys + stats. A separate stats
+/// query would be a fourth statement.
+#[derive(Debug, Clone, Default)]
+pub struct WindowStats {
+    pub sample_count: i64,
+    pub min_ts: Option<i64>,
+    pub max_ts: Option<i64>,
+    pub total_tokens: f64,
+    pub avg_ttft: Option<f64>,
+    pub avg_latency: Option<f64>,
+}
+
+/// The four cards' display-ready strings. Formatting lives here (not in the
+/// template) so an empty window prints `—` and never divides by zero.
+#[derive(Debug, Clone)]
+pub struct UsageStatsView {
+    pub sample_count: i64,
+    pub window_label: String,
+    pub span_note: String,
+    pub request_rate: String,
+    pub token_rate: String,
+    pub avg_ttft: String,
+    pub avg_latency: String,
+}
+
+impl WindowStats {
+    fn view(&self) -> UsageStatsView {
+        let count = self.sample_count.max(0);
+        // `(max(ts) - min(ts))` is the wall-clock span of the window. With 0 or 1
+        // request (or identical timestamps) the span is zero, so a rate would be
+        // a division by zero — show `—` instead of inventing a number.
+        let span_ms = match (self.min_ts, self.max_ts) {
+            (Some(min), Some(max)) if count >= 2 && max > min => Some(max - min),
+            _ => None,
+        };
+        let (request_rate, token_rate) = match span_ms {
+            Some(span) => {
+                let seconds = span as f64 / 1000.0;
+                (
+                    format!("{:.2}", count as f64 / seconds),
+                    format!("{:.2}", self.total_tokens / seconds),
+                )
+            }
+            None => ("—".to_string(), "—".to_string()),
+        };
+        let avg_ttft = self
+            .avg_ttft
+            .map(|value| format!("{} ms", view::thousands(value.round() as i64)))
+            .unwrap_or_else(|| "—".to_string());
+        let avg_latency = self
+            .avg_latency
+            .map(|value| format!("{} ms", view::thousands(value.round() as i64)))
+            .unwrap_or_else(|| "—".to_string());
+        let span_note = match span_ms {
+            Some(span) => format!("khoảng {}", format_span_ms(span)),
+            None if count == 0 => "chưa có request nào".to_string(),
+            None => "cần ít nhất 2 request để tính tốc độ".to_string(),
+        };
+        UsageStatsView {
+            sample_count: count,
+            window_label: format!("{} request gần nhất", view::thousands(count)),
+            span_note,
+            request_rate,
+            token_rate,
+            avg_ttft,
+            avg_latency,
+        }
+    }
+}
+
+/// `span_ms` as seconds, trimmed to at most one decimal (`99` not `99.0`, and
+/// minutes once the window is longer than a minute).
+fn format_span_ms(span_ms: i64) -> String {
+    let seconds = span_ms as f64 / 1000.0;
+    let rendered = if seconds >= 60.0 {
+        format!("{:.1} phút", seconds / 60.0)
+    } else {
+        format!("{:.1} giây", seconds)
+    };
+    rendered
+        .replace(".0 giây", " giây")
+        .replace(".0 phút", " phút")
+}
+
+/// One statement for the filter's key `<select>` **and** the HYP-496 stat cards.
+///
+/// `stats` is a single-row aggregate, so the `LEFT JOIN` always returns at least
+/// one row (with NULL key columns when `client_key` is empty) and the page never
+/// loses its stats on an empty table.
+const KEY_AND_STATS_SQL: &str = "WITH recent AS ( \
+     SELECT ts, prompt_tokens, completion_tokens, latency_ms, ttft_ms \
+     FROM usage_log ORDER BY ts DESC, id DESC LIMIT ? \
+ ), stats AS ( \
+     SELECT COUNT(*) AS sample_count, MIN(ts) AS stat_min_ts, MAX(ts) AS stat_max_ts, \
+            TOTAL(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)) AS stat_total_tokens, \
+            AVG(ttft_ms) AS stat_avg_ttft, AVG(latency_ms) AS stat_avg_latency \
+     FROM recent \
+ ) \
+ SELECT s.sample_count, s.stat_min_ts, s.stat_max_ts, s.stat_total_tokens, \
+        s.stat_avg_ttft, s.stat_avg_latency, k.id AS key_id, k.label AS key_label \
+ FROM stats s LEFT JOIN client_key k ON 1=1 \
+ ORDER BY k.label IS NULL, k.label, k.id";
 
 /// One `<option>`: askama compares `&String` fields with string literals
 /// unreliably, so the "is this one selected" decision is made in Rust.
@@ -757,6 +874,9 @@ struct UsageTemplate {
     /// `/usage` with the same filters — the empty state polls this so its first
     /// arriving row can replace the whole empty block with the real table.
     page_href: String,
+    /// HYP-496: the four stat cards over the most recent [`STATS_WINDOW`]
+    /// requests (independent of the filters and of the page shown).
+    stats: UsageStatsView,
 }
 
 /// Percent-encode one query-string value (only the characters the filters can
@@ -1108,16 +1228,31 @@ async fn list(
         Some(_) => format!("Sau {}", first_ts),
     };
 
-    // Filter dropdown: one statement, never one per row.
-    let key_rows: Vec<KeyOptionRow> =
-        sqlx::query_as("SELECT id, label FROM client_key ORDER BY label, id")
-            .fetch_all(&state.pool)
-            .await?;
+    // Filter dropdown + the four stat cards: one statement, never one per row.
+    // Merged on purpose so `/usage` stays within its AC-6 budget of three handler
+    // statements (a separate stats read would be a fourth).
+    let key_rows: Vec<KeyAndStatsRow> = sqlx::query_as(KEY_AND_STATS_SQL)
+        .bind(STATS_WINDOW)
+        .fetch_all(&state.pool)
+        .await?;
+    let window_stats = key_rows
+        .first()
+        .map(|row| WindowStats {
+            sample_count: row.sample_count,
+            min_ts: row.stat_min_ts,
+            max_ts: row.stat_max_ts,
+            total_tokens: row.stat_total_tokens,
+            avg_ttft: row.stat_avg_ttft,
+            avg_latency: row.stat_avg_latency,
+        })
+        .unwrap_or_default();
     let keys: Vec<OptionView> = key_rows
         .into_iter()
-        .map(|row| {
-            let selected = filter.key == row.id.to_string();
-            OptionView::new(&row.id.to_string(), &row.label, selected)
+        .filter_map(|row| {
+            let id = row.key_id?;
+            let label = row.key_label.unwrap_or_default();
+            let selected = filter.key == id.to_string();
+            Some(OptionView::new(&id.to_string(), &label, selected))
         })
         .collect();
 
@@ -1175,6 +1310,7 @@ async fn list(
         last_ts,
         live_href,
         page_href,
+        stats: window_stats.view(),
     };
     Ok(Html(body.render()?).into_response())
 }
@@ -1443,6 +1579,50 @@ mod tests {
         assert_eq!(attempts[1].key_hint, "—", "null hint degrades to a dash");
         assert_eq!(attempts[1].status, "—", "missing status degrades too");
         assert_eq!(attempts[1].cooldown, "—", "0 ms of cooldown is not a wait");
+    }
+
+    /// HYP-496: the four numbers, their rounding, and the empty/single-row
+    /// branches that must never divide by zero.
+    #[test]
+    fn window_stats_compute_rates_and_average_only_present_samples() {
+        let empty = WindowStats::default().view();
+        assert_eq!(empty.sample_count, 0);
+        assert_eq!(empty.request_rate, "—");
+        assert_eq!(empty.token_rate, "—");
+        assert_eq!(empty.avg_ttft, "—");
+        assert_eq!(empty.avg_latency, "—");
+        assert!(empty.span_note.contains("chưa có request"));
+
+        let single = WindowStats {
+            sample_count: 1,
+            min_ts: Some(1_000),
+            max_ts: Some(1_000),
+            total_tokens: 1_500.0,
+            avg_ttft: Some(120.0),
+            avg_latency: Some(900.4),
+        }
+        .view();
+        assert_eq!(single.request_rate, "—", "one point has no span");
+        assert_eq!(single.token_rate, "—");
+        assert_eq!(single.avg_ttft, "120 ms");
+        assert_eq!(single.avg_latency, "900 ms");
+        assert!(single.span_note.contains("ít nhất 2"));
+
+        let window = WindowStats {
+            sample_count: 100,
+            min_ts: Some(1_000),
+            max_ts: Some(100_000), // 99 s
+            total_tokens: 150_000.0,
+            avg_ttft: Some(120.0),
+            avg_latency: Some(900.0),
+        }
+        .view();
+        assert_eq!(window.request_rate, "1.01");
+        assert_eq!(window.token_rate, "1515.15");
+        assert_eq!(window.avg_ttft, "120 ms");
+        assert_eq!(window.avg_latency, "900 ms");
+        assert!(window.span_note.contains("99 giây"));
+        assert_eq!(window.window_label, "100 request gần nhất");
     }
 
     /// AC-3: unreadable JSON is a note, never an error and never a silent gap.

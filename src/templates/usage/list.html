@@ -18,6 +18,45 @@
   </div>
 </div>
 
+{#- HYP-496: four stats over the most recent 100 requests. The window is fixed
+    and independent of the filters below, so the numbers describe recent traffic
+    rather than the page currently on screen; the note under the cards says so.
+    Values are formatted in `UsageWindowStats::view` — an empty/single-row window
+    prints `—`, never a division by zero. -#}
+<div class="row row-cols-1 row-cols-sm-2 row-cols-xl-4 g-3 mb-3" data-usage-stats>
+  <div class="col">
+    <div class="card h-100" data-stat="request-rate"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">Request / giây</p>
+      <p class="display-6 lh-1 mb-1 font-monospace"><span data-stat-value>{{ stats.request_rate }}</span> <span class="fs-6 text-body-secondary">req/s</span></p>
+      <p class="small text-body-secondary mb-0">Số request chia cho khoảng thời gian của cửa sổ (mới nhất → cũ nhất trong {{ stats.window_label }}).</p>
+    </div></div>
+  </div>
+  <div class="col">
+    <div class="card h-100" data-stat="token-rate"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">Token / giây</p>
+      <p class="display-6 lh-1 mb-1 font-monospace"><span data-stat-value>{{ stats.token_rate }}</span> <span class="fs-6 text-body-secondary">token/s</span></p>
+      <p class="small text-body-secondary mb-0">Tổng prompt + completion token trong cửa sổ chia cho cùng khoảng thời gian đó.</p>
+    </div></div>
+  </div>
+  <div class="col">
+    <div class="card h-100" data-stat="avg-ttft"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">TTFT trung bình</p>
+      <p class="display-6 lh-1 mb-1 font-monospace" data-stat-value>{{ stats.avg_ttft }}</p>
+      <p class="small text-body-secondary mb-0">Trung bình cộng TTFT trên các request có số đo trong {{ stats.window_label }} · bỏ dòng trống.</p>
+    </div></div>
+  </div>
+  <div class="col">
+    <div class="card h-100" data-stat="avg-latency"><div class="card-body">
+      <p class="text-uppercase small text-body-secondary mb-1">Latency trung bình</p>
+      <p class="display-6 lh-1 mb-1 font-monospace" data-stat-value>{{ stats.avg_latency }}</p>
+      <p class="small text-body-secondary mb-0">Trung bình cộng latency trên các request có số đo trong {{ stats.window_label }} · bỏ dòng trống.</p>
+    </div></div>
+  </div>
+</div>
+<p class="small text-body-secondary mb-3" data-usage-stats-note>
+  Bốn số trên tính trên {{ stats.window_label }} (cửa sổ tối đa 100 request gần nhất, <strong>không</strong> phụ thuộc bộ lọc) · {{ stats.span_note }}.
+</p>
+
 {#- HYP-454: the filter set stays out of the way. One native `<details>`, closed
     on load, so the table occupies the page; the closed `<summary>` still says
     what is being filtered, and the form itself is an ordinary GET form — the
