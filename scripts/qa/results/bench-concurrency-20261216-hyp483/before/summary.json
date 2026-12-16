@@ -1,0 +1,1219 @@
+{
+  "startedAt": "2026-12-16T08:38:06.865Z",
+  "finishedAt": "2026-12-16T08:38:26.579Z",
+  "source": "local-mock",
+  "commit": "f9629d8b934e804a616949f111e9c401e0a843fc",
+  "harness": "scripts/qa/bench-concurrency.mjs",
+  "percentileMethod": "linear interpolation, idx = (n-1)·p/100",
+  "levels": [
+    8,
+    32,
+    64,
+    128
+  ],
+  "rounds": 4,
+  "alias": [
+    "ds-flash"
+  ],
+  "mode": [
+    "stream",
+    "nonstream"
+  ],
+  "maxTokens": 32,
+  "promptId": "c1-short-vi",
+  "prompt": "Thủ đô của Nhật Bản là gì? Trả lời đúng một câu tiếng Việt, không thêm gì.",
+  "conditions": {
+    "measuredAt": "2026-12-16T08:38:06.865Z",
+    "source": "local-mock",
+    "levels": [
+      8,
+      32,
+      64,
+      128
+    ],
+    "requestsPerLevel": "max(rounds * concurrency, concurrency)",
+    "rounds": 4,
+    "modes": [
+      "stream",
+      "nonstream"
+    ],
+    "aliases": [
+      "ds-flash"
+    ],
+    "maxTokens": 32,
+    "promptId": "c1-short-vi",
+    "local": {
+      "routerBinary": "../hyp483-bin-before",
+      "routerProfile": "release",
+      "mockUpstream": "scripts/qa/mock-upstream-latency.mjs",
+      "mockPace": {
+        "ttftMs": 0,
+        "tokenMs": 0,
+        "tokens": 4,
+        "bodyMs": 0
+      },
+      "note": "zero-latency mock upstream maximizes internal contention; absolute throughput is not comparable to live-upstream HYP-476 numbers"
+    }
+  },
+  "endpoints": [
+    {
+      "id": "rsrouter",
+      "baseUrl": "http://127.0.0.1:<ephemeral>/v1",
+      "keyVar": "LOCAL_FIXTURE_KEY"
+    }
+  ],
+  "cells": [
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 8,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 739.1,
+      "throughputRps": 43.3,
+      "latencyMs": {
+        "n": 32,
+        "min": 66.8,
+        "max": 338,
+        "mean": 176.8,
+        "median": 159.2,
+        "p95": 296.7,
+        "p99": 329.4
+      },
+      "ttftMs": {
+        "n": 32,
+        "min": 44.5,
+        "max": 285.5,
+        "mean": 152,
+        "median": 133.8,
+        "p95": 266.4,
+        "p99": 280.9
+      },
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 32,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 32,
+            "min": 27,
+            "p50": 241.5,
+            "mean": 832.7,
+            "p95": 3883.3,
+            "p99": 4986.6,
+            "max": 5442,
+            "sum": 26647
+          },
+          "tx_begin_immediate_us": {
+            "n": 32,
+            "min": 65,
+            "p50": 1054,
+            "mean": 3337.6,
+            "p95": 13367.5,
+            "p99": 18522.7,
+            "max": 20414,
+            "sum": 106804
+          },
+          "quota_reserve_us": {
+            "n": 32,
+            "min": 92,
+            "p50": 413,
+            "mean": 2965.8,
+            "p95": 11504,
+            "p99": 13682.3,
+            "max": 14483,
+            "sum": 94906
+          },
+          "quota_settle_us": {
+            "n": 32,
+            "min": 528,
+            "p50": 4751,
+            "mean": 11343.9,
+            "p95": 43452.2,
+            "p99": 52834.3,
+            "max": 57028,
+            "sum": 363006
+          },
+          "key_select_us": {
+            "n": 32,
+            "min": 139,
+            "p50": 513.5,
+            "mean": 2898.7,
+            "p95": 17242.5,
+            "p99": 23441.4,
+            "max": 24062,
+            "sum": 92757
+          },
+          "select_client_key_us": {
+            "n": 32,
+            "min": 217,
+            "p50": 1562.5,
+            "mean": 3791.4,
+            "p95": 12460.4,
+            "p99": 20067,
+            "max": 23415,
+            "sum": 121326
+          },
+          "select_targets_us": {
+            "n": 32,
+            "min": 101,
+            "p50": 675.5,
+            "mean": 1426.8,
+            "p95": 4366.7,
+            "p99": 6340.3,
+            "max": 7097,
+            "sum": 45656
+          },
+          "tx_busy_retries": {
+            "n": 32,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 32,
+        "matchedEvents": 32,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 32,
+      "requests": 128,
+      "ok": 128,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 128
+      },
+      "wallMs": 933,
+      "throughputRps": 137.19,
+      "latencyMs": {
+        "n": 128,
+        "min": 73.2,
+        "max": 808.6,
+        "mean": 205.9,
+        "median": 186.4,
+        "p95": 355.7,
+        "p99": 696.2
+      },
+      "ttftMs": {
+        "n": 128,
+        "min": 73.1,
+        "max": 791.8,
+        "mean": 192.3,
+        "median": 162.7,
+        "p95": 314.5,
+        "p99": 672
+      },
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 128,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 128,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 128,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 128,
+            "min": 29,
+            "p50": 9849,
+            "mean": 17688.3,
+            "p95": 47204.1,
+            "p99": 61162.7,
+            "max": 74497,
+            "sum": 2264103
+          },
+          "tx_begin_immediate_us": {
+            "n": 128,
+            "min": 68,
+            "p50": 22020,
+            "mean": 41654.6,
+            "p95": 100398.2,
+            "p99": 564034.8,
+            "max": 674131,
+            "sum": 5331793
+          },
+          "quota_reserve_us": {
+            "n": 128,
+            "min": 103,
+            "p50": 8946,
+            "mean": 26070.6,
+            "p95": 77220.6,
+            "p99": 512464.8,
+            "max": 652296,
+            "sum": 3337043
+          },
+          "quota_settle_us": {
+            "n": 128,
+            "min": 244,
+            "p50": 26755,
+            "mean": 30520.6,
+            "p95": 76244.8,
+            "p99": 93081.2,
+            "max": 105648,
+            "sum": 3906636
+          },
+          "key_select_us": {
+            "n": 128,
+            "min": 132,
+            "p50": 9360.5,
+            "mean": 17997.7,
+            "p95": 44871.2,
+            "p99": 77318.5,
+            "max": 233921,
+            "sum": 2303701
+          },
+          "select_client_key_us": {
+            "n": 128,
+            "min": 86,
+            "p50": 3828,
+            "mean": 9057.3,
+            "p95": 35005.8,
+            "p99": 37407.2,
+            "max": 51077,
+            "sum": 1159340
+          },
+          "select_targets_us": {
+            "n": 128,
+            "min": 67,
+            "p50": 2323.5,
+            "mean": 5641.1,
+            "p95": 17334,
+            "p99": 38155.9,
+            "max": 42953,
+            "sum": 722063
+          },
+          "tx_busy_retries": {
+            "n": 128,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 128,
+        "matchedEvents": 128,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 64,
+      "requests": 256,
+      "ok": 256,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 256
+      },
+      "wallMs": 1938.1,
+      "throughputRps": 132.09,
+      "latencyMs": {
+        "n": 256,
+        "min": 155.9,
+        "max": 775.5,
+        "mean": 444.4,
+        "median": 425,
+        "p95": 685.3,
+        "p99": 741.4
+      },
+      "ttftMs": {
+        "n": 256,
+        "min": 150.2,
+        "max": 775.4,
+        "mean": 443.4,
+        "median": 424.8,
+        "p95": 685.1,
+        "p99": 741.2
+      },
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 256,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 256,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 256,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 256,
+            "min": 38,
+            "p50": 25519.5,
+            "mean": 34440.1,
+            "p95": 83547.5,
+            "p99": 86969.5,
+            "max": 94732,
+            "sum": 8816676
+          },
+          "tx_begin_immediate_us": {
+            "n": 256,
+            "min": 103,
+            "p50": 39495.5,
+            "mean": 48986.9,
+            "p95": 118594,
+            "p99": 183974.7,
+            "max": 242792,
+            "sum": 12540640
+          },
+          "quota_reserve_us": {
+            "n": 256,
+            "min": 116,
+            "p50": 18371,
+            "mean": 26616.2,
+            "p95": 67424.3,
+            "p99": 169559.3,
+            "max": 218946,
+            "sum": 6813740
+          },
+          "quota_settle_us": {
+            "n": 256,
+            "min": 475,
+            "p50": 40612,
+            "mean": 52123.1,
+            "p95": 117560.8,
+            "p99": 137906.8,
+            "max": 197180,
+            "sum": 13343501
+          },
+          "key_select_us": {
+            "n": 256,
+            "min": 147,
+            "p50": 17592.5,
+            "mean": 26538.4,
+            "p95": 73006.3,
+            "p99": 124840.4,
+            "max": 142448,
+            "sum": 6793830
+          },
+          "select_client_key_us": {
+            "n": 256,
+            "min": 59,
+            "p50": 7972.5,
+            "mean": 14161,
+            "p95": 49270.5,
+            "p99": 60174.8,
+            "max": 60884,
+            "sum": 3625219
+          },
+          "select_targets_us": {
+            "n": 256,
+            "min": 98,
+            "p50": 9475.5,
+            "mean": 14496.6,
+            "p95": 36410.8,
+            "p99": 41436.5,
+            "max": 48002,
+            "sum": 3711130
+          },
+          "tx_busy_retries": {
+            "n": 256,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 256,
+        "matchedEvents": 256,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "stream",
+      "concurrency": 128,
+      "requests": 512,
+      "ok": 512,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 512
+      },
+      "wallMs": 3721.6,
+      "throughputRps": 137.58,
+      "latencyMs": {
+        "n": 512,
+        "min": 148.5,
+        "max": 2045.8,
+        "mean": 816.8,
+        "median": 813.9,
+        "p95": 1118.9,
+        "p99": 1333
+      },
+      "ttftMs": {
+        "n": 512,
+        "min": 148.3,
+        "max": 2045.7,
+        "mean": 816.1,
+        "median": 813.3,
+        "p95": 1118.8,
+        "p99": 1332.9
+      },
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 512,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 512,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 512,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 512,
+            "min": 55,
+            "p50": 150316.5,
+            "mean": 160968.2,
+            "p95": 301616.7,
+            "p99": 312892.2,
+            "max": 315744,
+            "sum": 82415704
+          },
+          "tx_begin_immediate_us": {
+            "n": 512,
+            "min": 143,
+            "p50": 168629,
+            "mean": 188350.8,
+            "p95": 333084.2,
+            "p99": 638723.2,
+            "max": 1028972,
+            "sum": 96435588
+          },
+          "quota_reserve_us": {
+            "n": 512,
+            "min": 239,
+            "p50": 69106.5,
+            "mean": 84496.3,
+            "p95": 187536.3,
+            "p99": 433916.4,
+            "max": 886501,
+            "sum": 43262091
+          },
+          "quota_settle_us": {
+            "n": 512,
+            "min": 491,
+            "p50": 193981,
+            "mean": 197808.1,
+            "p95": 366712.5,
+            "p99": 428010.5,
+            "max": 525306,
+            "sum": 101277750
+          },
+          "key_select_us": {
+            "n": 512,
+            "min": 269,
+            "p50": 95238.5,
+            "mean": 108204.1,
+            "p95": 189353.8,
+            "p99": 276782.2,
+            "max": 865367,
+            "sum": 55400500
+          },
+          "select_client_key_us": {
+            "n": 512,
+            "min": 131,
+            "p50": 57185.5,
+            "mean": 70142.2,
+            "p95": 169082.7,
+            "p99": 193281.6,
+            "max": 198676,
+            "sum": 35912789
+          },
+          "select_targets_us": {
+            "n": 512,
+            "min": 115,
+            "p50": 46533,
+            "mean": 51889.9,
+            "p95": 107489.5,
+            "p99": 126371.7,
+            "max": 238181,
+            "sum": 26567634
+          },
+          "tx_busy_retries": {
+            "n": 512,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 512,
+        "matchedEvents": 512,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 8,
+      "requests": 32,
+      "ok": 32,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 32
+      },
+      "wallMs": 314.4,
+      "throughputRps": 101.78,
+      "latencyMs": {
+        "n": 32,
+        "min": 23.2,
+        "max": 117.5,
+        "mean": 74.9,
+        "median": 80.9,
+        "p95": 116,
+        "p99": 117.2
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 32,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 32,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 32,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 32,
+            "min": 34,
+            "p50": 427,
+            "mean": 1748.5,
+            "p95": 7038.2,
+            "p99": 10329.4,
+            "max": 10334,
+            "sum": 55951
+          },
+          "tx_begin_immediate_us": {
+            "n": 32,
+            "min": 116,
+            "p50": 1537.5,
+            "mean": 6316.6,
+            "p95": 30433.7,
+            "p99": 43536.9,
+            "max": 44080,
+            "sum": 202130
+          },
+          "quota_reserve_us": {
+            "n": 32,
+            "min": 105,
+            "p50": 1608.5,
+            "mean": 3125.8,
+            "p95": 12412.3,
+            "p99": 13654.7,
+            "max": 13735,
+            "sum": 100027
+          },
+          "quota_settle_us": {
+            "n": 32,
+            "min": 248,
+            "p50": 1739,
+            "mean": 5801.1,
+            "p95": 20913.1,
+            "p99": 23416.9,
+            "max": 23858,
+            "sum": 185634
+          },
+          "key_select_us": {
+            "n": 32,
+            "min": 149,
+            "p50": 494,
+            "mean": 4772,
+            "p95": 24207.3,
+            "p99": 39535.8,
+            "max": 41655,
+            "sum": 152704
+          },
+          "select_client_key_us": {
+            "n": 32,
+            "min": 102,
+            "p50": 778.5,
+            "mean": 5300.7,
+            "p95": 25889.8,
+            "p99": 28396,
+            "max": 29521,
+            "sum": 169622
+          },
+          "select_targets_us": {
+            "n": 32,
+            "min": 94,
+            "p50": 524,
+            "mean": 2774.7,
+            "p95": 12379.3,
+            "p99": 15886.9,
+            "max": 16607,
+            "sum": 88791
+          },
+          "tx_busy_retries": {
+            "n": 32,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 32,
+        "matchedEvents": 32,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 32,
+      "requests": 128,
+      "ok": 128,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 128
+      },
+      "wallMs": 782,
+      "throughputRps": 163.68,
+      "latencyMs": {
+        "n": 128,
+        "min": 79.9,
+        "max": 378,
+        "mean": 157.8,
+        "median": 150.9,
+        "p95": 248.6,
+        "p99": 314.8
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 128,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 128,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 128,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 128,
+            "min": 57,
+            "p50": 9655.5,
+            "mean": 15931.7,
+            "p95": 50466.5,
+            "p99": 54871.3,
+            "max": 57720,
+            "sum": 2039260
+          },
+          "tx_begin_immediate_us": {
+            "n": 128,
+            "min": 215,
+            "p50": 17903,
+            "mean": 31957.3,
+            "p95": 84049,
+            "p99": 141359,
+            "max": 152668,
+            "sum": 4090540
+          },
+          "quota_reserve_us": {
+            "n": 128,
+            "min": 152,
+            "p50": 8099,
+            "mean": 21313.9,
+            "p95": 71691.6,
+            "p99": 135334.3,
+            "max": 146757,
+            "sum": 2728182
+          },
+          "quota_settle_us": {
+            "n": 128,
+            "min": 211,
+            "p50": 17971.5,
+            "mean": 24772.2,
+            "p95": 62664.1,
+            "p99": 125781.6,
+            "max": 204114,
+            "sum": 3170840
+          },
+          "key_select_us": {
+            "n": 128,
+            "min": 154,
+            "p50": 6897,
+            "mean": 12350.8,
+            "p95": 44178.5,
+            "p99": 81063.2,
+            "max": 85316,
+            "sum": 1580900
+          },
+          "select_client_key_us": {
+            "n": 128,
+            "min": 319,
+            "p50": 3217.5,
+            "mean": 8709.2,
+            "p95": 30042.9,
+            "p99": 40525.2,
+            "max": 40852,
+            "sum": 1114773
+          },
+          "select_targets_us": {
+            "n": 128,
+            "min": 124,
+            "p50": 2873,
+            "mean": 5165.6,
+            "p95": 12916.4,
+            "p99": 42910.8,
+            "max": 48911,
+            "sum": 661198
+          },
+          "tx_busy_retries": {
+            "n": 128,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 128,
+        "matchedEvents": 128,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 64,
+      "requests": 256,
+      "ok": 256,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 256
+      },
+      "wallMs": 1973.5,
+      "throughputRps": 129.72,
+      "latencyMs": {
+        "n": 256,
+        "min": 219,
+        "max": 961.3,
+        "mean": 423.2,
+        "median": 405.9,
+        "p95": 581.9,
+        "p99": 659.1
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 256,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 256,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 256,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 256,
+            "min": 50,
+            "p50": 42667.5,
+            "mean": 49672.1,
+            "p95": 99208.5,
+            "p99": 107684.2,
+            "max": 116318,
+            "sum": 12716069
+          },
+          "tx_begin_immediate_us": {
+            "n": 256,
+            "min": 159,
+            "p50": 62579,
+            "mean": 71342.8,
+            "p95": 143451.5,
+            "p99": 292589.3,
+            "max": 688584,
+            "sum": 18263769
+          },
+          "quota_reserve_us": {
+            "n": 256,
+            "min": 229,
+            "p50": 21109,
+            "mean": 34619.1,
+            "p95": 84069.3,
+            "p99": 210034.1,
+            "max": 387037,
+            "sum": 8862497
+          },
+          "quota_settle_us": {
+            "n": 256,
+            "min": 484,
+            "p50": 94697.5,
+            "mean": 91054.9,
+            "p95": 178762.3,
+            "p99": 249152.2,
+            "max": 274145,
+            "sum": 23310057
+          },
+          "key_select_us": {
+            "n": 256,
+            "min": 289,
+            "p50": 31810,
+            "mean": 42118.3,
+            "p95": 89512.5,
+            "p99": 142331.1,
+            "max": 691790,
+            "sum": 10782274
+          },
+          "select_client_key_us": {
+            "n": 256,
+            "min": 203,
+            "p50": 13623.5,
+            "mean": 21258.3,
+            "p95": 53219.3,
+            "p99": 70625,
+            "max": 74122,
+            "sum": 5442117
+          },
+          "select_targets_us": {
+            "n": 256,
+            "min": 135,
+            "p50": 16948.5,
+            "mean": 22730.3,
+            "p95": 53864,
+            "p99": 71479.7,
+            "max": 73632,
+            "sum": 5818953
+          },
+          "tx_busy_retries": {
+            "n": 256,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 256,
+        "matchedEvents": 256,
+        "invalidLines": 0
+      }
+    },
+    {
+      "endpoint": "rsrouter",
+      "alias": "ds-flash",
+      "mode": "nonstream",
+      "concurrency": 128,
+      "requests": 512,
+      "ok": 512,
+      "errors": 0,
+      "errorRate": 0,
+      "statuses": {
+        "200": 512
+      },
+      "wallMs": 3592.2,
+      "throughputRps": 142.53,
+      "latencyMs": {
+        "n": 512,
+        "min": 222.6,
+        "max": 1939.2,
+        "mean": 825.6,
+        "median": 864,
+        "p95": 1379.1,
+        "p99": 1453.8
+      },
+      "ttftMs": null,
+      "models": [
+        "deepseek-chat"
+      ],
+      "promptTokens": {
+        "n": 512,
+        "min": 11,
+        "max": 11,
+        "mean": 11,
+        "median": 11,
+        "p95": 11,
+        "p99": 11
+      },
+      "completionTokens": {
+        "n": 512,
+        "min": 4,
+        "max": 4,
+        "mean": 4,
+        "median": 4,
+        "p95": 4,
+        "p99": 4
+      },
+      "usageShapes": [
+        "completion_tokens,prompt_tokens,total_tokens"
+      ],
+      "errorSamples": [],
+      "timing": {
+        "events": 512,
+        "eventsWithBusyRetry": 0,
+        "totalBusyRetries": 0,
+        "by_field": {
+          "db_acquire_us": {
+            "n": 512,
+            "min": 74,
+            "p50": 77575,
+            "mean": 96179.2,
+            "p95": 298975.5,
+            "p99": 341495.7,
+            "max": 374788,
+            "sum": 49243743
+          },
+          "tx_begin_immediate_us": {
+            "n": 512,
+            "min": 148,
+            "p50": 90238,
+            "mean": 113382.8,
+            "p95": 335582.7,
+            "p99": 396566.6,
+            "max": 568814,
+            "sum": 58052013
+          },
+          "quota_reserve_us": {
+            "n": 512,
+            "min": 276,
+            "p50": 34360.5,
+            "mean": 53024.9,
+            "p95": 232521.3,
+            "p99": 286094.6,
+            "max": 491857,
+            "sum": 27148771
+          },
+          "quota_settle_us": {
+            "n": 512,
+            "min": 303,
+            "p50": 97807.5,
+            "mean": 114430,
+            "p95": 317929,
+            "p99": 435229.6,
+            "max": 500162,
+            "sum": 58588162
+          },
+          "key_select_us": {
+            "n": 512,
+            "min": 300,
+            "p50": 49644,
+            "mean": 64406.2,
+            "p95": 226185,
+            "p99": 251949.7,
+            "max": 542217,
+            "sum": 32975984
+          },
+          "select_client_key_us": {
+            "n": 512,
+            "min": 150,
+            "p50": 41556,
+            "mean": 47671.7,
+            "p95": 145702.8,
+            "p99": 228834.1,
+            "max": 246190,
+            "sum": 24407889
+          },
+          "select_targets_us": {
+            "n": 512,
+            "min": 66,
+            "p50": 29629.5,
+            "mean": 40016.7,
+            "p95": 134128.8,
+            "p99": 148561.7,
+            "max": 151166,
+            "sum": 20488555
+          },
+          "tx_busy_retries": {
+            "n": 512,
+            "min": 0,
+            "p50": 0,
+            "mean": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "sum": 0
+          }
+        },
+        "logEvents": 512,
+        "matchedEvents": 512,
+        "invalidLines": 0
+      }
+    }
+  ]
+}
