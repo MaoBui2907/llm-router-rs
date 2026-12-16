@@ -190,7 +190,7 @@ Ngược lại, client đọc tới `data: [DONE]` rồi tự đóng kết nối
 
 ### 8.2 SQLite
 
-`PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON;` pool: 1 writer + (n) reader (`SqlitePool` max 8, `min_connections=1`). Backup = copy file khi chạy (WAL → dùng `VACUUM INTO` có lịch, ghi trong README).
+`PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON;` pool: 1 writer + (n) reader (`SqlitePool` max 8, `min_connections=1`). HYP-483 đã đo thử nới ceiling lên 64: chờ pool giảm nhưng chuyển sang write lock, tail latency xấu hơn, throughput không tăng nên giữ 8 (`docs/bench.md` §HYP-483). Backup = copy file khi chạy (WAL → dùng `VACUUM INTO` có lịch, ghi trong README).
 
 ### 8.3 Rate-limit & header
 

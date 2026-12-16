@@ -7,6 +7,7 @@ cách chạy ở `scripts/qa/bench-concurrency.md`, dữ liệu thô ở:
 - `scripts/qa/results/bench-concurrency-20261215/` (c = 1,4,8,16,32; 2 round/level)
 - `scripts/qa/results/bench-concurrency-20261215-c64/` (c = 64; 1 round/level)
 - `scripts/qa/results/bench-concurrency-20261216-hyp480/` (HYP-480: local mock + timing nội bộ, c = 4,8,64,128; 4 round/level, 1632 request — xem `docs/bench.md` §HYP-480)
+- `scripts/qa/results/bench-concurrency-20261216-hyp483/` (HYP-483: A/B `MAX_CONNECTIONS` 8 vs 64 trên local mock, c = 8,32,64,128; 4 round/level, 1856 request/chiến dịch — xem `docs/bench.md` §HYP-483)
 
 9Router được đọc đối chiếu ở checkout read-only `decolua/9router` commit `44e0aa4`, **không copy code** sang repo
 này. Không sửa `src/**`, `migrations/**` hay `.github/**` trong issue này.
@@ -190,6 +191,13 @@ path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có b�
    connection, tăng hoặc tách pool đọc/ghi, tránh giữ connection qua transaction dài (`src/db/mod.rs:419-480`), rồi
    đo lại `db_acquire_us`/`tx_begin_immediate_us`. `mmap_size`/`cache_size` (9Router dùng 30 MB/64 MiB —
    `src/lib/db/schema.js`) vẫn là giả thuyết chưa tách riêng trong lần đo này.
+   **Cập nhật HYP-483 (16/12/2026):** đã đo A/B `MAX_CONNECTIONS` 8 → 64 (`docs/bench.md` §HYP-483,
+   `scripts/qa/results/bench-concurrency-20261216-hyp483/`). `db_acquire_us` p95 giảm mạnh (nonstream c=64
+   72,4 → 8,9 ms) nhưng chờ chuyển sang `tx_begin_immediate_us` p95 (stream c=64 116,3 → 847,9 ms,
+   nonstream c=64 93,4 → 824,2 ms), throughput không tăng và p95/p99 xấu hơn ở c ≥ 32 — đã revert về 8.
+   Tách writer connection không giải quyết giới hạn một writer lock của SQLite; ưu tiên vẫn là giảm transaction
+   ghi/request (mục 1). `temp_store=MEMORY`/`mmap_size`/`cache_size` chỉ screening sơ bộ, không có thắng ổn định
+   nên giữ mặc định.
 4. **Thấp — tuning HTTP client upstream. `[Không có bằng chứng — bác bỏ ưu tiên ở vòng này]`**
    Mọi bucket timing nội bộ đo được đều tập trung ở DB/pool; ở c=128 (nonstream) tổng 5 bucket top-level chiếm
    **60,9 %** latency p50 (59 880 µs / 98,3 ms), và không có bucket nào đo thời gian chờ connection HTTP tới
@@ -214,5 +222,10 @@ path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có b�
   latency" của stream là mức chiếm tài nguyên/chờ gián tiếp, không hoàn toàn trên đường trả response. Timing chưa
   tách thời gian acquire pool của read query khỏi thời gian chạy câu SELECT, và chưa đo thời gian chờ connection
   HTTP upstream.
+- **HYP-483 đo trên host chia sẻ:** hai chiến dịch A/B chạy nối tiếp (10:08:34–10:09:13Z, 16/12/2026) trên runner
+  cgroup 3 CPU/4 GiB nhưng chịu tải host ngoài container (`/proc/loadavg` ~14,7–15,8), nên throughput tuyệt đối
+  (~100–222 req/s) thấp hơn HYP-480 và chỉ nên so cặp before/after cạnh nhau; 1856 request/chiến dịch, 0 lỗi,
+  `tx_busy_retries = 0`. Cột `commit` trong `report.md`/`summary.json` là HEAD worktree lúc chạy (`f7d795b`),
+  không phải commit build binary (`before` = `f9629d8`, `after` = `b6a8229`, revert ở `a93f2ad`).
 - Vì vậy các % trong `docs/bench.md` là **quan sát trong cửa sổ đo**, không phải hằng số; kết luận nhân quả ở §3
   được đánh dấu rõ mức bằng chứng và cần profiling để xác nhận.
