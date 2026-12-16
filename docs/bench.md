@@ -211,6 +211,129 @@ Năm bucket top-level rời nhau; `db_acquire_us` lồng trong `tx_begin_immedia
 
 Cách tái lập: checkout đúng commit từng lần, `cargo build --release`, rồi chạy lệnh harness ở trên với `--out`
 trỏ thư mục tương ứng.
+## HYP-481 — trước/sau HYP-492 (bỏ ghi đồng bộ no-op key + gom settle vào write-behind writer), c=8/32/64/128 (16/12/2026)
+
+Tiếp nối HYP-480, đo lại đúng harness `scripts/qa/bench-concurrency.mjs` (không sửa harness: `git diff 39dd91e..6f669a7 -- scripts/qa` rỗng)
+sau khi HYP-492 merge (PR #85) để kiểm chứng thay đổi "bỏ write no-op `keys::record_success` + chuyển `quota::settle`/`release` sang
+write-behind writer có ack, chung transaction với `INSERT usage_log`" (`docs/perf-analysis.md` §4 mục 1).
+
+### Điều kiện đo
+
+- **Cùng máy, cùng harness, cùng cờ** cho cả 2 chiến dịch, chạy liên tiếp trong cùng phiên: runner Linux x86_64 **4 CPU**, node v22.24.0.
+  (HYP-480 chạy trên runner 14 CPU ⇒ số tuyệt đối **không so trực tiếp với HYP-480**; chỉ cặp before/after trong mục này so được với nhau.)
+- **Before:** commit `39dd91e9c3654dbc641e6eff2d102a086829b43e` (`6f669a7^1`, `main` ngay trước merge PR #85), binary release dựng từ worktree sạch tại commit này.
+- **After:** commit `6f669a7b945cb49b70ee81e633f17d71fda42515` (merge commit PR #85 = HYP-492), binary release dựng từ worktree sạch tại commit này; `git diff --stat 39dd91e..6f669a7` = đúng 10 file của HYP-492 (+1193/−164).
+- **Lệnh (chạy từ repo root, `--bin` trỏ binary release của từng commit):**
+  - before: `node scripts/qa/bench-concurrency.mjs --local --levels 8,32,64,128 --rounds 4 --mode both --aliases ds-flash --warmup 2 --bin <before-release> --commit 39dd91e9c3654dbc641e6eff2d102a086829b43e --out scripts/qa/results/bench-concurrency-20261216-hyp481-before --local-work <tmp>/before`
+  - after: `node scripts/qa/bench-concurrency.mjs --local --levels 8,32,64,128 --rounds 4 --mode both --aliases ds-flash --warmup 2 --bin <after-release> --commit 6f669a7b945cb49b70ee81e633f17d71fda42515 --out scripts/qa/results/bench-concurrency-20261216-hyp481-after --local-work <tmp>/after`
+- **Thời điểm (UTC):** before `2026-12-16T10:58:09.524Z → 10:58:18.182Z`; after `2026-12-16T10:58:19.028Z → 10:58:27.956Z` (cách nhau ~1 giây, cùng điều kiện máy).
+- **Mock upstream độ trễ 0 ms** (TTFT 0, token gap 0, 4 token, body 0) + SQLite file mới + seed provider preset → mock URL, alias `ds-flash`, client key hạn mức vô hạn qua form admin; `LOG_FORMAT=json`. Không có key/secret live.
+- **Số request mỗi mức:** `rounds × concurrency` = c=8 → 32, c=32 → 128, c=64 → 256, c=128 → 512 mỗi mode; **928 request/mode × 2 mode = 1856 request/chiến dịch** (ngoài 1 request warm-up tuần tự/mode bị loại khỏi timing).
+- **Toàn vẹn dữ liệu (cả 2 chiến dịch):** 1856/1856 HTTP 200, 0 lỗi, `matchedEvents == requests` và `logEvents == requests` ở mọi cell, `invalidLines = 0`; `tx_busy_retries = 0` ở mọi cell; **0 dòng log `database is locked` / `SQLITE_BUSY`** trong router log của cả before và after.
+- **Giới hạn:** mock 0 ms là **upper bound tranh chấp nội bộ**, throughput tuyệt đối không so được với live HYP-476/HYP-480; c=8 quá nhỏ (n=32/cell) để writer batch gộp nhiều request (mỗi waiter flush ngay), p95/p99 ở c=8 nhiễu (ví dụ nonstream c=8 before→after: latency p50 8,1→8,2 ms nhưng p95 23,6→43,2 ms do 1 mẫu ngoại lai, kéo throughput 691→374 req/s); mỗi nhánh chỉ chạy **1 lần** nên chênh lệch nhỏ hơn ~10–15 % có thể là nhiễu máy. Tỷ lệ % trên latency của stream là mức chiếm tài nguyên/chờ gián tiếp (settle chạy trong finaliser sau `[DONE]`).
+
+### HTTP ngoài (tham chiếu nội bộ, không so với live)
+
+| mode | c | ok/total | req/s (before → after) | lat p50 ms (before → after) | lat p95 ms (before → after) | TTFT p50 ms (before → after) |
+|---|---:|---|---|---|---|---|
+| stream | 8 | 32/32 | 170.58 → 174.29 | 47.2 → 46.8 | 52.8 → 60.4 | 8.5 → 6.8 |
+| stream | 32 | 128/128 | 415.31 → 439.11 | 71.5 → 62.1 | 105.8 → 100.2 | 42.4 → 39 |
+| stream | 64 | 256/256 | 403.72 → 472.59 | 139.2 → 105.8 | 174.5 → 168.4 | 102.7 → 94.8 |
+| stream | 128 | 512/512 | 506.48 → 498.64 | 222.5 → 223.4 | 316.6 → 291.1 | 216.1 → 216 |
+| nonstream | 8 | 32/32 | 691.14 → 374.27 | 8.1 → 8.2 | 23.6 → 43.2 | — |
+| nonstream | 32 | 128/128 | 577.36 → 474.07 | 49.1 → 39.5 | 78.2 → 97.4 | — |
+| nonstream | 64 | 256/256 | 525.88 → 612 | 101.9 → 90.3 | 144.7 → 145.8 | — |
+| nonstream | 128 | 512/512 | 499.17 → 469.85 | 227.1 → 233.6 | 330.4 → 414.7 | — |
+
+### Thời gian chờ nội bộ trước/sau (µs, p50 / p95)
+
+Năm field dưới đây gồm top-level buckets `quota_reserve_us`, `quota_settle_us`, `key_select_us` và hai field **lồng** trong
+reserve/key_select là `db_acquire_us`, `tx_begin_immediate_us` — không cộng dồn. `tx_busy_retries` là số đếm (0 ở mọi cell cả before và after).
+
+#### nonstream — before `39dd91e` → after `6f669a7`
+
+| c | field | before p50 | after p50 | Δ p50 | before p95 | after p95 | Δ p95 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8 | quota_reserve_us | 300.5 | 1259 | +319.0% | 6343.2 | 34479.9 | +443.6% |
+| 8 | quota_settle_us | 503 | 1372 | +172.8% | 9323.1 | 8073 | -13.4% |
+| 8 | key_select_us | 232.5 | 215 | -7.5% | 3512.3 | 8473.5 | +141.3% |
+| 8 | db_acquire_us | 76 | 55.5 | -27.0% | 182.4 | 204.7 | +12.2% |
+| 8 | tx_begin_immediate_us | 1219 | 1226.5 | +0.6% | 9059.7 | 34408.8 | +279.8% |
+| 8 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 32 | quota_reserve_us | 3573.5 | 2647.5 | -25.9% | 13365.8 | 10910.6 | -18.4% |
+| 32 | quota_settle_us | 11128.5 | 7250 | -34.9% | 20641.5 | 22040.2 | +6.8% |
+| 32 | key_select_us | 4255 | 3869.5 | -9.1% | 23181.1 | 45188.7 | +94.9% |
+| 32 | db_acquire_us | 6283 | 5036.5 | -19.8% | 11837.4 | 10218.8 | -13.7% |
+| 32 | tx_begin_immediate_us | 7824 | 7251 | -7.3% | 31978.9 | 58830.1 | +84.0% |
+| 32 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 64 | quota_reserve_us | 9487 | 9121 | -3.9% | 24008.5 | 38427 | +60.1% |
+| 64 | quota_settle_us | 24260 | 18210.5 | -24.9% | 49619 | 55783.3 | +12.4% |
+| 64 | key_select_us | 12089 | 10385.5 | -14.1% | 29486.3 | 39492.8 | +33.9% |
+| 64 | db_acquire_us | 19879.5 | 16997.5 | -14.5% | 32712.8 | 28213.3 | -13.8% |
+| 64 | tx_begin_immediate_us | 22594.5 | 22305.5 | -1.3% | 43991.3 | 60560.3 | +37.7% |
+| 64 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 128 | quota_reserve_us | 22188 | 16928.5 | -23.7% | 41186.9 | 61439 | +49.2% |
+| 128 | quota_settle_us | 59075 | 49368 | -16.4% | 98857.4 | 234864.7 | +137.6% |
+| 128 | key_select_us | 24684 | 25722 | +4.2% | 42396.4 | 50408.3 | +18.9% |
+| 128 | db_acquire_us | 45848 | 36131 | -21.2% | 63306.8 | 81038.9 | +28.0% |
+| 128 | tx_begin_immediate_us | 49575.5 | 41858 | -15.6% | 82082.4 | 102954.4 | +25.4% |
+| 128 | tx_busy_retries | 0 | 0 | — | — | — | — |
+
+#### stream — before `39dd91e` → after `6f669a7`
+
+| c | field | before p50 | after p50 | Δ p50 | before p95 | after p95 | Δ p95 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8 | quota_reserve_us | 481 | 961 | +99.8% | 2613.5 | 12655.9 | +384.3% |
+| 8 | quota_settle_us | 537 | 884 | +64.6% | 3804.7 | 5951 | +56.4% |
+| 8 | key_select_us | 285.5 | 300 | +5.1% | 2299.8 | 1699.6 | -26.1% |
+| 8 | db_acquire_us | 64 | 64.5 | +0.8% | 551.4 | 2832.3 | +413.7% |
+| 8 | tx_begin_immediate_us | 883.5 | 228.5 | -74.1% | 10362.1 | 25915.5 | +150.1% |
+| 8 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 32 | quota_reserve_us | 3716.5 | 2790 | -24.9% | 19902.1 | 31690.5 | +59.2% |
+| 32 | quota_settle_us | 9646.5 | 6428.5 | -33.4% | 23839.9 | 135008.9 | +466.3% |
+| 32 | key_select_us | 3401.5 | 3587.5 | +5.5% | 13489.9 | 23448.5 | +73.8% |
+| 32 | db_acquire_us | 3754 | 4012.5 | +6.9% | 14531.3 | 12594.6 | -13.3% |
+| 32 | tx_begin_immediate_us | 7578.5 | 7790 | +2.8% | 27802.3 | 49869.7 | +79.4% |
+| 32 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 64 | quota_reserve_us | 12107 | 9564.5 | -21.0% | 24759.3 | 33790.5 | +36.5% |
+| 64 | quota_settle_us | 37107.5 | 19228.5 | -48.2% | 58725.5 | 39443.5 | -32.8% |
+| 64 | key_select_us | 14680 | 13353.5 | -9.0% | 32105.5 | 35759.5 | +11.4% |
+| 64 | db_acquire_us | 23562 | 20698 | -12.2% | 38163.5 | 33095.5 | -13.3% |
+| 64 | tx_begin_immediate_us | 26174.5 | 23524.5 | -10.1% | 46343.3 | 72104.3 | +55.6% |
+| 64 | tx_busy_retries | 0 | 0 | — | — | — | — |
+| 128 | quota_reserve_us | 20512 | 30342.5 | +47.9% | 48681.5 | 60279.4 | +23.8% |
+| 128 | quota_settle_us | 62984.5 | 80404 | +27.7% | 123923.5 | 171345.9 | +38.3% |
+| 128 | key_select_us | 24566.5 | 38928 | +58.5% | 48451.8 | 67666.5 | +39.7% |
+| 128 | db_acquire_us | 41010 | 62791 | +53.1% | 86563.4 | 99679.6 | +15.2% |
+| 128 | tx_begin_immediate_us | 45420.5 | 71816 | +58.1% | 92684.7 | 118788.1 | +28.2% |
+| 128 | tx_busy_retries | 0 | 0 | — | — | — | — |
+
+### Tỷ lệ tổng 5 bucket top-level (p50) trên latency p50
+
+| mode | c | before: tổng p50 µs | before: % latency p50 | after: tổng p50 µs | after: % latency p50 |
+|---|---:|---:|---:|---:|---:|
+| stream | 8 | 1670.0 | 3.5 % | 2486.0 | 5.3 % |
+| stream | 32 | 20091.5 | 28.1 % | 15744.0 | 25.4 % |
+| stream | 64 | 83745.0 | 60.2 % | 55820.0 | 52.8 % |
+| stream | 128 | 141046.5 | 63.4 % | 204024.5 | 91.3 % |
+| nonstream | 8 | 1289.0 | 15.9 % | 3078.0 | 37.5 % |
+| nonstream | 32 | 24119.0 | 49.1 % | 16702.5 | 42.3 % |
+| nonstream | 64 | 60110.0 | 59.0 % | 53710.5 | 59.5 % |
+| nonstream | 128 | 138741.5 | 61.1 % | 115742.0 | 49.5 % |
+
+### Quan sát chính
+
+- **Không regression về đúng đắn/ổn định:** cả 2 chiến dịch 1856/1856 HTTP 200, `matchedEvents == requests`, `tx_busy_retries = 0`, 0 lỗi `database is locked`/`SQLITE_BUSY`; không có cảnh báo/fallback nào trong router log.
+- **c=32–64: p50 giảm ở cả hai mode.** `quota_settle_us` p50 nonstream 11,1→7,25 ms (−34,9 %) / stream 9,65→6,43 ms (−33,4 %) ở c=32; ở c=64 nonstream 24,3→18,2 ms (−24,9 %) / stream 37,1→19,2 ms (−48,2 %). Kèm theo `quota_reserve_us` và `db_acquire_us` p50 giảm 12–26 % ở c=32/64 (trừ stream c=32 `db_acquire` +6,9 %). Latency p50 c=64: nonstream 101,9→90,3 ms (−11,4 %), stream 139,2→105,8 ms (−24,0 %); throughput c=64 +16,4 % (nonstream) / +17,1 % (stream). c=32 latency p50 −19,6 % (nonstream) / −13,1 % (stream) nhưng throughput nonstream lại −17,9 % (phiên đo ngắn, nhiễu).
+- **c=128: không cải thiện, có phần xấu đi.** Nonstream `quota_settle_us` p50 59,1→49,4 ms (−16,4 %) nhưng p95 98,9→234,9 ms (+137,6 %), latency p50 227,1→233,6 ms (+2,9 %), latency p95 330,4→414,7 ms (+25,5 %), throughput 499,2→469,9 req/s (−5,9 %). Stream: `quota_reserve_us` p50 +47,9 %, `quota_settle_us` +27,7 %, `db_acquire_us` +53,1 %, `key_select_us` +58,5 %; latency p50 222,5→223,4 ms (ngang), throughput −1,5 %; tổng 5 bucket top-level p50 chiếm 63,4 %→91,3 % latency p50.
+- **p95 nói chung xấu đi:** số cặp (field × c) có p95 after < before chỉ 4/20 ở mỗi mode; nhiều tail tăng mạnh (stream c=32 `quota_settle_us` p95 23,8→135,0 ms).
+- **c=8 nhiễu và quá nhỏ để batch:** n=32/cell; nonstream c=8 p50 latency như nhau (8,1→8,2 ms) nhưng p95 23,6→43,2 ms do 1 mẫu, kéo throughput 691→374 req/s; ở mức này mỗi settle đều có waiter nên writer flush ngay (không gộp được request nào).
+
+### Kết luận (trung thực)
+
+- Thay đổi HYP-492 **có hiệu quả ở median tầm trung (c=32–64)**: `quota_settle_us`/`quota_reserve_us` p50 và latency p50 giảm 11–48 %, throughput c=64 tăng ~16–17 %, không mất tính đúng đắn/không phát sinh lock error.
+- **Không phải thắng toàn diện:** ở c=128 và ở các đuôi p95, after ngang hoặc xấu hơn before trong lần đo này. Một giả thuyết cần kiểm bằng profiling (chưa chứng minh): writer dùng **một** connection và mỗi `settle` nonstream/finaliser stream đều chờ ack nên mỗi waiter ép flush ngay — dưới tải cao điểm này thành nút tuần tự hoá thay vì gộp batch; đồng thời mỗi nhánh chỉ chạy 1 lần trên runner 4 CPU nên chênh lệch nhỏ có thể là nhiễu.
+- **Đề xuất:** giữ HYP-492; chưa dùng số c=128 để tuyên bố cải thiện. Phần còn lại theo cùng lần đo: `key_select_us` p50 10–39 ms ở c=64/128 — gần bằng `quota_reserve`, `quota::reserve` vẫn sync, `usage_log` vẫn là write nhiều nhất; hai SELECT đọc (`select_client_key_us`/`select_targets_us` p50 8–35 ms / 5–19 ms) **đã được HYP-482 xử lý** (cache in-process, xem §HYP-482 ở trên, đóng hướng đó), còn nới pool **đã được HYP-483 đo và revert** (§HYP-483 ở trên — giữ `MAX_CONNECTIONS=8`); HYP-484 (HTTP client upstream) không có bằng chứng là nghẽn. Nếu muốn tối ưu tiếp c=128: giảm tiếp write-lock đồng bộ (`keys::select`/`quota::reserve`), xem xét cho ack settle không ép flush riêng từng waiter (gộp nhiều waiter vào một batch) và đo lại với ≥3 lần lặp/nhánh (báo median của p50/p95), cùng điều kiện máy.
 
 ## HYP-480 — đo thời gian chờ nội bộ DB ở c=64/128 (16/12/2026)
 
