@@ -36,10 +36,11 @@ export { HOOK_CLASSES, LEGACY_UNSTYLED };
 /**
  * `theme.css` is tokens only — a file that stays readable in one screen.
  * 150 → 175 in HYP-453 (three form-control selectors); 175 → 185 in the same
- * issue when the CTO approved the checkbox/radio focus ring as a fourth. This
- * is the last widening — the next token goes beyond it only with a new decision.
+ * issue when the CTO approved the checkbox/radio focus ring as a fourth;
+ * 185 → 270 in HYP-479 for the dark-by-default token palette and the named
+ * button exceptions. The next widening needs a new decision.
  */
-export const THEME_CSS_LINE_BUDGET = 185;
+export const THEME_CSS_LINE_BUDGET = 270;
 
 /**
  * The named exceptions to "`theme.css` is `:root` only". Anything not listed
@@ -54,7 +55,13 @@ export const THEME_CSS_LINE_BUDGET = 185;
  * checkbox/radio focus ring, which `:checked` alone did not cover.
  * HYP-454: `table[data-usage-table]` opts the `/usage` log table out of scroll
  * anchoring, without which the lazy-load sentinel re-fires by itself and one
- * scroll loads the whole history. A new selector needs a new decision.
+ * scroll loads the whole history.
+ * HYP-479: button exceptions. Bootstrap compiles `.btn-dark` as literal
+ * `#212529`, and the two outline modifiers used by the templates
+ * (`.btn-outline-secondary` `#6c757d`, `.btn-outline-danger` `#dc3545`), so no
+ * `:root` token reaches them and in the dark default they sank below 4.5:1
+ * (the probe measured 3.49–4.03:1). The blocks read tokens only; no literal
+ * colour, no `!important`. A new selector needs a new decision.
  */
 export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   'dialog.provider-dialog',
@@ -65,6 +72,9 @@ export const THEME_CSS_ALLOWED_SELECTORS = new Set([
   '.form-check-input:checked',
   '.form-check-input:focus',
   'table[data-usage-table]',
+  '.btn-dark',
+  '.btn-outline-secondary',
+  '.btn-outline-danger',
 ]);
 
 /** The four vendored runtime files, relative to the repo root. */
@@ -167,7 +177,7 @@ export const RULES = [
 
   {
     id: 'theme-css-is-tokens',
-    why: 'theme.css chỉ có :root token (+ ngoại lệ có tên trong THEME_CSS_ALLOWED_SELECTORS), 0 !important, ≤185 dòng (AC-1)',
+    why: `theme.css chỉ có :root token (+ ngoại lệ có tên trong THEME_CSS_ALLOWED_SELECTORS), 0 !important, ≤${THEME_CSS_LINE_BUDGET} dòng (AC-1)`,
     run(root) {
       const file = 'src/static/theme.css';
       const source = readFileSync(join(root, file), 'utf8');
