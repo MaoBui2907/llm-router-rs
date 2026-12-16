@@ -1,5 +1,5 @@
 //! Quota windows — the billing period, lazy window creation, synchronous
-//! admission and the atomic settle (`docs/schema.md §6`, `§7.3`, `§7.4`).
+//! admission and the writer-batched settle (`docs/schema.md §6`, `§7.3`, `§7.4`).
 //!
 //! Three rules shape this module:
 //!

@@ -367,7 +367,9 @@ async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
     }));
     let plan = SsePlan::sse(frames).with_delay(Duration::from_millis(150));
     let upstream = SseUpstream::start(plan).await;
-    let harness = Harness::start().await;
+    // HYP-492: with a 60 s flush timer, a finaliser that waited for the timer
+    // (or left settle outside the writer) would fail the 4 s row wait below.
+    let harness = Harness::start_env(&[("ROUTER_USAGE_FLUSH_MS", "60000")]).await;
     let (key, key_id, _) = seed(&harness, &upstream.base_url, "ds-flash").await;
 
     let http = reqwest::Client::builder().build().expect("client builds");
@@ -406,11 +408,19 @@ async fn a_client_that_disconnects_mid_stream_still_gets_a_row() {
     assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
 
     // The reservation must not leak: the finaliser settles it (`docs/spec.md §7.4`).
+    // HYP-492: the settle travels through the usage writer and charges the usage
+    // block that arrived before the client left (10 prompt + 10 completion = 10 µ$).
     let window = harness.window(key_id, "month").await.expect("window");
     assert_eq!(
         window.pending_micro_usd, 0,
         "AC-5: the held reservation is released when the client leaves"
     );
+    assert_eq!(
+        window.used_micro_usd, 10,
+        "AC-5: the finaliser settles the stream cost through the writer"
+    );
+    assert_eq!(window.used_requests, 1);
+    assert_eq!(window.used_tokens, 20);
 }
 
 // ---------------------------------------------------------------------------

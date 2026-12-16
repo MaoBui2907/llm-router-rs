@@ -792,4 +792,109 @@ mod tests {
             .unwrap();
         assert_eq!(count, 3, "shutdown commits the queued record");
     }
+
+    #[tokio::test]
+    async fn flush_drains_queued_settle_and_release_commands() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::open_and_migrate(&dir.path().join("router.db"))
+            .await
+            .expect("db boots");
+        sqlx::query(
+            "INSERT INTO client_key (id, key_id, label, secret_hash, hint, created_at, updated_at) \
+             VALUES (1, 'kid-1', 'laptop', 'hash', 'abcd', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO quota_window (client_key_id, period_kind, period_start, period_end, \
+                                      used_micro_usd, pending_micro_usd, used_tokens, \
+                                      used_requests, updated_at) \
+             VALUES (1, 'month', 0, 1_000, 0, 50, 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // A 1 h flush window: only the waiter's command can flush it immediately.
+        let writer = Writer::spawn(pool.clone(), Duration::from_secs(3600));
+        let before = WindowView {
+            period_start: 0,
+            period_end: 1_000,
+            used_micro_usd: 0,
+            pending_micro_usd: 50,
+            used_tokens: 0,
+            used_requests: 0,
+        };
+        let settle_reservation = Reservation {
+            client_key_id: 1,
+            period: crate::quota::Period::Month,
+            period_start: 0,
+            period_end: 1_000,
+            est_micro_usd: 50,
+            limit_micro_usd: Some(100),
+            before,
+        };
+        let release_reservation = Reservation {
+            est_micro_usd: 7,
+            ..settle_reservation
+        };
+
+        // Queue both commands behind the writer's back (no direct await), then
+        // flush: Flush must drain quota commands as well as usage rows.
+        let (settle_ack, settle_rx) = oneshot::channel();
+        writer
+            .tx
+            .try_send(Command::Settle(SettleRequest {
+                reservation: settle_reservation,
+                usage: Usage::new(90, 20),
+                warn_ratio_pct: 80,
+                now_ms: 100,
+                ack: settle_ack,
+            }))
+            .unwrap();
+        let (release_ack, release_rx) = oneshot::channel();
+        writer
+            .tx
+            .try_send(Command::Release(ReleaseRequest {
+                reservation: release_reservation,
+                now_ms: 101,
+                ack: release_ack,
+            }))
+            .unwrap();
+        writer.record(record("after-quota", 0)).await;
+
+        tokio::time::timeout(Duration::from_secs(2), writer.flush())
+            .await
+            .expect("flush must not wait for the 1 h timer");
+        let view = settle_rx.await.unwrap().expect("settle acked");
+        assert_eq!(view.used_micro_usd, 90);
+        assert_eq!(view.pending_micro_usd, 0);
+        assert_eq!(view.used_requests, 1);
+        release_rx.await.unwrap().expect("release acked");
+
+        let (used, pending, warned, last_used): (i64, i64, Option<i64>, Option<i64>) =
+            sqlx::query_as(
+                "SELECT w.used_micro_usd, w.pending_micro_usd, w.warned_at, k.last_used_at \
+                   FROM quota_window w JOIN client_key k ON k.id = w.client_key_id \
+                  WHERE k.id = 1",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((used, pending), (90, 0));
+        assert_eq!(warned, Some(100), "90/100 crosses the 80% warning ratio");
+        assert_eq!(
+            last_used,
+            Some(100),
+            "client_key.last_used_at set in the batch"
+        );
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM usage_log WHERE request_id = 'after-quota'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 1, "same flush committed the enqueued row");
+        writer.shutdown().await;
+    }
 }
