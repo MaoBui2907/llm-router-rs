@@ -1195,23 +1195,23 @@ USAGE
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌ .table-scroll  role=region aria-label  tabindex=0  max-height 70vh ────────┐
-│ THỜI ĐIỂM        KEY    ALIAS     MODEL UPSTREAM     PROMPT  COMPL  CACHED │
-│                                                       token   token  token  │
-│ CHI PHÍ  KẾT QUẢ            LATENCY  TTFT                                  │
+│ THỜI ĐIỂM        KEY    ALIAS     PROVIDER   MODEL UPSTREAM    KẾT QUẢ       │
+│                                                              LATENCY     TTFT  │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ 03/12 13:58      laptop ds-flash  deepseek-chat SSE   1 245   318   1 024  │
-│ $0,000502  200 ok            1 412 ms  296 ms                             │
-│ 03/12 13:52 ⚠    laptop ds-flash  deepseek-chat       —       —     —      │
-│ —          502 upstream_error 30 001 ms  —            ← .row-error        │
-│ 03/12 13:39      laptop ds-flash  deepseek-chat SSE   —       —     —      │
-│ —          200 ok · thiếu usage  2 208 ms  711 ms                         │
+│ 03/12 13:58      laptop ds-flash  deepseek   deepseek-chat SSE              │
+│                              200 ok            1 412 ms  296 ms             │
+│ 03/12 13:52 ⚠    laptop ds-flash  deepseek   deepseek-chat                  │
+│                              502 upstream_error 30 001 ms  —  ← .row-error  │
+│ 03/12 13:39      laptop ds-flash  deepseek   deepseek-chat SSE              │
+│                              200 ok · thiếu usage  2 208 ms  711 ms         │
 └───────────────────────────────────────────────────────────────────────────┘
 trang 1 · 100 dòng/trang      [ Về đầu ]  [ Trang tiếp → ]
 ```
 
-- **11 cột**: gộp `Status` + `Outcome` thành `KẾT QUẢ` (mã HTTP + badge). Đây là cặp luôn đọc cùng nhau.
-- `th` có dòng phụ `.th-unit` (`token`) — thay vì nhồi `(token)` vào nhãn.
-- `CHI PHÍ` canh phải, mono, 6 chữ số thập phân (test assert `1.234567`, `3.000000`).
+- **8 cột** (HYP-491): `THỜI ĐIỂM · KEY · ALIAS · PROVIDER · MODEL UPSTREAM · KẾT QUẢ · LATENCY · TTFT`, đúng thứ tự đó. `colspan` của hàng sentinel/kết thúc là **8**.
+- `KẾT QUẢ` gộp `Status` + `Outcome` thành một ô (mã HTTP + badge). Đây là cặp luôn đọc cùng nhau.
+- **Mọi thông tin khác nằm trong dialog chi tiết của dòng** (`GET /usage/{request_id}/dialog`, §6.10.1): token Prompt/Completion/Cached, `cost_micro_usd` nội bộ, chi phí upstream báo đã trừ + list price + nguồn billing, hạn mức request này, Request ID, số lần thử + bảng các lần thử thất bại, ghi chú thiếu usage.
+- Chi phí nội bộ trong dialog canh phải, mono, 6 chữ số thập phân (test assert `1.234567`, `3.000000`).
 - `.row-error`: viền trái 3px `--danger` + nền `--danger-tint` rất nhạt (không tô đỏ chữ).
 - Hàng `ok` im lặng; chỉ 2 badge có nghĩa: `ok`, `thiếu usage` (warn), `upstream_error` (danger). Badge `ok` **vẫn phải render** (test `>ok<`).
 - `data-request-id` giữ trên `<tr>` (test).

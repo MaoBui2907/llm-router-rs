@@ -1546,14 +1546,25 @@ async fn an_opencode_go_alias_proxies_chat_and_records_usage_and_cost() {
     let usage = browser.get("/usage").await;
     assert_eq!(usage.status, 200, "{}", usage.body);
     // `/usage` prints alias + upstream model; the provider name is on the row we
-    // already asserted above.
-    for needle in ["go-flash", "deepseek-v4.1-flash", "0.000010"] {
+    // already asserted above. HYP-491: our cost is no longer a table cell, so
+    // read it from the row's dialog rather than from the page footer total that
+    // happens to carry the same number.
+    for needle in ["go-flash", "deepseek-v4.1-flash"] {
         assert!(
             usage.body.contains(needle),
             "/usage must show {needle}: {}",
             usage.body
         );
     }
+    let dialog = browser
+        .get(&format!("/usage/{}/dialog", row.request_id))
+        .await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
+    assert!(
+        dialog.body.contains("0.000010"),
+        "the row dialog shows the Go request's cost: {}",
+        dialog.body
+    );
     let dashboard = browser.get("/").await;
     assert_eq!(dashboard.status, 200);
     assert!(
@@ -1818,19 +1829,49 @@ async fn upstream_reported_cost_and_allowance_are_logged_beside_our_price() {
     );
     assert_eq!(row.upstream_billing_source.as_deref(), Some("go"));
 
-    // The dashboard shows both halves, so the operator can compare them.
+    // HYP-491: the list table keeps only the 8 scannable columns — our price,
+    // the upstream charge/allowance and the list price now live in the row's
+    // dialog. Scope the "gone from the list" check to `<tbody>` because the
+    // page footer total legitimately prints our cost.
     let usage = browser.get("/usage").await;
     assert_eq!(usage.status, 200, "{}", usage.body);
-    assert!(usage.body.contains("0.000010"), "our price: {}", usage.body);
+    let tbody = usage
+        .body
+        .split_once("<tbody>")
+        .and_then(|(_, rest)| rest.split_once("</tbody>"))
+        .map(|(tbody, _)| tbody)
+        .unwrap_or_else(|| panic!("/usage table has a <tbody>: {}", usage.body));
+    for hidden in ["0.000010", "0.000000", "0.000046", "list 0.000123 · go"] {
+        assert!(
+            !tbody.contains(hidden),
+            "{hidden} must not be a table cell any more: {tbody}"
+        );
+    }
+
+    // The dialog shows both halves, so the operator can compare them.
+    let dialog = browser
+        .get(&format!("/usage/{}/dialog", row.request_id))
+        .await;
+    assert_eq!(dialog.status, 200, "{}", dialog.body);
     assert!(
-        usage.body.contains("0.000046"),
-        "the allowance the upstream reported: {}",
-        usage.body
+        dialog.body.contains("0.000010"),
+        "our price: {}",
+        dialog.body
     );
     assert!(
-        usage.body.contains("list 0.000123 · go"),
+        dialog.body.contains("0.000000"),
+        "an upstream cost of 0 is a real report and must be shown: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("0.000046"),
+        "the allowance the upstream reported: {}",
+        dialog.body
+    );
+    assert!(
+        dialog.body.contains("list 0.000123 · go"),
         "list price + billing source: {}",
-        usage.body
+        dialog.body
     );
 }
 
