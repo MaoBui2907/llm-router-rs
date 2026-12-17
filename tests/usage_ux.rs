@@ -420,7 +420,11 @@ async fn the_usage_table_keeps_only_the_eight_requested_columns() {
         let row = chunk.split("</tr>").next().unwrap_or("");
         cells_per_row.push(row.matches("<td").count());
     }
-    assert_eq!(cells_per_row, vec![8, 8], "each row carries 8 cells: {tbody}");
+    assert_eq!(
+        cells_per_row,
+        vec![8, 8],
+        "each row carries 8 cells: {tbody}"
+    );
     assert!(
         tbody.contains("<td colspan=\"8\""),
         "the sentinel spans the same 8 columns: {tbody}"

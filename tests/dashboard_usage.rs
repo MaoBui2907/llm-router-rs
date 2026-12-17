@@ -1157,7 +1157,10 @@ async fn usage_lists_rows_newest_first_with_all_columns() {
     );
     let dialog = browser.get("/usage/u-new/dialog").await;
     assert_eq!(dialog.status, 200, "{}", dialog.body);
-    assert!(dialog.body.contains("1\u{202f}000"), "prompt tokens in dialog");
+    assert!(
+        dialog.body.contains("1\u{202f}000"),
+        "prompt tokens in dialog"
+    );
     assert!(dialog.body.contains("1.234567"), "cost in dialog");
 }
 
@@ -2564,7 +2567,8 @@ async fn usage_list_and_dialog_show_list_price_without_the_charge() {
     let page = browser.get("/usage").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(
-        !page.body.contains("giá list 0.750000 · go") && !page.body.contains("Upstream không báo cost"),
+        !page.body.contains("giá list 0.750000 · go")
+            && !page.body.contains("Upstream không báo cost"),
         "billing detail must not be a list cell any more: {}",
         page.body
     );
