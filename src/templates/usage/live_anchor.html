@@ -7,7 +7,10 @@
     every ~5s and skips the tick while the tab is hidden, a dialog is open or a
     previous request is still in flight. `hx-sync="this:drop"` is the same
     no-overlap rule at the htmx layer. The anchor keeps no state outside its own
-    `hx-get` URL: the response's anchor carries the advanced `after=` cursor. -#}
+    `hx-get` URL: the response's anchor carries the advanced `after=` cursor.
+
+    HYP-491: the anchor spans the table's 8 columns, like the data rows and the
+    lazy-load sentinel. -#}
 {% macro live_anchor(href) %}
 <tr data-usage-live
     hx-get="{{ href }}"
@@ -15,7 +18,7 @@
     hx-target="this"
     hx-swap="outerHTML"
     hx-sync="this:drop">
-  <td colspan="13" class="text-center small text-body-secondary">
+  <td colspan="8" class="text-center small text-body-secondary">
     <span aria-live="polite">Đang tự cập nhật mỗi 5 giây</span>
   </td>
 </tr>
