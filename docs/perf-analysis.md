@@ -166,15 +166,53 @@ path nhưng **reserve + settle vẫn đồng bộ**, và đây là chỗ có b�
 > (`scripts/qa/results/bench-concurrency-20261216-hyp480/`, phân tích ở `docs/bench.md` §HYP-480). Lần đo chạy
 > local với router release `c53705e` trước mock độ trễ 0 (không có key live ở runner), nên là **upper-bound tranh
 > chấp nội bộ**, không phải số live; kết luận dưới đây dựa trên các bucket đo được, không suy diễn throughput.
+>
+> **Cập nhật HYP-481 (16/12/2026, trước/sau HYP-492):** mục 1 đã được thử bằng code (HYP-492, merge `6f669a7`:
+> bỏ write no-op `keys::record_success` + gom `quota::settle`/`release` vào write-behind writer cùng transaction
+> `INSERT usage_log`, có ack) và đo lại trên 2 chiến dịch local mock 0 ms cùng máy 4 CPU
+> (`scripts/qa/results/bench-concurrency-20261216-hyp481-{before,after}/`, phân tích ở `docs/bench.md` §HYP-481).
+> Kết quả: giảm p50 ở c=32–64 nhưng **không** cải thiện ở c=128; xem chi tiết trong mục 1 dưới đây.
 
-1. **Cao — giảm chi phí ghi đồng bộ của quota trên mỗi request. `[Có bằng chứng — đáng làm]`**
-   Hiện `reserve` + `settle` là hai lượt ghi SQLite đồng bộ/request (`src/proxy/mod.rs:378,577`;
+1. **Cao — giảm chi phí ghi đồng bộ của quota trên mỗi request. `[Đã làm phần lớn — HYP-492; kết quả trước/sau HYP-481: p50 giảm ở c=32–64, chưa giảm ở c=128]`**
+   Trước tối ưu, `reserve` + `settle` là hai lượt ghi SQLite đồng bộ/request (`src/proxy/mod.rs:378,577`;
    `src/quota/mod.rs:186-235,356-431`), cạnh tranh write lock và pool 8 connection. Số đo HYP-480 ở c=128:
    `quota_reserve_us` p50/p95 = **8,9/18,9 ms** (nonstream) và **9,4/31,1 ms** (stream);
    `quota_settle_us` p50/p95 = **26,7/40,4 ms** (nonstream) và **30,3/52,1 ms** (stream); riêng hai bucket này
-   cộng lại đã ~35,6 ms (nonstream) / ~39,7 ms (stream) p50. Hướng: gom settle + usage log vào một writer task
-   (có ack khi cần header quota), hoặc giữ reservation trong bộ nhớ cho key có quota rồi flush định kỳ nhưng phải
-   bảo toàn tính đúng của 429 và `x-quota-used-*`; đo lại cùng harness sau khi đổi.
+   cộng lại đã ~35,6 ms (nonstream) / ~39,7 ms (stream) p50.
+   **Đã tối ưu (HYP-492, merge `6f669a7`):** bỏ write no-op `keys::record_success` (key sạch không còn
+   `UPDATE provider_key`) và gom `quota::settle`/`release` + `last_used_at`/`warned_at` vào write-behind writer
+   cùng transaction `BEGIN IMMEDIATE` với `INSERT usage_log`, chờ ack sau commit để giữ nguyên header
+   `x-quota-*` và guard 429; `quota::reserve` vẫn đồng bộ `BEGIN IMMEDIATE` trước khi gọi upstream.
+   **Kết quả trước/sau (HYP-481: before `39dd91e` → after `6f669a7`, local mock 0 ms, cùng máy 4 CPU, harness
+   không đổi; chi tiết bảng + tỷ lệ % ở `docs/bench.md` §HYP-481):**
+   - c=32: `quota_settle_us` p50 nonstream 11,1→7,25 ms (**−34,9 %**) / stream 9,65→6,43 ms (**−33,4 %**);
+     `quota_reserve_us` p50 −25,9 % / −24,9 %; latency p50 49,1→39,5 ms (−19,6 %, nonstream), 71,5→62,1 ms
+     (−13,1 %, stream).
+   - c=64: `quota_settle_us` p50 nonstream 24,3→18,2 ms (**−24,9 %**) / stream 37,1→19,2 ms (**−48,2 %**);
+     `db_acquire_us` p50 −14,5 % / −12,2 %; latency p50 101,9→90,3 ms (−11,4 %, nonstream) / 139,2→105,8 ms
+     (−24,0 %, stream); throughput +16,4 % (nonstream) / +17,1 % (stream).
+   - **c=128: chưa cải thiện.** Nonstream `quota_settle_us` p50 59,1→49,4 ms (−16,4 %) nhưng p95 98,9→234,9 ms
+     (+137,6 %), latency p50 227,1→233,6 ms (+2,9 %), latency p95 330,4→414,7 ms (+25,5 %), throughput −5,9 %.
+     Stream `quota_reserve_us`/`quota_settle_us`/`db_acquire_us` p50 +27,7…+53,1 %, latency p50 222,5→223,4 ms
+     (ngang), throughput −1,5 %, tỷ lệ 5 bucket top-level p50 trên latency p50 63,4 %→91,3 %.
+   - **p95 nhìn chung xấu đi** (chỉ 4/20 cặp field×c có p95 thấp hơn ở mỗi mode); c=8 nhiễu (n=32/cell, quá nhỏ
+     để batch gộp nhiều request). **Không regression về đúng đắn:** 1856/1856 HTTP 200, `matchedEvents == requests`,
+     `tx_busy_retries = 0`, 0 lỗi `database is locked`/`SQLITE_BUSY` trên cả 2 chiến dịch.
+   - **Giới hạn:** mock 0 ms là upper bound nội bộ (không so được live, số tuyệt đối cũng không so trực tiếp HYP-480
+     vì khác số CPU); mỗi nhánh chạy 1 lần nên chênh lệch nhỏ (<~10–15 %) có thể là nhiễu. Giả thuyết cho
+     c=128/tail (chưa chứng minh): writer một connection + mỗi settle chờ ack phải flush ngay nên thành điểm
+     tuần tự hoá ở tải cao.
+   - **Phần còn lại sau tối ưu (số đo cùng lần HYP-481, đối chiếu thêm HYP-482/HYP-483 đã merge):** `keys::select`
+     vẫn `BEGIN IMMEDIATE` mỗi request (`key_select_us` p50 10–39 ms ở c=64/128, gần bằng `quota_reserve_us`;
+     `record_success` chỉ bỏ được UPDATE khi key sạch), `quota::reserve` vẫn sync là write-lock thứ hai/request, và
+     `usage_log` vẫn là write nhiều nhất (1 dòng/request, gộp trong batch writer). Hai SELECT đọc (client
+     key/targets) ở lần HYP-481 còn chờ pool 8–35 ms / 5–19 ms ở c=64/128 nhưng **HYP-482 đã giải quyết** bằng cache
+     in-process (merge `786bde5`; đo lại `select_client_key_us`/`select_targets_us` còn 1,5–3 µs / 3–5 µs ở
+     c=8/32/64 — đóng hướng mục 2), còn **HYP-483 đã đo và revert** việc nới `MAX_CONNECTIONS` 8 → 64 (chờ chuyển
+     sang write lock, p95/p99 xấu hơn — giữ pool 8). Hướng còn lại của mục 1 là giảm số transaction ghi trên hot
+     path (`keys::select` + `quota::reserve` vẫn sync = 2 write-lock/request); HYP-484 (HTTP client upstream) không
+     có bằng chứng là nghẽn. Nếu muốn tối ưu tiếp c=128: xem xét ack settle không ép flush từng waiter (gộp nhiều
+     waiter một batch) và đo lại với ≥3 lần lặp/nhánh (báo median p50/p95).
 2. **Trung bình — giảm truy vấn đọc trên hot path. `[Đã đo lại HYP-482 (16/12/2026) — cache hiệu quả, đóng hướng này]`**
    Cache row client key (kèm `auth_version`), alias + target list theo TTL/invalidation để bỏ các `SELECT` mỗi
    request (`src/client_key.rs:249-275`, `src/routing/targets.rs:85-134`). Số đo HYP-480 ở c=128:
