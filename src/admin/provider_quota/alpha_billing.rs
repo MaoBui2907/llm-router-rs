@@ -277,7 +277,7 @@ mod tests {
         ] {
             assert_eq!(
                 Adapter
-                    .follow_up("https://api.example.test/v1", &[whoami.clone()])
+                    .follow_up("https://api.example.test/v1", std::slice::from_ref(&whoami))
                     .unwrap(),
                 Some("https://api.example.test/alpha/billing/credits".to_string())
             );
