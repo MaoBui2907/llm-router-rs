@@ -50,11 +50,12 @@ impl QuotaAdapter for Adapter {
     }
 
     fn extra_headers(&self) -> Vec<(&'static str, String)> {
-        // Bộ header của command-code CLI 1.88.5 (tham chiếu 9Router MIT). Session
-        // id dựng một lần cho cả chuỗi nên ba call cùng một phiên.
+        // Bộ header của CLI 1.96.1 (tham chiếu 9Router MIT v0.6.3; xem
+        // docs/providers.md §2c). Session id UUID dựng một lần cho cả chuỗi nên
+        // ba call cùng một phiên.
         vec![
             ("User-Agent", "cli".to_string()),
-            ("x-command-code-version", "1.88.5".to_string()),
+            ("x-command-code-version", "1.96.1".to_string()),
             ("x-cli-environment", "production".to_string()),
             ("x-cli-surface", "cli".to_string()),
             ("x-taste-learning", "false".to_string()),
@@ -276,7 +277,7 @@ mod tests {
         ] {
             assert_eq!(
                 Adapter
-                    .follow_up("https://api.example.test/v1", &[whoami.clone()])
+                    .follow_up("https://api.example.test/v1", std::slice::from_ref(&whoami))
                     .unwrap(),
                 Some("https://api.example.test/alpha/billing/credits".to_string())
             );

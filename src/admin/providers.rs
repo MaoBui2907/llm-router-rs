@@ -514,11 +514,17 @@ pub const PRESETS: [Preset; 6] = [
         base_url: "https://api.commandcode.ai/provider/v1",
         auth_kind: "bearer",
         extra_headers_hint: "",
-        default_headers: &[],
+        // Command Code's Provider API requires one stable session id per
+        // conversation in `CommandCode-Session-Id` on `/chat/completions`,
+        // `/responses` and `/messages` (docs: https://commandcode.ai/docs/provider
+        // — enforced from 23/12/2026 00:00 UTC, `400 session_id_required`). Stored
+        // as the shared `{session}` placeholder, like OpenCode Go's header, so
+        // the proxy substitutes a per-conversation value without knowing a slug.
+        default_headers: &[("CommandCode-Session-Id", SESSION_PLACEHOLDER)],
         model_hints: &[],
         catalogue_url: None,
         capabilities: Capabilities::LLM_ONLY,
-        note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages).",
+        note: "Base URL phải có /provider/v1. Chỉ dùng model hỗ trợ /chat/completions (nhóm claude-* chỉ có /messages). Provider API yêu cầu session id theo hội thoại (CommandCode-Session-Id) — preset tự điền, giữ một giá trị cho mỗi hội thoại khi gửi nhiều lượt.",
     },
     Preset {
         slug: "ollama",
@@ -4857,9 +4863,9 @@ mod tests {
         assert!(quota_adapter_for(&quota_row("custom", "https://example.test/v1", None)).is_none());
     }
 
-    /// HYP-441 Defect 1 — the preset's headers are **row data** the row is born
-    /// with, so the proxy can send them without knowing any slug. A value the
-    /// admin typed under the same name wins (case-insensitive).
+    /// HYP-441 Defect 1 / HYP-498 — the preset's headers are **row data** the row
+    /// is born with, so the proxy can send them without knowing any slug. A value
+    /// the admin typed under the same name wins (case-insensitive).
     #[test]
     fn a_preset_row_is_born_with_its_preset_headers() {
         let go = preset_by_slug("opencode-go");
@@ -4875,6 +4881,29 @@ mod tests {
             ),
             vec![("X-OpenCode-Session".to_string(), "typed".to_string())],
             "the admin's own value is not duplicated or overridden"
+        );
+        let commandcode = preset_by_slug("commandcode");
+        assert_eq!(
+            with_preset_headers(Some(commandcode), Vec::new()),
+            vec![(
+                "CommandCode-Session-Id".to_string(),
+                "{session}".to_string()
+            )],
+            "the Command Code row carries the Provider API session header from birth"
+        );
+        assert_eq!(
+            with_preset_headers(
+                Some(commandcode),
+                vec![(
+                    "commandcode-session-id".to_string(),
+                    "client-chosen".to_string()
+                )]
+            ),
+            vec![(
+                "commandcode-session-id".to_string(),
+                "client-chosen".to_string()
+            )],
+            "case-insensitive match: an admin-configured session header wins"
         );
         assert!(with_preset_headers(None, Vec::new()).is_empty());
         assert!(

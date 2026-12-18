@@ -56,6 +56,9 @@ pub struct ReconcileReport {
     pub conflicting_headers: Vec<String>,
     /// Archived provider ids whose header set was consumed and reset to `{}`.
     pub cleared_providers: Vec<i64>,
+    /// Preset default header **names** added to live rows that predate the preset
+    /// (HYP-498: existing `commandcode` rows get `CommandCode-Session-Id`).
+    pub backfilled_headers: Vec<String>,
 }
 
 impl ReconcileReport {
@@ -65,6 +68,7 @@ impl ReconcileReport {
             && self.adopted_headers.is_empty()
             && self.conflicting_headers.is_empty()
             && self.cleared_providers.is_empty()
+            && self.backfilled_headers.is_empty()
     }
 }
 
@@ -80,6 +84,12 @@ pub enum ReconcileError {
     UndecryptableKey { key_id: i64, provider_id: i64 },
     #[error("không đọc được dữ liệu để reconcile migration 0004: {0}")]
     Db(#[from] sqlx::Error),
+    #[error("không seal được header {header} của provider #{provider_id}: {detail}")]
+    PresetHeaderSeal {
+        provider_id: i64,
+        header: String,
+        detail: String,
+    },
 }
 
 /// One row of the merged-provider marker left by `0004`.
@@ -103,6 +113,16 @@ struct LegacyKey {
     uid: String,
     provider_id: i64,
     api_key_cipher: String,
+}
+
+/// A live provider row that may lack a header its preset now requires.
+#[derive(Debug, sqlx::FromRow)]
+struct PresetHeaderRow {
+    id: i64,
+    uid: String,
+    name: String,
+    preset_slug: Option<String>,
+    extra_headers_json: String,
 }
 
 /// Re-seal every key and header that a preset merge left bound to a vanished uid.
@@ -280,16 +300,121 @@ pub async fn reconcile_after_merge(
         report.cleared_providers.push(row.id);
     }
 
+    // 3. HYP-498: presets that gained a default header after rows already existed
+    //    (Command Code's `CommandCode-Session-Id`). Header values are sealed with
+    //    the row's uid, so a SQL migration cannot add one; this pass seals the
+    //    missing names for live rows, leaving admin-configured headers untouched.
+    backfill_missing_preset_headers(pool, master, &mut report).await?;
+
     if !report.is_empty() {
         tracing::info!(
             resealed_keys = report.resealed_keys,
             adopted_headers = report.adopted_headers.len(),
             conflicting_headers = report.conflicting_headers.len(),
+            backfilled_headers = report.backfilled_headers.len(),
             "migration 0004 reconcile finished (docs/routing.md §7.4)"
         );
     }
 
     Ok(report)
+}
+
+/// Add preset default headers that a live provider row is missing (HYP-498).
+///
+/// Why it cannot live in SQL: `provider.extra_headers_json` stores each value as
+/// AEAD ciphertext bound to `provider.uid|header:<lowercase name>`, and the
+/// master key exists only in the process. New rows get these headers in
+/// `with_preset_headers` at creation time; this pass backfills rows created by an
+/// older build. Idempotent: once the name is present (case-insensitive, even if
+/// the admin typed their own value) nothing is written.
+async fn backfill_missing_preset_headers(
+    pool: &SqlitePool,
+    master: &MasterKey,
+    report: &mut ReconcileReport,
+) -> Result<(), ReconcileError> {
+    let rows: Vec<PresetHeaderRow> = sqlx::query_as(
+        "SELECT id, uid, name, preset_slug, extra_headers_json \
+           FROM provider \
+          WHERE archived_at IS NULL \
+          ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for row in rows {
+        let slug = row
+            .preset_slug
+            .as_deref()
+            .or_else(|| crate::admin::providers::preset_slug_of_name(&row.name));
+        let Some(preset) = slug.and_then(|slug| {
+            crate::admin::providers::PRESETS
+                .iter()
+                .find(|preset| preset.slug == slug)
+        }) else {
+            continue;
+        };
+        if preset.default_headers.is_empty() {
+            continue;
+        }
+
+        let mut headers: BTreeMap<String, String> = if row.extra_headers_json.trim().is_empty() {
+            BTreeMap::new()
+        } else {
+            serde_json::from_str(&row.extra_headers_json).map_err(|err| {
+                sqlx::Error::Protocol(format!(
+                    "provider #{} extra_headers_json is not valid JSON: {err}",
+                    row.id
+                ))
+            })?
+        };
+
+        let mut changed = false;
+        for (name, value) in preset.default_headers {
+            if headers
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            let bound = crypto::aad_header(&row.uid, name);
+            let sealed = crypto::seal(master, &bound, value.as_bytes()).map_err(|err| {
+                ReconcileError::PresetHeaderSeal {
+                    provider_id: row.id,
+                    header: (*name).to_string(),
+                    detail: err.to_string(),
+                }
+            })?;
+            headers.insert((*name).to_string(), sealed);
+            report.backfilled_headers.push((*name).to_string());
+            changed = true;
+            // Name only: the sealed value is never logged.
+            tracing::info!(
+                provider_id = row.id,
+                preset = preset.slug,
+                header = %name,
+                "added preset default header to an existing provider row (HYP-498)"
+            );
+        }
+
+        if changed {
+            let json = serde_json::to_string(&headers).map_err(|err| {
+                sqlx::Error::Protocol(format!(
+                    "cannot serialise provider #{} headers: {err}",
+                    row.id
+                ))
+            })?;
+            sqlx::query(
+                "UPDATE provider SET extra_headers_json = ?2, updated_at = ?3 WHERE id = ?1",
+            )
+            .bind(row.id)
+            .bind(&json)
+            .bind(now_ms())
+            .execute(pool)
+            .await?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Try every provider uid that could have sealed `key`, in the order that is most
