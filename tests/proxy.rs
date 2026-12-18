@@ -1748,6 +1748,137 @@ async fn the_session_placeholder_is_replaced_per_conversation_on_the_wire() {
 }
 
 // ---------------------------------------------------------------------------
+// HYP-498 — Command Code's Provider API requires a per-conversation session id
+// ---------------------------------------------------------------------------
+
+/// The Command Code Provider API (https://commandcode.ai/docs/provider) requires
+/// `CommandCode-Session-Id` on `/chat/completions` from 23/12/2026 00:00 UTC:
+/// a missing id is `400 session_id_required`. The stub rejects the header-less
+/// request exactly that way, so deleting the preset header (or its `{session}`
+/// substitution) turns this test red. The id must be stable for every turn of
+/// one conversation and different for another one.
+#[tokio::test]
+async fn a_commandcode_alias_sends_one_session_header_per_conversation() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/provider/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(
+            r#"{"success":false,"error":{"code":"SESSION_ID_REQUIRED","message":"session_id_required"}}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/provider/v1/chat/completions"))
+        .and(header_exists("CommandCode-Session-Id"))
+        // Highest priority: the path-only reject mock above is mounted first.
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(upstream_body(10, 10), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let provider_id = harness
+        .create_provider(
+            &mut browser,
+            "commandcode",
+            &format!("{}/provider/v1", server.uri()),
+            UPSTREAM_KEY,
+        )
+        .await;
+    let alias = harness
+        .create_alias(
+            &mut browser,
+            "cc-flash",
+            provider_id,
+            "deepseek/deepseek-v4.1-flash",
+            PRICE_IN,
+            Some(PRICE_CACHED),
+            PRICE_OUT,
+        )
+        .await;
+    assert_eq!(alias.status, 303, "alias create: {}", alias.body);
+    let (key, _) = harness
+        .create_key(&mut harness.admin().await, &KeyFields::default())
+        .await;
+
+    let turn_1 = r#"{"model":"cc-flash","messages":[{"role":"user","content":"first"}]}"#;
+    let turn_2 = r#"{"model":"cc-flash","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}"#;
+    let other = r#"{"model":"cc-flash","messages":[{"role":"user","content":"different"}]}"#;
+
+    let mut sessions = Vec::new();
+    for body in [turn_1, turn_2, other] {
+        let reply = harness
+            .client()
+            .post_json("/v1/chat/completions", body, Some(&key))
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let requests = received(&server).await;
+        let last = requests.last().expect("the upstream saw the request");
+        assert_eq!(last.url.path(), "/provider/v1/chat/completions");
+        assert_eq!(
+            last.headers.get("authorization").unwrap(),
+            format!("Bearer {UPSTREAM_KEY}").as_str()
+        );
+        let value = last
+            .headers
+            .get("commandcode-session-id")
+            .expect("the preset header reached the upstream")
+            .to_str()
+            .expect("header is ASCII")
+            .to_string();
+        assert_eq!(value.len(), 32, "a 32-char hex session id: {value}");
+        assert!(
+            value.chars().all(|c| c.is_ascii_hexdigit()),
+            "hex only: {value}"
+        );
+        assert!(
+            !value.contains("{session}"),
+            "the placeholder itself must never reach the upstream: {value}"
+        );
+        sessions.push(value);
+    }
+    assert_eq!(
+        sessions[0], sessions[1],
+        "the second turn of the same conversation keeps the session id"
+    );
+    assert_ne!(
+        sessions[0], sessions[2],
+        "another conversation gets another session id"
+    );
+
+    // The client's own session id wins and is sent exactly once, despite the
+    // mixed-case stored header name (header names are case-insensitive).
+    let reply = harness
+        .client()
+        .post_json_as(
+            "/v1/chat/completions",
+            turn_1,
+            Some(&key),
+            None,
+            Some(("CommandCode-Session-Id", "client-conversation-1")),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let requests = received(&server).await;
+    let last = requests.last().expect("the upstream saw the request");
+    let values: Vec<&str> = last
+        .headers
+        .get_all("commandcode-session-id")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec!["client-conversation-1"],
+        "one header, the client's value"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // HYP-464 (HYP-461B) — the billing block the upstream reports, next to ours
 // ---------------------------------------------------------------------------
 

@@ -1022,8 +1022,9 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
         ],
         "{seen:?}"
     );
-    // HYP-477: the quota calls carry the same CLI identity header set as 9Router
-    // (official CLI 1.88.5), and one shared session id for the whole chain.
+    // HYP-477 / HYP-498: the quota calls carry the same CLI identity header set
+    // as 9Router v0.6.3 (official CLI 1.96.1), and one shared UUID session id
+    // for the whole chain.
     let session_ids: std::collections::HashSet<&str> = requests
         .iter()
         .map(|request| {
@@ -1040,7 +1041,7 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
                 headers
                     .get("x-command-code-version")
                     .and_then(|v| v.to_str().ok()),
-                Some("1.88.5")
+                Some("1.96.1")
             );
             assert_eq!(
                 headers
@@ -1059,10 +1060,15 @@ async fn the_alpha_billing_chain_reports_real_numbers_for_every_key() {
                 Some("false")
             );
             assert!(headers.get("x-project-slug").is_some());
-            headers
+            let session = headers
                 .get("x-session-id")
                 .and_then(|v| v.to_str().ok())
-                .expect("x-session-id")
+                .expect("x-session-id");
+            assert!(
+                uuid::Uuid::parse_str(session).is_ok(),
+                "valid UUID session id: {session}"
+            );
+            session
         })
         .collect();
     assert_eq!(session_ids.len(), 1, "one session id for the whole chain");

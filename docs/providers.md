@@ -36,7 +36,7 @@ provider đó **có** auth như mọi provider khác — đúng ý người dùn
 |---|---|---|---|---|---|---|---|
 | `deepseek` *(mặc định)* | DeepSeek API | `https://api.deepseek.com/v1` | `bearer` | `llm` | — | `deepseek-flash`, `deepseek-v4-pro` | docs DeepSeek (peak/off-peak) |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `bearer` | `llm+decision` | `HTTP-Referer`, `X-Title` (attribution, tuỳ chọn) | tất cả (không có `supported_endpoints`) | `GET /models` → `pricing` |
-| `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | — | chỉ model có `/chat/completions` | trang pricing / Studio |
+| `commandcode` | Command Code | `https://api.commandcode.ai/provider/v1` | `bearer` | `llm` | `CommandCode-Session-Id` (bắt buộc, preset tự điền — §2c) | chỉ model có `/chat/completions` | trang pricing / Studio |
 | `ollama` | Ollama (local) | `http://localhost:11434/v1` | `none` | `llm` | — | admin tự nhập | tự host → giá 0 |
 | `verathos` | Verathos Decide | `https://api.verathos.ai/v1` | `bearer` | **`decision`** | — | `d3-mini`, `d3-flash`, `kev-4b`, `clef-flash` (từ `GET /v1/models`) | bảng giá Verathos |
 | `opencode-go` | OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `bearer` | `llm` | `x-opencode-session` (bắt buộc, preset tự điền — §2b) | bảng model live (catalogue riêng, §2b) | `GET .../go/v1/models` → `cost.text` |
@@ -150,6 +150,61 @@ OpenCode); model trả phí đi được, nên đường proxy của router hợ
 | `GET https://api.commandcode.ai/provider/v1/models` | `200`, 107 model | `/models` công khai; base_url **phải** gồm `/provider/v1` |
 | `POST https://api.commandcode.ai/provider/v1/chat/completions` | `401` | Chat cần `Bearer` (Provider plan) |
 | `GET https://ollama.com/v1/models` | `200` | Ollama Cloud (có key) dùng `https://ollama.com/v1` |
+
+### 2c. Command Code (`commandcode`, HYP-498) — Provider API bắt buộc session id
+
+**Bằng chứng upstream (nguồn: `https://commandcode.ai/docs/provider`, mục “Session ID” và
+“Headers accepted”, đọc ngày 18/12/2026):**
+
+> Provider API requests to `/v1/chat/completions`, `/v1/responses` and `/v1/messages` require a
+> session ID: one stable value per conversation, sent in the `CommandCode-Session-Id` header. Send
+> the same value on every request of a conversation, and a new value for the next one. A UUID you
+> create when the conversation starts works. Any printable ASCII text up to 256 characters is
+> accepted. Starting December 23, 2026 at 00:00 UTC, a GOAT, Pro or Max request without a session
+> ID fails with a `400` error, `session_id_required`, and isn't charged. Decision models and image
+> generation don't need one.
+
+Tài liệu cũng nói API kiểm `CommandCode-Session-Id` trước, rồi fallback các header session của
+agent (`X-Claude-Code-Session-Id`, `session-id`, `session_id`, `x-session-affinity`,
+`x-deepseek-harness-session-id`, `agent-session-id`, `x-session-id`); tên header không phân biệt
+hoa/thường. Đối chiếu 9Router MIT v0.6.3 (`open-sse/shared/commandCodeHeaders.js`, ghi chú
+“mirrors buildCommandAuthHeaders() of the official CLI **command-code@1.96.1**”) cho thấy client
+tham chiếu cũng gửi session id ổn định theo hội thoại trong `x-session-id`; router đã gửi header
+này ở adapter quota từ HYP-477 nhưng **mặt phẳng chat `/provider/v1/chat/completions` thì chưa** —
+đó là lý do bản cập nhật Command Code “yêu cầu sessionid” làm chat qua router hỏng.
+
+**Cách sửa (dữ liệu trên row, không nhánh slug ở proxy):**
+
+- Preset `commandcode` khai `default_headers = [("CommandCode-Session-Id", "{session}")]`; row tạo
+  mới (form hoặc switch trên card) được seal header này vào `provider.extra_headers_json` như mọi
+  header admin nhập khác. Proxy chỉ đọc header của row và thay `{session}` bằng id ổn định theo hội
+  thoại — cùng cơ chế với `x-opencode-session` (§2b): blake3 của message **đầu tiên** trong body,
+  lấy 32 ký tự hex (ASCII in được, ≤ 256 ⇒ hợp lệ theo tài liệu Command Code), turn sau có cùng
+  message đầu thì cùng id, hội thoại khác thì id khác. Body vẫn được pass-through nguyên văn; client
+  tự gửi `CommandCode-Session-Id` (hoặc header khác upstream chấp nhận) thì giá trị của client thắng
+  và router không gửi trùng.
+- **Row `commandcode` đã tồn tại trước bản sửa** được backfill lúc boot bởi
+  `src/db/reconcile.rs::backfill_missing_preset_headers`: giá trị header là ciphertext AEAD gắn với
+  `provider.uid`, master key chỉ có trong process nên SQL thuần không thêm được. Pass này chỉ thêm
+  tên header còn thiếu (so khớp không phân biệt hoa/thường) cho row live thuộc preset có
+  `default_headers`; idempotent, không đụng giá trị admin đã tự nhập, log **tên** header chứ không
+  log giá trị.
+- **Adapter quota `alpha-billing`** (`/alpha/whoami`, `/alpha/billing/credits`,
+  `/alpha/billing/subscriptions`) đồng bộ bộ header CLI theo 9Router v0.6.3 / CLI 1.96.1:
+  `x-command-code-version: 1.96.1` (trước là 1.88.5), vẫn một `x-session-id` UUIDv7 dùng chung cả
+  chuỗi. Các endpoint `/alpha/` không nằm trong gate session của Provider API, nhưng header CLI
+  được giữ đồng bộ với client tham chiếu.
+
+**Giới hạn & rollback.** Id hội thoại suy từ message đầu tiên vì client OpenAI là stateless: nếu
+client đổi system prompt giữa chừng thì router coi đó là hội thoại mới; client cần giữ nguyên session
+id có thể tự gửi `CommandCode-Session-Id`, giá trị của client thắng. Thay đổi **không có migration
+schema** và chỉ thêm dữ liệu header: rollback = deploy lại image/tag trước HYP-498; các row đã
+backfill giữ header đã seal (additive, upstream cũ/mới đều nhận), hoặc admin xoá/ghi đè giá trị
+`CommandCode-Session-Id` trong form provider (giá trị admin nhập được ưu tiên hơn placeholder) mà
+không cần sửa code. Nếu khẩn cấp muốn bỏ backfill tự động, revert commit HYP-498 rồi deploy lại; dữ
+liệu row đã ghi không làm hỏng boot cũ vì chỉ là một entry trong `extra_headers_json`. Nếu Command
+Code đổi tên header/yêu cầu khác, sửa `default_headers` của preset + test proxy (stub từ chối
+header-less vẫn đỏ trước khi sửa), và admin có thể override header trên row ngay trong lúc chờ deploy.
 
 ## 2a. Một preset = **một** provider; key nằm bên trong (`0004`)
 
@@ -439,9 +494,11 @@ Ghi chú từng quyết định:
   của 9Router, plan `individual-go-v1`), trong khi 9Router vẫn gọi tiếp billing không kèm
   `orgId` và hiển thị được quota. Adapter giờ: (a) chỉ thêm `?orgId=` khi `whoami` có
   `org.id`, `org: null`/vắng ⇒ call 2 và 3 dùng path trần; (b) gửi kèm bộ header nhận diện CLI
-  chính thức như 9Router (`User-Agent: cli`, `x-command-code-version: 1.88.5`,
+  chính thức như 9Router (`User-Agent: cli`, `x-command-code-version: 1.96.1`,
   `x-cli-environment: production`, `x-cli-surface: cli`, `x-taste-learning: false`,
-  `x-project-slug`, `x-session-id` dùng chung cả chuỗi); (c) đọc `resetAt` dạng số Unix
+  `x-project-slug`, `x-session-id` dùng chung cả chuỗi); **HYP-498 (18/12/2026):** nâng
+  `x-command-code-version` lên `1.96.1` theo 9Router v0.6.3; mặt phẳng chat bổ sung
+  `CommandCode-Session-Id` theo tài liệu Provider API (§2c); (c) đọc `resetAt` dạng số Unix
   giây/mili giây (mẫu thật `1792683377745`) sang UTC ISO, coi `0` là không có reset.
   Shape body 2xx vẫn lấy từ handler `usage` của 9Router (MIT) + mẫu test thật của họ + fixture
   trong `tests/fixtures/commandcode_*.json` ⇒ mức bằng chứng của **body** là

@@ -1280,6 +1280,42 @@ async fn the_quota_button_keeps_its_behaviour_in_app_js_and_off_the_markup() {
         );
     }
 }
+/// HYP-498: enabling the `commandcode` card creates a row that already carries
+/// the Provider API's required `CommandCode-Session-Id` header, sealed like any
+/// header an admin types (the value is the `{session}` placeholder, not a
+/// constant secret).
+#[tokio::test]
+async fn enabling_the_commandcode_card_carries_the_session_header() {
+    let harness = Harness::start().await;
+    let mut browser = harness.admin().await;
+    let csrf = browser.csrf("/providers").await;
+    let reply = browser
+        .post_form("/providers/preset/commandcode/enable", &[("_csrf", &csrf)])
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    let (_id, preset_slug, base_url, sealed_headers): (i64, String, String, String) =
+        sqlx::query_as(
+            "SELECT id, preset_slug, base_url, extra_headers_json \
+               FROM provider WHERE name = 'commandcode'",
+        )
+        .fetch_one(&harness.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(preset_slug, "commandcode");
+    assert_eq!(base_url, "https://api.commandcode.ai/provider/v1");
+    let sealed: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&sealed_headers).unwrap();
+    let session = sealed
+        .get("CommandCode-Session-Id")
+        .expect("the Command Code row carries CommandCode-Session-Id");
+    assert!(session.starts_with("v1:"), "sealed at rest: {session}");
+    assert!(
+        !sealed_headers.contains("{session}"),
+        "the placeholder is not stored in the clear: {sealed_headers}"
+    );
+}
+
 /// HYP-441 AC-1: the `opencode-go` card is not a display-only entry — enabling it
 /// creates the same bearer row every keyed preset gets, the catalogue lives
 /// outside its chat base URL, and a pasted `oc_sk_…` key lands sealed (`v1:`).
