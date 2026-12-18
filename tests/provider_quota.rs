@@ -174,7 +174,7 @@ fn alpha_billing_personal_accounts_without_an_org_id_keep_the_chain_without_org_
         serde_json::json!({}),
     ] {
         let second = alpha_billing::Adapter
-            .follow_up("https://api.example.test/v1", &[whoami.clone()])
+            .follow_up("https://api.example.test/v1", std::slice::from_ref(&whoami))
             .expect("a second call is always made")
             .expect("a URL");
         assert_eq!(second, "https://api.example.test/alpha/billing/credits");
