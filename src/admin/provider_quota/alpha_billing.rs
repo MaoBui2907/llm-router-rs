@@ -50,9 +50,9 @@ impl QuotaAdapter for Adapter {
     }
 
     fn extra_headers(&self) -> Vec<(&'static str, String)> {
-        // Bộ header của command-code CLI 1.96.1 (tham chiếu 9Router MIT v0.6.3,
-        // `open-sse/shared/commandCodeHeaders.js`). Session id UUID dựng một lần
-        // cho cả chuỗi nên ba call cùng một phiên.
+        // Bộ header của CLI 1.96.1 (tham chiếu 9Router MIT v0.6.3; xem
+        // docs/providers.md §2c). Session id UUID dựng một lần cho cả chuỗi nên
+        // ba call cùng một phiên.
         vec![
             ("User-Agent", "cli".to_string()),
             ("x-command-code-version", "1.96.1".to_string()),
